@@ -8,7 +8,7 @@ Use a preset when the provider is listed here. Use a custom `ModelConfig` when y
 
 | Constructor | Provider | Protocol | Default Base URL | Context | Default Max Output |
 |-------------|----------|----------|------------------|---------|--------------------|
-| `ModelConfig::anthropic(id, name)` | Anthropic | `AnthropicMessages` | `https://api.anthropic.com/v1` | 200K | 16,000 |
+| `ModelConfig::anthropic(id, name)` | Anthropic | `AnthropicMessages` | `https://api.anthropic.com/v1` | 200K, or the price table's for a listed model | 16,000, or the price table's for a listed model |
 | `ModelConfig::claude_fable_5()` | Anthropic | `AnthropicMessages` | `https://api.anthropic.com/v1` | 1M | 64,000 |
 | `ModelConfig::claude_fable_5_1()` | Anthropic | `AnthropicMessages` | `https://api.anthropic.com/v1` | 1M | 64,000 |
 | `ModelConfig::claude_fable_5_2()` | Anthropic | `AnthropicMessages` | `https://api.anthropic.com/v1` | 1M | 64,000 |

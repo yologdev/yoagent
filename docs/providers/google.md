@@ -51,7 +51,10 @@ newer models", and promises an error in later generations. So
 `ModelConfig::accepts_sampling_params` off for those ids, and the agent loop
 sends no temperature, logging one `warn!` per model when it drops one you set.
 Earlier Gemini models still get it. If a model does take one, turn it back on
-with `with_accepts_sampling_params(true)`.
+with `with_accepts_sampling_params(true)`. Vertex AI has no constructor of
+its own: a config built with `ModelConfig::custom` infers nothing from the id,
+so its temperature is still sent (and ignored by those models) unless you set
+`with_accepts_sampling_params(false)` yourself.
 
 ### Thinking
 

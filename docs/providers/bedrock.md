@@ -48,7 +48,8 @@ let agent = Agent::from_config(config);
   Which profiles exist differs per model and Region — check the model's card
   in AWS's "models at a glance" (Fable 5.2 has only `global.` and `us.`).
 - Not accepted (`None`): ARNs, other vendors' models (`amazon.`, `meta.`, …),
-  Claude models with neither a preset nor limits in the table, and any other
+  Claude models not listed above (limits a user or fetched price table adds
+  for another model do not make its Bedrock id readable), and any other
   spelling.
 - **Unpriced** (`cost: None`). Bedrock bills its own rates, and regional and
   geographic profiles (`us.`, `eu.`, …) and in-Region calls carry a 10% premium
