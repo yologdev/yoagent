@@ -2435,7 +2435,15 @@ async fn stream_assistant_response(
                 if let futures::future::Either::Right(_) =
                     futures::future::select(backoff, cancelled).await
                 {
-                    break (Err(ProviderError::Cancelled), AttemptEvents::default());
+                    // No attempt streams the aborted message, so it is
+                    // announced on its own. It keeps the text of the attempt
+                    // whose retry was cancelled: that is the turn's last
+                    // attempt, and what the user read before aborting.
+                    let unanswered = AttemptEvents {
+                        text: attempt_events.text,
+                        ..AttemptEvents::default()
+                    };
+                    break (Err(ProviderError::Cancelled), unanswered);
                 }
                 continue;
             }
@@ -2554,6 +2562,10 @@ fn error_message(model: &str, error: String) -> Message {
 
 /// The assistant message for a turn that failed or was cancelled for good
 /// after its last attempt streamed `text` (one entry per text block).
+///
+/// That is the attempt that failed last, or was cancelled mid-stream, or
+/// whose retry was cancelled during the backoff. The text of an attempt that
+/// was retried is not kept.
 ///
 /// The text is kept: consumers already showed it from the deltas, and a
 /// message that closed with nothing dropped it from `MessageEnd`, `AgentEnd`

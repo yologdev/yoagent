@@ -265,6 +265,116 @@ async fn a_final_error_keeps_the_text_of_its_last_attempt_only() {
     }
 }
 
+/// The terminal pattern: text streamed, the attempt failed, and the user
+/// aborts on the `ProviderRetry`. The retry is never sent, so the failed
+/// attempt is the turn's last one and its text stays.
+#[tokio::test]
+async fn an_abort_during_the_backoff_keeps_the_failed_attempts_text() {
+    struct FailsOnce(AtomicUsize);
+    #[async_trait::async_trait]
+    impl StreamProvider for FailsOnce {
+        async fn stream(
+            &self,
+            config: StreamConfig,
+            tx: mpsc::UnboundedSender<StreamEvent>,
+            cancel: CancellationToken,
+        ) -> Result<Message, ProviderError> {
+            if self.0.fetch_add(1, Ordering::SeqCst) > 0 {
+                return MockProvider::text("RETRIED")
+                    .stream(config, tx, cancel)
+                    .await;
+            }
+            let _ = tx.send(StreamEvent::Start);
+            let _ = tx.send(text(0, "PARTIAL"));
+            Err(ProviderError::Network("stream cut".into()))
+        }
+    }
+    let mut agent = Agent::from_provider(FailsOnce(AtomicUsize::new(0)), ModelConfig::mock())
+        .with_retry_config(RetryConfig {
+            max_retries: 2,
+            initial_delay_ms: 5_000,
+            backoff_multiplier: 1.0,
+            max_delay_ms: 5_000,
+        });
+    let mut rx = agent.prompt("go").await;
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        if matches!(event, AgentEvent::ProviderRetry { .. }) {
+            agent.abort();
+        }
+        events.push(event);
+    }
+    agent.finish().await;
+
+    let last = agent.messages().last().unwrap();
+    assert_eq!(stop_reason(last), StopReason::Aborted);
+    assert_eq!(texts(last), vec!["PARTIAL"]);
+    // Two closing events: the failed attempt's (empty, it was to be retried)
+    // and the turn's aborted message with the text.
+    let ends: Vec<(StopReason, Vec<String>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::MessageEnd { message }
+                if matches!(message, AgentMessage::Llm(Message::Assistant { .. })) =>
+            {
+                Some((stop_reason(message), texts(message)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        vec![
+            (StopReason::Error, vec![String::new()]),
+            (StopReason::Aborted, vec!["PARTIAL".to_string()]),
+        ]
+    );
+}
+
+/// A retry that goes ahead discards the failed attempt's text for good: an
+/// abort during the second attempt's backoff keeps the second's text only.
+#[tokio::test]
+async fn only_the_last_attempts_text_survives_an_abort_in_a_later_backoff() {
+    struct Numbered(AtomicUsize);
+    #[async_trait::async_trait]
+    impl StreamProvider for Numbered {
+        async fn stream(
+            &self,
+            _config: StreamConfig,
+            tx: mpsc::UnboundedSender<StreamEvent>,
+            _cancel: CancellationToken,
+        ) -> Result<Message, ProviderError> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = tx.send(StreamEvent::Start);
+            let _ = tx.send(text(0, &format!("attempt {n}")));
+            Err(ProviderError::Network("stream cut".into()))
+        }
+    }
+    let mut agent = Agent::from_provider(Numbered(AtomicUsize::new(0)), ModelConfig::mock())
+        .with_retry_config(RetryConfig {
+            // A short first backoff, a long second one for the abort to
+            // land in.
+            max_retries: 5,
+            initial_delay_ms: 10,
+            backoff_multiplier: 500.0,
+            max_delay_ms: 5_000,
+        });
+    let mut rx = agent.prompt("go").await;
+    let mut retries = 0;
+    while let Some(event) = rx.recv().await {
+        if matches!(event, AgentEvent::ProviderRetry { .. }) {
+            retries += 1;
+            if retries == 2 {
+                agent.abort();
+            }
+        }
+    }
+    agent.finish().await;
+    let last = agent.messages().last().unwrap();
+    assert_eq!(stop_reason(last), StopReason::Aborted);
+    assert_eq!(texts(last), vec!["attempt 2"]);
+}
+
 #[tokio::test]
 async fn a_failure_with_no_retry_keeps_its_text_too() {
     let mut provider = StreamsThenStops::new(vec![text(0, "so far")]);
