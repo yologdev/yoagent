@@ -357,7 +357,8 @@ pub(crate) async fn hold_file(
 /// - allowed for a file read in full and unchanged since (in one read, or in
 ///   pages of the same version), whatever pages of that same version it reads
 ///   afterwards, and after its own successful `write_file`;
-/// - allowed for a file it never read (this guard is about partial reads only).
+/// - allowed for a file it never read: by default this guard is about partial
+///   reads only. [`require_read`](Self::require_read) refuses that write too.
 ///
 /// Versions are told apart by length and modification time. A page of a
 /// version other than the one last known in full or in part starts over: a
@@ -395,6 +396,9 @@ pub(crate) async fn hold_file(
 #[derive(Debug, Clone, Default)]
 pub struct ReadLog {
     known: Arc<Mutex<HashMap<PathBuf, Known>>>,
+    /// Refuse to overwrite an existing file with no recorded read. Shared by
+    /// every clone, like the log itself.
+    require_read: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What the agent last knew of a file.
@@ -449,6 +453,43 @@ impl ReadLog {
     /// An empty log.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Also refuse a `write_file` over an existing file this agent has **not
+    /// read at all** (off by default: such a write is allowed).
+    ///
+    /// The default guard stops a model from deleting the lines it did not
+    /// page through. This stops it from replacing a file it never opened,
+    /// which destroys content it has not seen at all. With it on, an existing
+    /// file can be overwritten only once the log knows it whole: read in full
+    /// (in one read or in pages), or last written by this agent. A path that
+    /// does not exist yet is always writable, and `edit_file` is not affected.
+    ///
+    /// The cost: rewriting a file longer than one `read_file` page
+    /// ([`DEFAULT_READ_MAX_LINES`]) means reading every page first. And a log
+    /// knows only what its own `read_file` showed: a file the model saw
+    /// through `bash` (`cat`), through another agent's tools, or before the
+    /// tools were rebuilt counts as never read.
+    ///
+    /// The setting belongs to the log, so it applies to every clone of it,
+    /// whenever it is set:
+    ///
+    /// ```rust
+    /// use yoagent::tools::{ReadFileTool, ReadLog, WriteFileTool};
+    ///
+    /// let log = ReadLog::new().require_read(true);
+    /// let read = ReadFileTool::new().with_read_log(log.clone());
+    /// let write = WriteFileTool::new().with_read_log(log);
+    /// ```
+    pub fn require_read(self, on: bool) -> Self {
+        self.require_read
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
+    /// Whether [`require_read`](Self::require_read) is on.
+    pub fn requires_read(&self) -> bool {
+        self.require_read.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Known>> {
@@ -555,8 +596,17 @@ impl ReadLog {
         current: &std::fs::Metadata,
     ) -> Option<String> {
         let entries = self.entries();
-        let Some(Known::Partial(read)) = entries.get(key) else {
-            return None;
+        let read = match entries.get(key) {
+            Some(Known::Partial(read)) => read,
+            Some(Known::Full(_)) => return None,
+            None if self.requires_read() => {
+                return Some(format!(
+                    "Refusing to overwrite {path}: it exists and you have not read it, so \
+                     writing it would replace content you have not seen. Read it with \
+                     read_file first, or change it in place with edit_file."
+                ));
+            }
+            None => return None,
         };
         let ranges: Vec<String> = read
             .ranges
@@ -1089,7 +1139,8 @@ pub struct WriteFileTool {
     /// escape. See [`PathSandbox`](crate::tools::PathSandbox).
     pub allowed_paths: Vec<String>,
     /// The [`ReadLog`] shared with this agent's [`ReadFileTool`]: when set, an
-    /// existing file it has read only in part is not overwritten. `None` (the
+    /// existing file it has read only in part is not overwritten (nor, with
+    /// [`ReadLog::require_read`], one it has not read at all). `None` (the
     /// default) overwrites without checking.
     pub read_log: Option<ReadLog>,
 }
@@ -1115,7 +1166,8 @@ impl WriteFileTool {
     }
 
     /// Refuse to overwrite an existing file that the [`ReadFileTool`] sharing
-    /// `log` has read only in part. See [`ReadLog`].
+    /// `log` has read only in part (and, with [`ReadLog::require_read`], one
+    /// it has not read at all). See [`ReadLog`].
     pub fn with_read_log(mut self, log: ReadLog) -> Self {
         self.read_log = Some(log);
         self
@@ -1179,7 +1231,8 @@ impl AgentTool for WriteFileTool {
         // until something reads it, and a device is not a file to overwrite.
         if let Ok(metadata) = tokio::fs::metadata(&io_path).await {
             require_regular_file(&metadata, path)?;
-            // Overwriting a file read only in part deletes the unseen lines.
+            // Overwriting a file read only in part deletes the unseen lines
+            // (and, when the log requires a read, so does one never read).
             if let Some((log, key)) = &logged {
                 if let Some(refusal) = log.overwrite_refusal(key, path, &metadata) {
                     return Err(ToolError::Failed(refusal));

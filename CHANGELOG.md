@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`ReadLog::require_read`: refuse a `write_file` over an existing file the agent never read.** With a shared `ReadLog`, `write_file` already refused to overwrite a file read only in part, but allowed one never read at all, which destroys content the model has not seen. `ReadLog::new().require_read(true)` refuses that too, with an error telling the model to read the file or use `edit_file`. An existing file is then overwritten only once the log knows it whole: read in full (one read or pages), or last written by this agent. A path that does not exist is always writable; `edit_file` is not affected. Off by default, and `default_tools()` leaves it off, so nothing changes unless you turn it on. The setting is shared by every clone of the log; `requires_read()` reads it. Rewriting a file longer than one `read_file` page then means reading every page first, and a file seen only through `bash` counts as never read (#461).
+
 ## 0.27.9 (2026-11-15)
 
 One fix, no breaking changes. yoagent-rutis (0.13.0) and yoagent-workers (0.4.0) are unchanged.

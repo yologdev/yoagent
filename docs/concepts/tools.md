@@ -195,6 +195,26 @@ let tools: Vec<Box<dyn AgentTool>> = vec![
 
 Give a sub-agent its own log: a shared one would count the parent's reads as the child's.
 
+### Requiring a read before any overwrite
+
+By default a file the agent never read can be overwritten: the guard above is about partial reads only. `ReadLog::require_read(true)` closes that case too, for a model that replaces a file it never opened:
+
+```rust
+let log = ReadLog::new().require_read(true);
+```
+
+```text
+Refusing to overwrite src/lib.rs: it exists and you have not read it, so writing it would
+replace content you have not seen. Read it with read_file first, or change it in place with
+edit_file.
+```
+
+- With it on, an existing file is overwritten only once the log knows it whole: read in full (in one read or in pages), or last written by this agent. A path that does not exist yet is always writable, and `edit_file` is not affected.
+- The setting belongs to the log, so it applies to every clone, whenever it is set. It is off by default, and `default_tools()` leaves it off.
+- The cost: rewriting a file longer than one `read_file` page (500 lines) means reading every page first.
+- The log knows only what its own `read_file` showed. A file the model saw through `bash` (`cat`), through another agent's tools, or before the tools were rebuilt counts as never read.
+- As above, a change on disk after a full read, with no read since, is not re-checked.
+
 The log lives as long as the tools, not the conversation: `Agent::reset()`, compaction and a new `SubAgentTool` delegation do not clear it (the tool `Arc`s are reused), and a read whose output is truncated or compacted afterwards still counts as read. Build a fresh `default_tools()` (or a fresh `ReadLog`) to start over.
 
 ## `BashTool` is not a sandbox

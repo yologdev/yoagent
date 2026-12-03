@@ -2946,3 +2946,154 @@ async fn a_page_of_empty_lines_is_bounded() {
         &text[..80]
     );
 }
+
+// --- write_file over a file never read (ReadLog::require_read) --------------
+
+fn strict_pair() -> (ReadFileTool, WriteFileTool) {
+    let log = ReadLog::new().require_read(true);
+    (
+        ReadFileTool::new().with_read_log(log.clone()),
+        WriteFileTool::new().with_read_log(log),
+    )
+}
+
+#[tokio::test]
+async fn with_require_read_a_write_over_an_unread_file_is_refused() {
+    let (_dir, path) = lines_file(3);
+    let (_r, w) = strict_pair();
+    let err = write(&w, &path, "replaced").await.unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!(
+            "Refusing to overwrite {path}: it exists and you have not read it, so writing it \
+             would replace content you have not seen. Read it with read_file first, or change \
+             it in place with edit_file."
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "line 1\nline 2\nline 3"
+    );
+}
+
+#[tokio::test]
+async fn with_require_read_a_file_read_in_full_can_be_overwritten() {
+    let (_dir, path) = lines_file(3);
+    let (r, w) = strict_pair();
+    read(&r, serde_json::json!({"path": path})).await;
+    write(&w, &path, "replaced").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "replaced");
+    // Its own write is knowledge of the whole file: a second one goes through.
+    write(&w, &path, "again").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "again");
+}
+
+#[tokio::test]
+async fn with_require_read_a_new_file_is_still_writable() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("sub/new.txt");
+    let path = path.to_str().unwrap();
+    let (_r, w) = strict_pair();
+    write(&w, path, "fresh").await.unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "fresh");
+    // And it is the agent's own file now.
+    write(&w, path, "fresh again").await.unwrap();
+}
+
+#[tokio::test]
+async fn with_require_read_pages_must_cover_the_file() {
+    let (_dir, path) = lines_file(900);
+    let (r, w) = strict_pair();
+    // A page that shows no lines is not a read.
+    read(&r, serde_json::json!({"path": path, "offset": 5000})).await;
+    let err = write(&w, &path, "x").await.unwrap_err().to_string();
+    assert!(err.contains("you have not read it"), "{err}");
+    // One page of two: the partial-read refusal, naming the lines.
+    read(&r, serde_json::json!({"path": path, "limit": 500})).await;
+    let err = write(&w, &path, "x").await.unwrap_err().to_string();
+    assert!(
+        err.contains("you have read only lines 1-500 of its 900 lines"),
+        "{err}"
+    );
+    // Both pages: allowed.
+    read(&r, serde_json::json!({"path": path, "offset": 501})).await;
+    write(&w, &path, "x").await.unwrap();
+}
+
+#[tokio::test]
+async fn with_require_read_an_empty_file_counts_once_read() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("empty.txt");
+    std::fs::write(&path, "").unwrap();
+    let path = path.to_str().unwrap();
+    let (r, w) = strict_pair();
+    assert!(write(&w, path, "x").await.is_err());
+    read(&r, serde_json::json!({"path": path})).await;
+    write(&w, path, "x").await.unwrap();
+}
+
+#[tokio::test]
+async fn require_read_is_off_by_default_and_shared_by_clones() {
+    let (_dir, path) = lines_file(3);
+    // Default: a file never read is overwritten, as before.
+    let log = ReadLog::new();
+    assert!(!log.requires_read());
+    let w = WriteFileTool::new().with_read_log(log.clone());
+    write(&w, &path, "one").await.unwrap();
+    // `default_tools()` keeps that default too.
+    let (_dir3, third) = lines_file(3);
+    let tools = default_tools();
+    tools
+        .iter()
+        .find(|t| t.name() == "write_file")
+        .unwrap()
+        .execute(
+            serde_json::json!({"path": third, "content": "x"}),
+            ctx("write_file"),
+        )
+        .await
+        .unwrap();
+
+    // Turned on through one handle after the tools took theirs: every clone
+    // sees it. (The write above made this file the agent's own, so use
+    // another.)
+    let (_dir2, other) = lines_file(3);
+    let log = log.require_read(true);
+    assert!(log.requires_read());
+    let err = write(&w, &other, "two").await.unwrap_err().to_string();
+    assert!(err.contains("you have not read it"), "{err}");
+    // And off again.
+    let _log = log.require_read(false);
+    write(&w, &other, "two").await.unwrap();
+}
+
+#[tokio::test]
+async fn with_require_read_a_read_by_another_spelling_counts() {
+    let (dir, path) = lines_file(3);
+    let (r, w) = strict_pair();
+    read(&r, serde_json::json!({"path": path})).await;
+    let other = format!("{}/./big.txt", dir.path().to_str().unwrap());
+    write(&w, &other, "replaced").await.unwrap();
+}
+
+#[tokio::test]
+async fn with_require_read_edit_file_and_other_logs_are_not_affected() {
+    let (_dir, path) = lines_file(3);
+    let (_r, w) = strict_pair();
+    // edit_file replaces text the model gave exactly: no read needed.
+    EditFileTool::new()
+        .execute(
+            serde_json::json!({"path": path, "old_text": "line 2", "new_text": "LINE 2"}),
+            ctx("edit_file"),
+        )
+        .await
+        .unwrap();
+    // The edit is not a read either.
+    assert!(write(&w, &path, "x").await.is_err());
+    // A read recorded in another agent's log does not count here.
+    let other = ReadFileTool::new().with_read_log(ReadLog::new());
+    read(&other, serde_json::json!({"path": path})).await;
+    assert!(write(&w, &path, "x").await.is_err());
+    // A write tool with no log at all never checks.
+    write(&WriteFileTool::new(), &path, "x").await.unwrap();
+}
