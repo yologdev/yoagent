@@ -206,12 +206,14 @@ let log = ReadLog::new().require_read(true);
 ```text
 Refusing to overwrite src/lib.rs: it exists and you have not read it, so writing it would
 replace content you have not seen. Read it with read_file first, or change it in place with
-edit_file.
+edit_file. If read_file cannot show it (it is not UTF-8 text, or an image it refuses),
+write_file cannot replace it: do not retry.
 ```
 
 - With it on, an existing file is overwritten only once the log knows it whole: read in full (in one read or in pages), or last written by this agent. A path that does not exist yet is always writable, and `edit_file` is not affected.
 - The setting belongs to the log, so it applies to every clone, whenever it is set. It is off by default, and `default_tools()` leaves it off.
-- The cost: rewriting a file longer than one `read_file` page (500 lines) means reading every page first.
+- The cost: rewriting a file longer than one `read_file` page (500 lines, fewer when the page reaches `max_bytes`) means reading every page first.
+- A file `read_file` cannot show can then not be replaced with `write_file` at all: one that is not UTF-8 text, an image format it refuses, an image too large. The refusal says so, so the model does not retry the read. A file with a line longer than `read_file` returns is shown with that line cut and stays partly read: it can be changed with `edit_file` only.
 - The log knows only what its own `read_file` showed. A file the model saw through `bash` (`cat`), through another agent's tools, or before the tools were rebuilt counts as never read.
 - As above, a change on disk after a full read, with no read since, is not re-checked.
 

@@ -2967,7 +2967,8 @@ async fn with_require_read_a_write_over_an_unread_file_is_refused() {
         format!(
             "Refusing to overwrite {path}: it exists and you have not read it, so writing it \
              would replace content you have not seen. Read it with read_file first, or change \
-             it in place with edit_file."
+             it in place with edit_file. If read_file cannot show it (it is not UTF-8 text, or \
+             an image it refuses), write_file cannot replace it: do not retry."
         )
     );
     assert_eq!(
@@ -3096,4 +3097,68 @@ async fn with_require_read_edit_file_and_other_logs_are_not_affected() {
     assert!(write(&w, &path, "x").await.is_err());
     // A write tool with no log at all never checks.
     write(&WriteFileTool::new(), &path, "x").await.unwrap();
+}
+
+/// An image read is a read of the whole file.
+#[tokio::test]
+async fn with_require_read_an_image_read_counts() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("a.png");
+    std::fs::write(&path, png(4, 4)).unwrap();
+    let path = path.to_str().unwrap();
+    let (r, w) = strict_pair();
+    assert!(write(&w, path, "x").await.is_err());
+    read(&r, serde_json::json!({"path": path})).await;
+    write(&w, path, "x").await.unwrap();
+}
+
+/// A file over `max_bytes` is read in streamed pages; once they cover it,
+/// it can be overwritten.
+#[tokio::test]
+async fn with_require_read_streamed_pages_of_a_large_file_count() {
+    let (_dir, path) = lines_file(40);
+    let log = ReadLog::new().require_read(true);
+    let mut r = ReadFileTool::new().with_read_log(log.clone());
+    r.max_bytes = 200;
+    let w = WriteFileTool::new().with_read_log(log);
+    assert!(std::fs::metadata(&path).unwrap().len() > 200);
+    read(
+        &r,
+        serde_json::json!({"path": path, "offset": 1, "limit": 10}),
+    )
+    .await;
+    let err = write(&w, &path, "x").await.unwrap_err().to_string();
+    assert!(
+        err.contains("you have read only lines 1-10 of its 40 lines"),
+        "{err}"
+    );
+    for offset in [11, 21, 31] {
+        read(
+            &r,
+            serde_json::json!({"path": path, "offset": offset, "limit": 10}),
+        )
+        .await;
+    }
+    write(&w, &path, "x").await.unwrap();
+}
+
+/// What `read_file` cannot show cannot be replaced: the refusal says so
+/// rather than sending the model to a read that fails every time.
+#[tokio::test]
+async fn with_require_read_an_unreadable_file_is_refused_with_a_way_out() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("latin1.txt");
+    std::fs::write(&path, b"caf\xe9\n").unwrap();
+    let path = path.to_str().unwrap();
+    let (r, w) = strict_pair();
+    assert!(r
+        .execute(serde_json::json!({"path": path}), ctx("read_file"))
+        .await
+        .is_err());
+    let err = write(&w, path, "x").await.unwrap_err().to_string();
+    assert!(
+        err.contains("write_file cannot replace it: do not retry"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"caf\xe9\n");
 }

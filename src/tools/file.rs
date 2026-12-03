@@ -465,11 +465,20 @@ impl ReadLog {
     /// (in one read or in pages), or last written by this agent. A path that
     /// does not exist yet is always writable, and `edit_file` is not affected.
     ///
-    /// The cost: rewriting a file longer than one `read_file` page
-    /// ([`DEFAULT_READ_MAX_LINES`]) means reading every page first. And a log
-    /// knows only what its own `read_file` showed: a file the model saw
-    /// through `bash` (`cat`), through another agent's tools, or before the
-    /// tools were rebuilt counts as never read.
+    /// The costs:
+    /// - Rewriting a file longer than one `read_file` page
+    ///   ([`DEFAULT_READ_MAX_LINES`] lines, fewer when the page reaches the
+    ///   tool's `max_bytes`) means reading every page first.
+    /// - A file `read_file` cannot show can no longer be replaced with
+    ///   `write_file` at all: one that is not UTF-8 text, an image format it
+    ///   refuses, an image too large. The refusal says so, so that the model
+    ///   does not retry the read.
+    /// - A file with a line longer than `read_file` returns is shown with
+    ///   that line cut, and so stays partly read however many pages follow:
+    ///   it can be changed with `edit_file` only.
+    /// - A log knows only what its own `read_file` showed: a file the model
+    ///   saw through `bash` (`cat`), through another agent's tools, or
+    ///   before the tools were rebuilt counts as never read.
     ///
     /// The setting belongs to the log, so it applies to every clone of it,
     /// whenever it is set:
@@ -603,7 +612,9 @@ impl ReadLog {
                 return Some(format!(
                     "Refusing to overwrite {path}: it exists and you have not read it, so \
                      writing it would replace content you have not seen. Read it with \
-                     read_file first, or change it in place with edit_file."
+                     read_file first, or change it in place with edit_file. If read_file \
+                     cannot show it (it is not UTF-8 text, or an image it refuses), \
+                     write_file cannot replace it: do not retry."
                 ));
             }
             None => return None,
