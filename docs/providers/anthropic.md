@@ -195,13 +195,23 @@ request.
 
 ### Cache Control
 
-Up to three `cache_control: {"type": "ephemeral"}` breakpoints, controlled by
-`CacheConfig` (default `CacheStrategy::Auto` places all three):
+Up to four `cache_control: {"type": "ephemeral"}` breakpoints (Anthropic's
+limit), controlled by `CacheConfig` (default `CacheStrategy::Auto` places them
+all):
 
 - **System prompt**
 - **Last tool definition**
-- **The last block of the latest earlier message with non-empty content**
-  (normally the second-to-last message)
+- **The history**: the latest earlier message that has a block able to carry a
+  breakpoint (normally the second-to-last message), on its last such block
+- **A bridge**, only after a large batch of tool calls: the message just before
+  the newest assistant message, so the previous request's cache entry stays
+  within Anthropic's ~20-block lookback
+
+A breakpoint goes only on a text (non-empty), image, tool-use or tool-result
+block. Anthropic rejects one on a `thinking` or `redacted_thinking` block, so a
+message that ends in thinking is marked on the block before it, and a
+thinking-only message (a refused turn that kept only its reasoning, say) is
+passed over for the message before it.
 
 `enabled: false` or `CacheStrategy::Disabled` places none; `Manual` picks them
 individually. On repeated calls only the newest message is processed at full

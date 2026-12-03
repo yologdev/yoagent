@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **Anthropic: a cache breakpoint no longer lands on a thinking block.** The history breakpoint, and the bridge after a large tool batch, went on the last block of a message whatever its type. When that block was `thinking` or `redacted_thinking` (an assistant message holding only its reasoning, such as a refused or interrupted turn), Anthropic answered 400 (`thinking.cache_control: Extra inputs are not permitted`). The same request is rebuilt on every turn, so every later request of the session failed too. A breakpoint now goes on the message's last block that can carry one (text that is not empty, image, tool use, tool result), and a message with no such block is passed over for the one before it (#455, #458).
+
 ## 0.27.9 (2026-11-15)
 
 One fix, no breaking changes. yoagent-rutis (0.13.0) and yoagent-workers (0.4.0) are unchanged.

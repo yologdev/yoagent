@@ -629,18 +629,15 @@ pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde
     };
 
     // Breakpoint 3: scan backwards from second-to-last message to find one with
-    // non-empty content to place the cache breakpoint on
+    // a block that takes a breakpoint (see `breakpoint_block`: not a thinking
+    // block, not empty text)
     if caching_enabled && cache_messages && messages.len() >= 2 {
         let mut main = None;
         for idx in (0..messages.len() - 1).rev() {
-            if let Some(content) = messages[idx]["content"].as_array_mut() {
-                if let Some(last_block) = content.last_mut() {
-                    if !is_empty_text(last_block) {
-                        last_block["cache_control"] = serde_json::json!({"type": "ephemeral"});
-                        main = Some(idx);
-                        break;
-                    }
-                }
+            if let Some(block) = breakpoint_block(&mut messages[idx]) {
+                block["cache_control"] = serde_json::json!({"type": "ephemeral"});
+                main = Some(idx);
+                break;
             }
         }
         // Breakpoint 4, the bridge. Anthropic looks back only about 20
@@ -654,10 +651,7 @@ pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde
         // message back, and keeps it read.
         if let Some(main) = main {
             if let Some(bridge) = bridge_breakpoint(&messages, main) {
-                if let Some(block) = messages[bridge]["content"]
-                    .as_array_mut()
-                    .and_then(|c| c.last_mut())
-                {
+                if let Some(block) = breakpoint_block(&mut messages[bridge]) {
                     block["cache_control"] = serde_json::json!({"type": "ephemeral"});
                 }
             }
@@ -917,21 +911,48 @@ struct AnthropicMessageInfo {
 /// about 20; a margin below that costs at most one small cache write).
 const BRIDGE_DISTANCE: usize = 16;
 
-/// A text block with nothing in it: no breakpoint goes there.
-fn is_empty_text(block: &serde_json::Value) -> bool {
-    block.get("type").and_then(|t| t.as_str()) == Some("text")
-        && block
+/// Whether a content block may carry `cache_control`. Anthropic takes it on
+/// text, image, document, tool-use and tool-result blocks and answers 400 for
+/// one on a `thinking` or `redacted_thinking` block ("thinking.cache_control:
+/// Extra inputs are not permitted"). The request is rebuilt the same way every
+/// turn, so one such marker failed every later request of the session. Empty
+/// text is refused as well. An allow-list, so a block type added later gets
+/// no marker until it is known to take one.
+fn takes_breakpoint(block: &serde_json::Value) -> bool {
+    match block.get("type").and_then(|t| t.as_str()) {
+        Some("text") => !block
             .get("text")
             .and_then(|t| t.as_str())
             .unwrap_or("")
-            .is_empty()
+            .is_empty(),
+        Some("image" | "document" | "tool_use" | "tool_result") => true,
+        _ => false,
+    }
+}
+
+/// Position of the block of `message` a breakpoint goes on: its last block
+/// that takes one. An assistant message that ends in thinking (a refused or
+/// interrupted turn that kept only its reasoning after some text) is marked
+/// on the block before; the prefix cached is then that much shorter. `None`
+/// when no block takes one (a thinking-only message, or no content).
+fn breakpoint_position(message: &serde_json::Value) -> Option<usize> {
+    message["content"]
+        .as_array()?
+        .iter()
+        .rposition(takes_breakpoint)
+}
+
+/// The block of `message` a breakpoint goes on (see [`breakpoint_position`]).
+fn breakpoint_block(message: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
+    let position = breakpoint_position(message)?;
+    message["content"].as_array_mut()?.get_mut(position)
 }
 
 /// Where the bridge breakpoint goes: the message just before the newest
 /// assistant message (the previous request's last message, one past its
 /// history breakpoint), when the blocks from it to the main breakpoint at
 /// `main` are [`BRIDGE_DISTANCE`] or more. `None` when no bridge is needed or
-/// there is nothing to put it on.
+/// that message has no block that takes a breakpoint.
 fn bridge_breakpoint(messages: &[serde_json::Value], main: usize) -> Option<usize> {
     let newest_assistant = messages[..=main]
         .iter()
@@ -941,8 +962,8 @@ fn bridge_breakpoint(messages: &[serde_json::Value], main: usize) -> Option<usiz
         .iter()
         .map(|m| m["content"].as_array().map_or(0, Vec::len))
         .sum();
-    let last = messages[bridge]["content"].as_array()?.last()?;
-    (blocks >= BRIDGE_DISTANCE && !is_empty_text(last)).then_some(bridge)
+    (blocks >= BRIDGE_DISTANCE && breakpoint_position(&messages[bridge]).is_some())
+        .then_some(bridge)
 }
 
 /// Every count tolerates `null` as well as a missing key (the API types make
@@ -1263,6 +1284,163 @@ mod tests {
         // System + last tool + main + bridge: Anthropic's limit is 4.
         let all = body.to_string().matches("cache_control").count();
         assert!(all <= 4, "{all} breakpoints");
+    }
+
+    /// The request for `[user, assistant(blocks), user]` with caching on.
+    fn body_with_assistant(blocks: Vec<Content>) -> serde_json::Value {
+        let mut config = make_config(CacheConfig::default());
+        config.messages = vec![
+            Message::user("first"),
+            Message::assistant(
+                blocks,
+                StopReason::Refusal,
+                "claude",
+                "anthropic",
+                Usage::default(),
+            ),
+            Message::user("second"),
+        ];
+        build_request_body(&config, false)
+    }
+
+    /// `(message index, block index, block type)` of every marked block.
+    fn marked_blocks(body: &serde_json::Value) -> Vec<(usize, usize, String)> {
+        let mut out = Vec::new();
+        for (m, message) in body["messages"].as_array().unwrap().iter().enumerate() {
+            for (b, block) in message["content"].as_array().unwrap().iter().enumerate() {
+                if block.get("cache_control").is_some() {
+                    out.push((m, b, block["type"].as_str().unwrap().to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_thinking_only_message_takes_no_breakpoint() {
+        // Anthropic answers 400 ("thinking.cache_control: Extra inputs are
+        // not permitted") for a marker on a thinking block, and the same
+        // request is rebuilt every turn, so the session stayed broken. A
+        // refused turn that kept only its reasoning is such a message. The
+        // breakpoint moves to the message before it.
+        for thinking in [
+            Content::thinking_signed("reasoning", "sig"),
+            Content::thinking_redacted(ApiProtocol::AnthropicMessages, "opaque"),
+        ] {
+            let body = body_with_assistant(vec![thinking]);
+            assert_eq!(
+                body["messages"][1]["content"].as_array().unwrap().len(),
+                1,
+                "the thinking block is still sent"
+            );
+            assert_eq!(marked_blocks(&body), vec![(0, 0, "text".to_string())]);
+        }
+    }
+
+    #[test]
+    fn a_message_ending_in_thinking_is_marked_on_its_last_other_block() {
+        let body = body_with_assistant(vec![
+            Content::thinking_signed("before", "sig"),
+            Content::Text {
+                text: "partial answer".into(),
+            },
+            Content::thinking_signed("after", "sig"),
+            Content::thinking_redacted(ApiProtocol::AnthropicMessages, "opaque"),
+        ]);
+        assert_eq!(marked_blocks(&body), vec![(1, 1, "text".to_string())]);
+    }
+
+    #[test]
+    fn only_thinking_in_the_history_leaves_the_messages_unmarked() {
+        let mut config = make_config(CacheConfig::default());
+        config.messages = vec![
+            Message::assistant(
+                vec![Content::thinking_signed("reasoning", "sig")],
+                StopReason::Stop,
+                "claude",
+                "anthropic",
+                Usage::default(),
+            ),
+            Message::user("go on"),
+        ];
+        let body = build_request_body(&config, false);
+        assert_eq!(marked_blocks(&body), vec![]);
+        // The system prompt and the tools keep theirs.
+        assert_eq!(body.to_string().matches("cache_control").count(), 2);
+    }
+
+    #[test]
+    fn the_bridge_never_lands_on_a_thinking_block() {
+        // The bridge goes on the message before the newest assistant message.
+        // Make that one end in thinking, with a large batch after it.
+        let mut config = tool_history(12);
+        let newest_assistant = config
+            .messages
+            .iter()
+            .rposition(|m| matches!(m, Message::Assistant { .. }))
+            .unwrap();
+        config.messages.insert(
+            newest_assistant,
+            Message::assistant(
+                vec![
+                    Content::Text {
+                        text: "let me think".into(),
+                    },
+                    Content::thinking_signed("reasoning", "sig"),
+                ],
+                StopReason::Stop,
+                "claude",
+                "anthropic",
+                Usage::default(),
+            ),
+        );
+        let body = build_request_body(&config, false);
+        let marked = marked_blocks(&body);
+        assert!(
+            marked.contains(&(newest_assistant, 0, "text".to_string())),
+            "bridge on the text block: {marked:?}"
+        );
+        assert!(marked.iter().all(|(_, _, kind)| kind != "thinking"));
+
+        // Thinking alone: no bridge at all, the main breakpoint stays.
+        config.messages[newest_assistant] = Message::assistant(
+            vec![Content::thinking_signed("reasoning", "sig")],
+            StopReason::Stop,
+            "claude",
+            "anthropic",
+            Usage::default(),
+        );
+        let body = build_request_body(&config, false);
+        let marked = marked_blocks(&body);
+        assert_eq!(marked.len(), 1, "{marked:?}");
+        assert_eq!(marked[0].0, body["messages"].as_array().unwrap().len() - 2);
+    }
+
+    #[test]
+    fn only_known_block_types_take_a_breakpoint() {
+        for (block, takes) in [
+            (serde_json::json!({"type": "text", "text": "hi"}), true),
+            (serde_json::json!({"type": "text", "text": ""}), false),
+            (serde_json::json!({"type": "image", "source": {}}), true),
+            (serde_json::json!({"type": "document", "source": {}}), true),
+            (serde_json::json!({"type": "tool_use", "id": "a"}), true),
+            (
+                serde_json::json!({"type": "tool_result", "tool_use_id": "a"}),
+                true,
+            ),
+            (
+                serde_json::json!({"type": "thinking", "thinking": "x"}),
+                false,
+            ),
+            (
+                serde_json::json!({"type": "redacted_thinking", "data": "x"}),
+                false,
+            ),
+            (serde_json::json!({"type": "something_new"}), false),
+            (serde_json::json!({}), false),
+        ] {
+            assert_eq!(takes_breakpoint(&block), takes, "{block}");
+        }
     }
 
     #[test]
