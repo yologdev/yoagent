@@ -41,6 +41,18 @@ Google uses a different message format than OpenAI/Anthropic:
 | System prompt | `systemInstruction` field |
 | Tools | `tools[].functionDeclarations[]` |
 
+### Temperature
+
+Gemini 3.6 and later (Gemini 4 included) and Gemini 3.5 Flash-Lite ignore
+`temperature`, `topP` and `topK` without an error: Google's API reference says
+each "is no longer supported and is silently ignored on Gemini 3.6 Flash and
+newer models", and promises an error in later generations. So
+`ModelConfig::google(id, ..)` and the Gemini presets turn
+`ModelConfig::accepts_sampling_params` off for those ids, and the agent loop
+sends no temperature, logging one `warn!` per model when it drops one you set.
+Earlier Gemini models still get it. If a model does take one, turn it back on
+with `with_accepts_sampling_params(true)`.
+
 ### Thinking
 
 Both Google AI Studio and Vertex AI map `ThinkingLevel` onto

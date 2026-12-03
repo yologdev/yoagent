@@ -938,16 +938,23 @@ const BEDROCK_PROFILE_PREFIXES: &[&str] = &[
     "global", "us", "us-gov", "eu", "apac", "jp", "au", "ca", "in",
 ];
 
-/// Bedrock model ids (after `anthropic.`) of the Claude models with a preset,
-/// with the preset's Anthropic id, per AWS's model cards
-/// (`docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-*`).
-/// Only Haiku 4.5 carries a date and version; the rest are the Anthropic id.
+/// Bedrock model ids (after `anthropic.`) of the Claude models with a preset
+/// or with limits in the price table, with the Anthropic id, per AWS's model
+/// cards (`docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-*`)
+/// and Anthropic's Bedrock page. Haiku 4.5 and Opus 4.5 carry a date and
+/// `-v1:0`, Opus 4.6 a bare `-v1` (the last id with that suffix); the rest
+/// are the Anthropic id.
 const BEDROCK_CLAUDE_IDS: &[(&str, &str)] = &[
+    ("claude-fable-5-2", "claude-fable-5-2"),
     ("claude-fable-5-1", "claude-fable-5-1"),
     ("claude-fable-5", "claude-fable-5"),
     ("claude-opus-5-5", "claude-opus-5-5"),
     ("claude-opus-5", "claude-opus-5"),
     ("claude-opus-4-8", "claude-opus-4-8"),
+    // No named preset: built from the price table's limits.
+    ("claude-opus-4-7", "claude-opus-4-7"),
+    ("claude-opus-4-6-v1", "claude-opus-4-6"),
+    ("claude-opus-4-5-20251101-v1:0", "claude-opus-4-5"),
     ("claude-sonnet-5-5", "claude-sonnet-5-5"),
     ("claude-sonnet-5", "claude-sonnet-5"),
     ("claude-sonnet-4-6", "claude-sonnet-4-6"),
@@ -1101,10 +1108,41 @@ fn accepts_sampling_params_default() -> bool {
 ///   `none` (Astra and 6.1 Sol do not support it), and this crate never
 ///   sends `none` — `ThinkingLevel::Off` sends no effort, leaving the default.
 ///
-/// `true` for anything else, including an id with no Claude version.
+/// - a Gemini id from 3.6 on (`gemini-3.6-flash`, `gemini-3.8-flash`, every
+///   `gemini-4-…`) and `gemini-3.5-flash-lite`, after any `vendor/` or
+///   `models/` prefix. These do not reject them: Google's API reference says
+///   of each of the three fields "This field is no longer supported and is
+///   silently ignored on Gemini 3.6 Flash and newer models", and its Gemini
+///   3.6 notes apply that to "Gemini 3.6 Flash and Gemini 3.5 Flash-Lite …
+///   and all future Gemini model releases", with an error promised for later
+///   generations. Off, so that the caller is told the value did nothing.
+///
+/// `true` for anything else, including an id with no Claude version, and the
+/// earlier Gemini models (Google only advises leaving their defaults).
 pub(crate) fn takes_sampling_params(id: &str) -> bool {
     let model = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
-    !(model.starts_with("gpt-6") || matches!(claude_version(id), Some(v) if v >= (4, 7)))
+    !(model.starts_with("gpt-6")
+        || matches!(claude_version(id), Some(v) if v >= (4, 7))
+        || gemini_ignores_sampling_params(&model))
+}
+
+/// Whether the lower-case Gemini model id `model` is one Google documents as
+/// ignoring sampling parameters: version 3.6 or later (`gemini-{major}` or
+/// `gemini-{major}.{minor}`, then `-…`), or `gemini-3.5-flash-lite`. An id
+/// with no version there (`gemini-flash-latest`, `gemini-embedding-2`) is not.
+fn gemini_ignores_sampling_params(model: &str) -> bool {
+    let Some(rest) = model.strip_prefix("gemini-") else {
+        return false;
+    };
+    if rest.starts_with("3.5-flash-lite") {
+        return true;
+    }
+    let version = rest.split('-').next().unwrap_or("");
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    match (major.parse::<u32>(), minor.parse::<u32>()) {
+        (Ok(major), Ok(minor)) => (major, minor) >= (3, 6),
+        _ => false,
+    }
 }
 
 /// Full model configuration. Knows everything needed to make API calls.
@@ -1216,11 +1254,14 @@ pub struct ModelConfig {
     /// logging that at `warn` the first time per model and at `debug` after
     /// (a provider's `stream` called directly is unaffected).
     /// [`anthropic`](Self::anthropic), [`openai`](Self::openai),
-    /// [`openai_responses`](Self::openai_responses) and the OpenCode gateways
-    /// turn it off from the id for a model that rejects one with a 400: a
-    /// Claude model from 4.7 on, and a GPT-6 model (it takes one only at
-    /// reasoning effort `none`; none defaults to that, and this crate never
-    /// sends it). So do the presets built on them, including those
+    /// [`openai_responses`](Self::openai_responses), [`google`](Self::google)
+    /// and the OpenCode gateways turn it off from the id for a model that
+    /// rejects one with a 400: a Claude model from 4.7 on, and a GPT-6 model
+    /// (it takes one only at reasoning effort `none`; none defaults to that,
+    /// and this crate never sends it). They also turn it off for a model
+    /// that silently ignores one: Gemini 3.6 and later (Gemini 4 included)
+    /// and Gemini 3.5 Flash-Lite, so the dropped value is reported instead of
+    /// sent to no effect. So do the presets built on them, including those
     /// [`preset`](Self::preset) builds for `"bedrock"` and `"openrouter"`.
     /// Any other gateway or `custom` config keeps `true` — set it yourself —
     /// as do OpenAI's other reasoning models, whose default effort may be
@@ -1580,6 +1621,47 @@ impl ModelConfig {
             max_tokens: 64_000,
             anthropic: Some(AnthropicCompat::default().with_native_structured_output(true)),
             ..Self::anthropic("claude-fable-5-1", "Claude Fable 5.1")
+        }
+    }
+
+    /// Claude Fable 5.2. 1M context; defaults to 64K of the model's 128K max
+    /// output.
+    ///
+    /// Cheaper than [`claude_fable_5_1`](Self::claude_fable_5_1) in every
+    /// column: $8 / $40, 5-minute cache write $10, cache hits $0.20 (0.025x
+    /// input, as on Fable 5.1). A consumer that maps `claude-fable-5-2` onto
+    /// `claude_fable_5()` by prefix reports input and output 25% high and
+    /// cache reads 5x high. The 1-hour cache write ($16) is not modelled
+    /// because this crate only places 5-minute (`ephemeral`) breakpoints.
+    /// There is no long-context tier: the full 1M window bills at these rates.
+    ///
+    /// At the API level it behaves like Fable 5.1:
+    /// - Thinking is always on (adaptive) and cannot be turned off;
+    ///   `ThinkingLevel::Off` omits the field, and the model thinks at its
+    ///   default effort. Budget-based thinking and `disabled` are a 400.
+    /// - Forced `tool_choice` (`any` / `tool`) is a 400. The preset sets
+    ///   [`AnthropicCompat::native_structured_output`], so
+    ///   [`Agent::prompt_structured`](crate::Agent::prompt_structured) uses
+    ///   `output_config.format` and never forces a tool.
+    /// - `temperature`, `top_p` and `top_k` are to be omitted (a non-default
+    ///   value is a 400);
+    ///   [`accepts_sampling_params`](Self::accepts_sampling_params) is off,
+    ///   so the agent loop sends none.
+    ///
+    /// On Bedrock (`ModelConfig::preset("bedrock", ..)`) the id is
+    /// `anthropic.claude-fable-5-2`, which AWS serves only through its
+    /// `global.` and `us.` inference profiles.
+    ///
+    /// Rates verified against the raw markup of
+    /// <https://platform.claude.com/docs/en/about-claude/pricing> on
+    /// 2026-12-04, limits against the models overview page. Carried in
+    /// `prices.json`; see [`CostConfig`] — a snapshot, not an authority.
+    pub fn claude_fable_5_2() -> Self {
+        Self {
+            context_window: 1_000_000,
+            max_tokens: 64_000,
+            anthropic: Some(AnthropicCompat::default().with_native_structured_output(true)),
+            ..Self::anthropic("claude-fable-5-2", "Claude Fable 5.2")
         }
     }
 
@@ -2306,6 +2388,7 @@ impl ModelConfig {
     const PRESETS: &'static [(&'static str, &'static str, fn() -> Self)] = &[
         ("anthropic", "claude-fable-5", Self::claude_fable_5),
         ("anthropic", "claude-fable-5-1", Self::claude_fable_5_1),
+        ("anthropic", "claude-fable-5-2", Self::claude_fable_5_2),
         ("anthropic", "claude-opus-5-5", Self::claude_opus_5_5),
         ("anthropic", "claude-opus-5", Self::claude_opus_5),
         ("anthropic", "claude-opus-4-8", Self::claude_opus_4_8),
@@ -2454,8 +2537,11 @@ impl ModelConfig {
     /// resolves, by the same rules (prefixes `global`, `us`, `us-gov`, `eu`,
     /// `apac`, `jp`, `au`, `ca`, `in`; Bedrock's spelling of Haiku 4.5), or
     /// `None` where that finds nothing. Only Claude models with a yoagent
-    /// preset are mapped (Bedrock ids are listed as AWS's model cards spell
-    /// them; others are added when verified).
+    /// preset, or with limits in the bundled price table (Opus 4.7, 4.6 and
+    /// 4.5), are mapped (Bedrock ids are listed as AWS's model cards spell
+    /// them — `anthropic.claude-opus-4-6-v1`,
+    /// `anthropic.claude-opus-4-5-20251101-v1:0`; others are added when
+    /// verified).
     ///
     /// For pricing Bedrock yourself: the Bedrock preset is unpriced, because
     /// Bedrock bills its own rates — regional and geographic profiles and
@@ -2490,10 +2576,15 @@ impl ModelConfig {
             .map(|(_, anthropic_id)| (*anthropic_id).to_owned())
     }
 
-    /// A Claude preset on Amazon Bedrock (see [`preset`](Self::preset)).
+    /// A Claude preset on Amazon Bedrock (see [`preset`](Self::preset)): the
+    /// named preset, else a model whose limits the price table states (built
+    /// by the generic constructor, which reads them), as for OpenRouter.
     fn bedrock_preset(id: &str) -> Option<ModelConfig> {
         let anthropic_id = Self::bedrock_anthropic_id(id)?;
-        let vendor = Self::named_preset("anthropic", &anthropic_id)?;
+        let vendor = Self::named_preset("anthropic", &anthropic_id).or_else(|| {
+            super::prices::global::resolved_limits("anthropic", &anthropic_id)
+                .and_then(|_| Self::generic("anthropic", &anthropic_id))
+        })?;
         Some(Self {
             id: id.to_owned(),
             api: ApiProtocol::BedrockConverseStream,
@@ -3238,9 +3329,15 @@ impl ModelConfig {
     /// marked. Current Gemini models have presets with their real limits
     /// (1,048,576 / 65,536, thinking) — [`gemini_4_argon`](Self::gemini_4_argon),
     /// [`gemini_3_8_flash`](Self::gemini_3_8_flash); prefer them (or [`ModelConfig::preset`]), which set those too.
+    ///
+    /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off for
+    /// an id Google documents as ignoring `temperature`, `topP` and `topK`:
+    /// Gemini 3.6 and later, and Gemini 3.5 Flash-Lite.
     pub fn google(id: impl Into<String>, name: impl Into<String>) -> Self {
+        let id = id.into();
+        let accepts_sampling_params = takes_sampling_params(&id);
         Self {
-            id: id.into(),
+            id,
             name: name.into(),
             api: ApiProtocol::GoogleGenerativeAi,
             provider: "google".into(),
@@ -3251,7 +3348,7 @@ impl ModelConfig {
             cost: None, // set by `priced`
             list_priced: false,
             image_input: true,
-            accepts_sampling_params: true,
+            accepts_sampling_params,
             headers: HashMap::new(),
             google: None,
             anthropic: None,
@@ -3407,7 +3504,7 @@ mod tests {
                 config.id
             );
         }
-        assert_eq!(keys.len(), 32);
+        assert_eq!(keys.len(), 33);
     }
 
     #[test]
@@ -3484,9 +3581,40 @@ mod tests {
                 .unwrap();
         assert_eq!((haiku.context_window, haiku.max_tokens), (200_000, 32_000));
         assert_eq!(haiku.id, "global.anthropic.claude-haiku-4-5-20251001-v1:0");
-        // Every row names a real preset.
+        // Opus 4.6 and 4.5 carry a version on Bedrock, and have no named
+        // preset: their limits come from the price table (#460).
+        for (id, limits) in [
+            ("anthropic.claude-opus-4-7", (1_000_000, 64_000)),
+            ("eu.anthropic.claude-opus-4-6-v1", (1_000_000, 64_000)),
+            (
+                "global.anthropic.claude-opus-4-5-20251101-v1:0",
+                (200_000, 32_000),
+            ),
+        ] {
+            let config = ModelConfig::preset("bedrock", id).unwrap();
+            assert_eq!((config.context_window, config.max_tokens), limits, "{id}");
+            assert_eq!(config.id, id);
+            assert_eq!(config.api, ApiProtocol::BedrockConverseStream);
+            assert!(config.cost.is_none() && !config.list_priced, "{id}");
+            assert!(config.anthropic.is_none(), "{id}");
+        }
+        // Fable 5.2 is the Anthropic id.
+        let fable = ModelConfig::preset("bedrock", "global.anthropic.claude-fable-5-2").unwrap();
+        assert_eq!(
+            (fable.context_window, fable.max_tokens),
+            (1_000_000, 64_000)
+        );
+        // Every row names a preset, or a model the price table gives limits.
         for (bedrock, anthropic) in BEDROCK_CLAUDE_IDS {
-            let preset = ModelConfig::preset("anthropic", anthropic).unwrap();
+            let preset = ModelConfig::preset("anthropic", anthropic)
+                .or_else(|| {
+                    assert!(
+                        PRICED_WITHOUT_PRESET.contains(&("anthropic", anthropic)),
+                        "{anthropic}"
+                    );
+                    ModelConfig::generic("anthropic", anthropic)
+                })
+                .unwrap();
             let on_bedrock =
                 ModelConfig::preset("bedrock", &format!("us.anthropic.{bedrock}")).unwrap();
             assert_eq!(
@@ -3524,9 +3652,24 @@ mod tests {
                 "{id}"
             );
             assert!(ModelConfig::preset("bedrock", &id).is_some(), "{id}");
+            // A named preset, or limits stated in the bundled table.
             assert!(
-                ModelConfig::preset("anthropic", anthropic).is_some(),
+                ModelConfig::preset("anthropic", anthropic).is_some()
+                    || crate::provider::PriceTable::builtin()
+                        .entry("anthropic", anthropic)
+                        .is_some_and(|e| e.limits().is_some()),
                 "{anthropic}"
+            );
+        }
+        // The versioned Bedrock ids of the table-only Opus models.
+        for (id, anthropic) in [
+            ("us.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"),
+            ("anthropic.claude-opus-4-5-20251101-v1:0", "claude-opus-4-5"),
+            ("jp.anthropic.claude-opus-4-7", "claude-opus-4-7"),
+        ] {
+            assert_eq!(
+                ModelConfig::bedrock_anthropic_id(id).as_deref(),
+                Some(anthropic)
             );
         }
     }
@@ -3552,7 +3695,14 @@ mod tests {
             // Mantle's spelling of Haiku 4.5, not the bedrock-runtime one.
             "anthropic.claude-haiku-4-5",
             "us.anthropic.claude-haiku-4-5-20251001-v2:0",
-            "us.anthropic.claude-opus-4-6-v1",
+            // Opus 4.6 is `-v1` on Bedrock, Opus 4.5 dated with `-v1:0`.
+            "us.anthropic.claude-opus-4-6",
+            "us.anthropic.claude-opus-4-6-v1:0",
+            "us.anthropic.claude-opus-4-5",
+            "us.anthropic.claude-opus-4-5-20251101",
+            "us.anthropic.claude-opus-4-7-v1",
+            // No preset and no limits in the table.
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             // Haiku 4.5's Bedrock id, almost.
             "global.anthropic.claude-haiku-4-5-20251001",
             "us.anthropic.claude-haiku-4-5-20251001-v1",
@@ -3587,6 +3737,10 @@ mod tests {
             (
                 "anthropic/claude-fable-5.1",
                 ModelConfig::claude_fable_5_1(),
+            ),
+            (
+                "anthropic/claude-fable-5.2",
+                ModelConfig::claude_fable_5_2(),
             ),
             ("openai/gpt-6-sol", ModelConfig::gpt_6_sol()),
             ("openai/gpt-5.5", ModelConfig::gpt_5_5()),
@@ -3952,6 +4106,25 @@ mod tests {
         assert_eq!(c51.output_per_million, c5.output_per_million);
         assert_eq!(c51.cache_write_per_million, c5.cache_write_per_million);
 
+        // Fable 5.2: cheaper in every column, cache hits still 0.025x input
+        // (#456). A prefix match onto Fable 5 would bill it 25% high on
+        // input and output and 5x high on cache reads.
+        let fable_5_2 = ModelConfig::claude_fable_5_2();
+        assert_eq!(fable_5_2.id, "claude-fable-5-2");
+        assert_eq!(fable_5_2.name, "Claude Fable 5.2");
+        assert_eq!(fable_5_2.api, ApiProtocol::AnthropicMessages);
+        assert_eq!(fable_5_2.context_window, 1_000_000);
+        assert_eq!(fable_5_2.max_tokens, 64_000);
+        assert!(!fable_5_2.accepts_sampling_params);
+        let compat = fable_5_2.anthropic.clone().unwrap();
+        assert!(compat.native_structured_output && compat.adaptive_thinking);
+        let c52 = fable_5_2.cost.unwrap();
+        assert_eq!(c52.input_per_million, 8.0);
+        assert_eq!(c52.output_per_million, 40.0);
+        assert_eq!(c52.cache_write_per_million, 10.0);
+        assert_eq!(c52.cache_read_per_million, 0.2);
+        assert!(c52.context_tiers.is_empty());
+
         // Opus 5.5: cheaper than Opus 5 in every column, and cache hits at
         // 0.05x input rather than 0.1x.
         let opus_5_5 = ModelConfig::claude_opus_5_5();
@@ -4219,6 +4392,7 @@ mod tests {
         for preset in [
             ModelConfig::claude_fable_5(),
             ModelConfig::claude_fable_5_1(),
+            ModelConfig::claude_fable_5_2(),
             ModelConfig::claude_opus_5_5(),
             ModelConfig::claude_opus_5(),
             ModelConfig::claude_opus_4_8(),
@@ -4267,6 +4441,7 @@ mod tests {
             ("claude-opus-4-8", true, true),
             ("claude-sonnet-5", true, true),
             ("claude-fable-5-1", true, true),
+            ("claude-fable-5-2", true, true),
             ("Claude-Opus-5-5", true, true),
             ("claude-nextgen", true, true),
             // A suffix on the minor token: read its leading digits. These all
@@ -4292,6 +4467,105 @@ mod tests {
         }
     }
 
+    /// Google: "This field is no longer supported and is silently ignored on
+    /// Gemini 3.6 Flash and newer models" (temperature, topP, topK), and its
+    /// Gemini 3.6 notes name Gemini 3.5 Flash-Lite too (#457).
+    #[test]
+    fn gemini_from_3_6_takes_no_sampling_params() {
+        for (id, takes) in [
+            ("gemini-3.6-flash", false),
+            ("gemini-3.7-flash", false),
+            ("gemini-3.8-flash", false),
+            ("gemini-3.10-flash", false),
+            ("gemini-3.5-flash-lite", false),
+            ("gemini-4-argon", false),
+            ("gemini-4-carbon", false),
+            ("gemini-4.1-neon", false),
+            ("Gemini-3.6-Flash", false),
+            ("google/gemini-3.6-flash", false),
+            ("models/gemini-3.8-flash", false),
+            // Earlier models: honoured (Google only advises the defaults).
+            ("gemini-3.5-flash", true),
+            ("gemini-3.1-pro-preview", true),
+            ("gemini-3.1-flash-lite", true),
+            ("gemini-3-flash-preview", true),
+            ("gemini-2.5-flash-lite", true),
+            ("gemini-2.0-flash", true),
+            // No version where one is expected.
+            ("gemini-flash-latest", true),
+            ("gemini-embedding-2", true),
+            ("gemini-nano-banana-2.1", true),
+            ("gemini-", true),
+            ("gemini", true),
+            ("gemini-x.6-flash", true),
+            ("gemini-3.x-flash", true),
+        ] {
+            assert_eq!(takes_sampling_params(id), takes, "{id}");
+            assert_eq!(
+                ModelConfig::google(id, id).accepts_sampling_params,
+                takes,
+                "{id}"
+            );
+        }
+        for (config, takes) in [
+            (ModelConfig::gemini_4_argon(), false),
+            (ModelConfig::gemini_3_8_flash(), false),
+            (ModelConfig::gemini_3_6_flash(), false),
+            (ModelConfig::gemini_3_5_flash_lite(), false),
+            (ModelConfig::gemini_3_1_flash_lite(), true),
+            (ModelConfig::gemini_3_flash_preview(), true),
+            (ModelConfig::gemini_3_1_pro_preview(), true),
+            (ModelConfig::gemini_2_5_flash_lite(), true),
+            (
+                ModelConfig::preset("openrouter", "google/gemini-3.6-flash").unwrap(),
+                false,
+            ),
+            (ModelConfig::opencode_zen("gemini-3.8-flash"), false),
+        ] {
+            assert_eq!(config.accepts_sampling_params, takes, "{}", config.id);
+        }
+        // The caller's own flag still wins.
+        assert!(
+            ModelConfig::gemini_3_6_flash()
+                .with_accepts_sampling_params(true)
+                .accepts_sampling_params
+        );
+    }
+
+    /// Every named Claude preset's limits are data too (#460): the table
+    /// states the model's context window and most output, and the preset's
+    /// own limits are what `config_limits` derives from them.
+    #[test]
+    fn every_claude_preset_has_its_limits_in_the_table() {
+        let table = crate::provider::PriceTable::builtin();
+        let mut seen = 0;
+        for config in ModelConfig::presets().filter(|c| c.provider == "anthropic") {
+            let (context_window, max_output) = table
+                .entry("anthropic", &config.id)
+                .and_then(|e| e.limits())
+                .unwrap_or_else(|| panic!("{} has no limits in prices.json", config.id));
+            assert_eq!(
+                (config.context_window, config.max_tokens),
+                config_limits((context_window, max_output), 16_000),
+                "{}",
+                config.id
+            );
+            // The generic constructor now builds the same limits.
+            let generic = ModelConfig::anthropic(config.id.clone(), "x");
+            assert_eq!(
+                (generic.context_window, generic.max_tokens),
+                (config.context_window, config.max_tokens),
+                "{}",
+                config.id
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 11);
+        let most = |id| table.entry("anthropic", id).unwrap().max_output;
+        assert_eq!(most("claude-fable-5-2"), Some(128_000));
+        assert_eq!(most("claude-haiku-4-5"), Some(64_000));
+    }
+
     #[test]
     fn claude_from_4_7_takes_no_sampling_params() {
         for (id, takes) in [
@@ -4301,6 +4575,7 @@ mod tests {
             ("claude-sonnet-5", false),
             ("claude-haiku-5-5", false),
             ("claude-fable-5-1", false),
+            ("claude-fable-5-2", false),
             ("claude-opus-4.7", false),
             ("claude-opus-4-7[1m]", false),
             // Before 4.7 they are still accepted (yoyo-evolve#1146 measured
@@ -4357,7 +4632,7 @@ mod tests {
             ModelConfig::claude_sonnet_4_6(),
             ModelConfig::preset("bedrock", "anthropic.claude-haiku-4-5-20251001-v1:0").unwrap(),
             ModelConfig::openai("gpt-4o", "GPT-4o"),
-            ModelConfig::google("gemini-3.6-flash", "Gemini"),
+            ModelConfig::google("gemini-3.1-pro-preview", "Gemini"),
             ModelConfig::mock(),
         ] {
             assert!(config.accepts_sampling_params, "{}", config.id);
@@ -4372,7 +4647,7 @@ mod tests {
         // temperature to a model that rejects it).
         for config in ModelConfig::presets() {
             let expected = match config.provider.as_str() {
-                "anthropic" | "openai" => takes_sampling_params(&config.id),
+                "anthropic" | "openai" | "google" => takes_sampling_params(&config.id),
                 _ => true,
             };
             assert_eq!(config.accepts_sampling_params, expected, "{}", config.id);
@@ -4523,6 +4798,7 @@ mod tests {
         for mc in [
             ModelConfig::claude_fable_5(),
             ModelConfig::claude_fable_5_1(),
+            ModelConfig::claude_fable_5_2(),
             ModelConfig::claude_opus_5_5(),
             ModelConfig::claude_opus_5(),
             ModelConfig::claude_opus_4_8(),
@@ -4870,6 +5146,7 @@ mod tests {
         for mc in [
             ModelConfig::claude_fable_5(),
             ModelConfig::claude_fable_5_1(),
+            ModelConfig::claude_fable_5_2(),
             ModelConfig::claude_opus_5_5(),
             ModelConfig::claude_opus_5(),
             ModelConfig::claude_opus_4_8(),

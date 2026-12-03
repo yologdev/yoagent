@@ -1964,9 +1964,10 @@ mod tests {
     fn test_max_tokens_falls_back_to_model_config() {
         let mut config = make_config(CacheConfig::default());
         config.max_tokens = None;
+        // An id the price table gives no limits: the generic 16,000.
         config.model_config = Some(crate::provider::ModelConfig::anthropic(
-            "claude-sonnet-5",
-            "Claude Sonnet 5",
+            "claude-unlisted-9",
+            "Unlisted",
         ));
 
         let body = build_request_body(&config, false);

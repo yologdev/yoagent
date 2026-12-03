@@ -8,6 +8,9 @@
         "output": 50.0,
         "cache_read": 1.0,
         "cache_write": 12.5,
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-08-19"
       },
@@ -16,16 +19,31 @@
         "output": 50.0,
         "cache_read": 0.25,
         "cache_write": 12.5,
-        "note": "Cache hits bill at 0.025x input ($0.25), not Fable 5's 0.1x. cache_write is the 5-minute rate; the 1-hour rate ($20) is not modelled because yoagent places only 5-minute breakpoints. Verified against the raw page markup.",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "Cache hits bill at 0.025x input ($0.25), not Fable 5's 0.1x. cache_write is the 5-minute rate; the 1-hour rate ($20) is not modelled because yoagent places only 5-minute breakpoints. Verified against the raw page markup. Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-09-24"
+      },
+      "claude-fable-5-2": {
+        "input": 8.0,
+        "output": 40.0,
+        "cache_read": 0.2,
+        "cache_write": 10.0,
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "Cheaper than Fable 5.1 in every column. Cache hits bill at 0.025x input ($0.20), like Fable 5.1's. cache_write is the 5-minute rate; the 1-hour rate ($16) is not modelled because yoagent places only 5-minute breakpoints. No long-context tier: the full 1M window bills at these rates. Rates from the pricing page, limits from the models overview page; both verified against the raw page markup.",
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+        "verified": "2026-12-04"
       },
       "claude-haiku-4-5": {
         "input": 1.0,
         "output": 5.0,
         "cache_read": 0.1,
         "cache_write": 1.25,
-        "note": "Flat: the 200K window is below any long-context band.",
+        "context_window": 200000,
+        "max_output": 64000,
+        "note": "Flat: the 200K window is below any long-context band. Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-08-19"
       },
@@ -67,6 +85,9 @@
         "output": 25.0,
         "cache_read": 0.5,
         "cache_write": 6.25,
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-08-19"
       },
@@ -75,6 +96,9 @@
         "output": 25.0,
         "cache_read": 0.5,
         "cache_write": 6.25,
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-08-19"
       },
@@ -83,7 +107,9 @@
         "output": 20.0,
         "cache_read": 0.2,
         "cache_write": 5.0,
-        "note": "Cache hits bill at 0.05x input ($0.20), not the usual 0.1x. cache_write is the 5-minute rate; the 1-hour rate ($8) is not modelled because yoagent places only 5-minute breakpoints. Verified against the raw page markup.",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "Cache hits bill at 0.05x input ($0.20), not the usual 0.1x. cache_write is the 5-minute rate; the 1-hour rate ($8) is not modelled because yoagent places only 5-minute breakpoints. Verified against the raw page markup. Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-09-25"
       },
@@ -92,7 +118,9 @@
         "output": 10.0,
         "cache_read": 0.2,
         "cache_write": 2.5,
-        "note": "Shipped Sonnet 4.6's $3/$15 from v0.9.0 through v0.16.5; these are Sonnet 5's own rates.",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "Shipped Sonnet 4.6's $3/$15 from v0.9.0 through v0.16.5; these are Sonnet 5's own rates. Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-08-19"
       },
@@ -101,7 +129,9 @@
         "output": 15.0,
         "cache_read": 0.3,
         "cache_write": 3.75,
-        "note": "5-minute cache write; the 1-hour write is $6. No long-context tier: Claude 4.6 and later (except Haiku 5.5) bill the full 1M window at these rates. Verified against the raw page markup.",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "5-minute cache write; the 1-hour write is $6. No long-context tier: Claude 4.6 and later (except Haiku 5.5) bill the full 1M window at these rates. Verified against the raw page markup. Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-11-03"
       },
@@ -110,7 +140,9 @@
         "output": 10.0,
         "cache_read": 0.1,
         "cache_write": 2.5,
-        "note": "5-minute cache write; the 1-hour write is $4.00. No long-context tier: the full 1M bills at these rates.",
+        "context_window": 1000000,
+        "max_output": 128000,
+        "note": "5-minute cache write; the 1-hour write is $4.00. No long-context tier: the full 1M bills at these rates. Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-10-18"
       },
@@ -119,6 +151,8 @@
         "output": 0.5,
         "cache_read": 0.01,
         "cache_write": 0.125,
+        "context_window": 1000000,
+        "max_output": 128000,
         "tiers": [
           {
             "above_prompt_tokens": 100000,
@@ -128,7 +162,7 @@
             "cache_write": 0.625
           }
         ],
-        "note": "Prompts over 100,000 tokens (input + cache reads + cache writes) bill the whole request at the second rates. 5-minute cache write; the 1-hour write is $0.20 / $1.00.",
+        "note": "Prompts over 100,000 tokens (input + cache reads + cache writes) bill the whole request at the second rates. 5-minute cache write; the 1-hour write is $0.20 / $1.00. Limits from https://platform.claude.com/docs/en/about-claude/models/overview (raw markup, 2026-12-04).",
         "source": "https://platform.claude.com/docs/en/about-claude/pricing",
         "verified": "2026-10-18"
       }
