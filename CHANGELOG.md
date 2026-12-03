@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **A cancelled or failed turn keeps the text it had already streamed.** When a run was cancelled mid-stream, or a turn failed for good after streaming part of its answer, the closing assistant message (`StopReason::Aborted` or `Error`) was built empty. The text a consumer had already shown from the `MessageUpdate` deltas was missing from `MessageEnd`, `AgentEnd` and `agent.messages()`, and the next request no longer held it. The message now carries that text, one `Text` block per text block streamed by the last attempt (a retried attempt's text is still discarded). Only text is kept: thinking streamed so far has no signature and a tool call cut short cannot run. A turn that streamed no text is unchanged (one empty `Text` block, which providers leave out of a request). A consumer that prints both the deltas and the content of a failed `MessageEnd` would now print the text twice (#459).
+
 ## 0.27.9 (2026-11-15)
 
 One fix, no breaking changes. yoagent-rutis (0.13.0) and yoagent-workers (0.4.0) are unchanged.

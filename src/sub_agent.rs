@@ -852,8 +852,9 @@ fn extract_error(messages: &[AgentMessage]) -> Option<String> {
             ..
         }) = msg
         {
-            // A cancelled run ends as `Aborted`. Its message is empty, so
-            // falling through would hand back an earlier turn's text as if
+            // A cancelled run ends as `Aborted`. Its message holds at most
+            // the text streamed before the cancel, so falling through would
+            // hand back a cut-off answer, or an earlier turn's text, as if
             // the delegation had finished.
             if *stop_reason == StopReason::Error || *stop_reason == StopReason::Aborted {
                 return Some(error_message.clone().unwrap_or_else(|| {
