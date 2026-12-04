@@ -569,9 +569,10 @@ enum GeminiRungs {
 /// `XHIGH`: the API reference lists it among `thinkingLevel`'s values, and
 /// the thinking guide gives it to Gemini 4 Neon and Hydrogen only ("support
 /// `low`, `medium`, `high` (default), and `xhigh`"); Carbon and Argon "cap at
-/// `high`". So `gemini-4-neon…` and `gemini-4-hydrogen…` take it, and every
-/// other model, later ones included, does not: the worst case is `HIGH`
-/// where `XHIGH` would have worked, never a 400.
+/// `high`". So `gemini-4-neon…` and `gemini-4-hydrogen…` (version 4.0, not an
+/// image model) take it, and every other model, later 4.x releases included,
+/// does not: the worst case is `HIGH` where `XHIGH` would have worked, never
+/// a 400.
 ///
 /// TTS models (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`,
 /// `gemini-3.1-flash-tts-preview`) appear in neither guide's list of models
@@ -611,7 +612,10 @@ fn gemini_thinking_param(model: &str) -> GeminiThinkingParam {
     if variant.contains("-tts") {
         return GeminiThinkingParam::Omit;
     }
-    let rungs = if major == 4 && (variant.starts_with("-neon") || variant.starts_with("-hydrogen"))
+    let rungs = if major == 4
+        && minor == Some(0)
+        && !variant.contains("-image")
+        && (variant.starts_with("-neon") || variant.starts_with("-hydrogen"))
     {
         GeminiRungs::NoMinimalXHigh
     } else if variant.contains("-image") {
@@ -1588,8 +1592,11 @@ mod tests {
             ("gemini-4-neon@001", "XHIGH"),
             ("gemini-4-carbon", "HIGH"),
             ("gemini-4-argon", "HIGH"),
-            // Not Gemini 4: the variant name alone is not enough.
+            // Not Gemini 4.0: the variant name alone is not enough, and a
+            // later 4.x release is not assumed to take it.
             ("gemini-3.8-neon", "HIGH"),
+            ("gemini-4.1-neon", "HIGH"),
+            ("gemini-4.1-hydrogen", "HIGH"),
         ] {
             let expect = [
                 None,        // Off: omitted, the model runs at its default
@@ -1612,6 +1619,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A Gemini 4 Neon image model would keep the image rungs, never `XHIGH`.
+    #[test]
+    fn a_gemini_4_neon_image_model_keeps_the_image_rungs() {
+        for level in [ThinkingLevel::XHigh, ThinkingLevel::Max] {
+            assert_eq!(
+                thinking_config("gemini-4-neon-image", level)["thinkingLevel"],
+                "HIGH"
+            );
+        }
+        assert_eq!(
+            thinking_config("gemini-4-neon-image", ThinkingLevel::Minimal)["thinkingLevel"],
+            "MINIMAL"
+        );
     }
 
     #[test]
