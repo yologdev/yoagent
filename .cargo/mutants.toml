@@ -34,7 +34,8 @@ examine_globs = [
     # refuses, which fails every later request).
     "src/tools/file.rs",
     # Not `prices/fetch.rs`: it is opt-in (never fetched implicitly), and a
-    # mis-mapped fetch is caught by `tests/price_audit.rs` against models.dev.
+    # mis-mapped fetch is caught by `tests/price_fetch_test.rs` (live against
+    # models.dev with `--ignored`).
 ]
 
 # Build and test the way CI does. Nothing listed above is feature-gated, but the

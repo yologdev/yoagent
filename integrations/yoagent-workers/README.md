@@ -5,8 +5,9 @@ the Worker's own bindings.
 
 yoagent-workers 0.4 requires yoagent 0.27, and 0.3 requires yoagent 0.26
 (requirement bumps, no code change). 0.2 requires yoagent 0.25 (it reads
-`prices::global::pricing_enabled`; pricing is opt-in from yoagent 0.25 — call
-`yoagent::provider::prices::enable_bundled()` to price Clef).
+`prices::global::pricing_enabled`; nothing is priced by default from yoagent
+0.25). yoagent no longer bundles prices: to price Clef, install your own
+table (see below).
 yoagent-workers 0.1 works with yoagent 0.24.
 
 yoagent itself builds for `wasm32-unknown-unknown` (`default-features = false`)
@@ -56,13 +57,24 @@ questions and fallbacks (`.or(..)`) work, and it can be handed to an agent's
 advisory hints, tool gate or input guard like any other decision model (the
 tool gate has run live on the binding path, in the `clef-worker` example; the
 advisory hints and input guard have not). Like every yoagent model they are
-**unpriced unless the Worker opts in** before building them —
-`yoagent::provider::prices::enable_bundled()` (works on wasm32) — and then
-priced at the rate the price table holds when they are built
-(`cloudflare/clef` $0.24, `cloudflare/clef-flash` $0.09 per million input
-tokens in the bundled snapshot; a later price override does not reprice
-them). That is the list price;
-Cloudflare bills in neurons with a daily free allocation.
+**unpriced unless the Worker installs a price table** before building them.
+yoagent bundles no prices, so the table is yours:
+
+```rust
+use yoagent::provider::{prices::global, PriceTable};
+
+// Example numbers, USD per million tokens: check Cloudflare's model pages
+// and keep them current yourself.
+let _ = global::install_override(PriceTable::from_json_str(r#"{
+  "schema": 1, "providers": { "cloudflare": {
+    "clef": { "input": 0.24, "output": 0.0 },
+    "clef-flash": { "input": 0.09, "output": 0.0 } } } }"#)?);
+```
+
+They are then priced at the rate the table holds for `cloudflare/clef` /
+`cloudflare/clef-flash` when they are built (a later price override does not
+reprice them). A rate per token is the list price; Cloudflare bills in
+neurons with a daily free allocation.
 
 For another SystemOne model on Workers AI, or your own capabilities, retry
 policy or price, use the backend directly:

@@ -211,19 +211,17 @@ costs `$0`. There is no way to say "cache reads are free but input is not";
 set a tiny positive rate if a vendor ever charges that.
 
 `ModelConfig::cost` is an `Option<CostConfig>`, filled at construction from
-the process-wide price table — **empty until the process opts in** with
-`prices::enable_bundled()` (the bundled `src/provider/prices.json`) or
-`prices::enable_live(..)`; see [Model Pricing](../concepts/pricing.md#enabling-pricing).
-`None` means **pricing unknown**, not free. Once opted in, the named presets (`claude_*`,
-`gpt_5_5`, `gpt_6_astra` / `gpt_6_sol` / `gpt_6_1_sol` / `gpt_6_1_terra` / `gpt_6_luna`,
-`gemini_4_carbon`, `gemini_4_neon`, `gemini_4_hydrogen`, `gemini_4_argon`, `gemini_3_8_flash`, `gemini_3_6_flash`, `gemini_3_5_flash_lite`, `gemini_3_1_flash_lite`, `gemini_3_flash_preview`, `gemini_2_5_flash_lite`, `gemini_3_1_pro_preview`, `grok_4_7`, `mistral_large_4`, `glm_5_3` /
-`glm_5_3_flash` / `glm_5_3_flashx`, `qwen_3_8_max` / `qwen_3_8_flash` /
-`qwen_3_8_omni_flash`) are all priced; the
+the process-wide price table — **empty until the process installs one**:
+yoagent bundles no prices. Use `prices::enable_live(..)` (native) or your own
+table (`prices::global::install_override(..)`, `YOAGENT_PRICES`); see
+[Model Pricing](../concepts/pricing.md#enabling-pricing).
+`None` means **pricing unknown**, not free. With a table installed, the named
+presets and the
 generic first-party constructors (`anthropic`, `openai`, `openai_responses`,
 `google`, `xai`, `groq`, `deepseek`, `mistral`, `zai`, `minimax`, `qwen`,
 `meta`) are priced when the table lists the id — so
-`ModelConfig::openai("gpt-5.5", ..)` carries `gpt_5_5()`'s rates — and `None`
-otherwise; gateways and custom endpoints (`custom`, `openai_compat`, `local`,
+`ModelConfig::openai("gpt-5.5", ..)` and `gpt_5_5()` get the same rates — and
+`None` otherwise; gateways and custom endpoints (`custom`, `openai_compat`, `local`,
 `ollama`, `opencode_zen` / `opencode_go`) are always `None`. Supply a price
 when you know it:
 

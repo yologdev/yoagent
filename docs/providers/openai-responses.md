@@ -14,16 +14,15 @@ use yoagent::provider::ModelConfig;
 let agent = Agent::from_config(ModelConfig::openai_responses("gpt-5.5", "GPT-5.5"));
 ```
 
-Once the process opts in to prices ([Model Pricing](../concepts/pricing.md#enabling-pricing)),
-`openai_responses` is priced when the id is listed in the price data
-(`gpt-5.5`, the GPT-6 models — see [Model Pricing](../concepts/pricing.md))
+Once the process installs prices ([Model Pricing](../concepts/pricing.md#enabling-pricing)),
+`openai_responses` is priced when the installed table lists the id
 and unpriced (`cost: None`) otherwise. For an unlisted model, set `cost` to a
 `CostConfig` if you want `session_cost_usd` and the telemetry `cost_usd`
 field.
 
 The GPT-6 presets — `ModelConfig::gpt_6_astra()`, `gpt_6_sol()`,
-`gpt_6_1_sol()`, `gpt_6_1_terra()`, `gpt_6_luna()` — are built on `openai_responses` and priced (after the opt-in), including their
-272K context tier. They use Responses because Chat Completions does not
+`gpt_6_1_sol()`, `gpt_6_1_terra()`, `gpt_6_luna()` — are built on `openai_responses` and priced when the installed table lists
+them (a table states their 272K context tier too). They use Responses because Chat Completions does not
 support function calling with GPT-6 Astra, GPT-6.1 Sol or GPT-6.1 Terra, and on Sol/Luna
 allows it only at reasoning effort `none`. This provider does not enforce `prompt_structured`
 schemas (see [Not yet supported](#not-yet-supported)), so neither do the GPT-6

@@ -91,7 +91,7 @@ Two consequences:
 A few principles run through the whole loop:
 
 - **The prompt cache is a correctness concern.** The cached prefix is what makes long agent runs affordable, so nothing rewrites it behind the user's back: per-turn notes go on the latest user turn, never into the system prompt; sourced tools are sorted by name so an equal set never reorders; compaction is tiered and measured against real usage.
-- **Cost is reported, never guessed.** Pricing is opt-in data, not literals in code; an unpriced call is `None`, not zero; a run's own turns, sub-agents, decision models and summaries each have their bucket and roll into one total.
+- **Cost is reported, never guessed.** Pricing is data the caller installs, never literals or a snapshot compiled into the crate; an unpriced call is `None`, not zero; a run's own turns, sub-agents, decision models and summaries each have their bucket and roll into one total.
 - **Everything is testable without a network.** `MockProvider` drives the loop deterministically; every guarantee here has a test, and the important ones are mutation-checked.
 - **It runs where agents run.** The same loop builds for `wasm32` (Cloudflare Workers) through a small runtime shim, so an agent does not have to change when it moves to the edge.
 

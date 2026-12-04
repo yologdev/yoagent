@@ -74,11 +74,13 @@ The same holds everywhere yoagent would read the environment (see
   `clef*()` (`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_AUTH_TOKEN`) and
   `gpt_6_luna()` (`OPENAI_API_KEY`) find no key; pass one with
   `.with_api_key(..)`.
-- **Prices**: nothing is priced by default; `prices::enable_bundled()`
-  works on wasm32 (the live `enable_live*` are native-only — fetch with
-  `PriceTable::fetch` and `global::install_fetched` if you need fresh prices).
-  `YOAGENT_PRICES` is never set; install an override with
-  `prices::global::install_override(..)`.
+- **Prices**: nothing is priced by default, and yoagent bundles no prices.
+  `enable_live*` are native-only and `YOAGENT_PRICES` is never set, so
+  install your own table with
+  `prices::global::install_override(PriceTable::from_json_str(json)?)`, or
+  fetch one with `PriceTable::fetch` and pass it to
+  `global::install_fetched`. The rates in your table are yours to keep
+  current.
 
 ## Writing tools and providers for both targets
 
