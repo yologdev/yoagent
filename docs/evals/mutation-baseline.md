@@ -88,7 +88,7 @@ numbers are at 9d060c7.
 | `agent_loop.rs:1157` | delete `!` in `!steering.is_empty()` (steering collected during tool execution dropped) | No test checks that steering messages returned by `execute_tool_calls` (queued mid-batch) reach the next turn's context. The mutant replaces them with a second `get_steering_messages()` poll, which has already been drained. |
 | `agent_loop.rs:1311` | delete the `StreamEvent::Error` match arm in `stream_assistant_response` | No test streams an SSE-embedded error through the loop and checks for `MessageStart`/`MessageEnd` events. The GASP recorder's `model.finished` depends on that `MessageEnd`. |
 | `context.rs:35` | `+ 4` → `- 4` for `AgentMessage::Custom` (then `Extension`) in `message_tokens` | No test estimates tokens for an extension message. An extension whose payload estimates to fewer than 4 tokens would underflow (a panic in debug). |
-| `context.rs:728` | delete `!` in `!text_parts.is_empty()` in `level2_summarize_old_turns` | No test checks *what* a level-2 summary says. With the mutant, a turn with text becomes a placeholder (`[Assistant used N tool(s)]` or `[Assistant response]`), and a tool-only turn becomes an empty summary. |
+| `context.rs:728` | delete `!` in `!text_parts.is_empty()` in `level2_summarize_old_turns` (since #394, in `summarize_turn`) | No test checks *what* a level-2 summary says. With the mutant, a turn with text becomes a placeholder (`[Assistant used N tool(s)]` or `[Assistant response]`), and a tool-only turn becomes an empty summary. |
 | `context.rs:826` | `end -= 1` → `+= 1` in `safe_head_end` | No test puts the kept-head boundary directly after an assistant message that opens tool calls, which is the case this function exists for. |
 | `context.rs:844` | `start -= 1` → `+= 1` in `safe_turn_start` | Same gap on the other side: no test lands a split on a tool result and checks that the whole turn stays together. |
 | `context.rs:1028` | `signature_hash` → `0` | Loop-detection tests repeat one signature at a time. Nothing puts two *different* repeated signatures in one session, where a constant hash makes the second look already steered. |
@@ -152,7 +152,9 @@ runner is shut down, before cargo-mutants' 60 s timeout fires. Round-robin
 sharding placed those eight mutants in shards 0, 3, 6 and 7. They are now
 excluded in `.cargo/mutants.toml`, with this reason. They are detected
 rather than missed, because any test that reaches level 2 hangs on them.
-With them excluded there are 928 mutants.
+With them excluded there are 928 mutants. (#394 moved the walk into
+`summarize_turn`, whose `start + 1` and `end += 1` are now the excluded
+ones.)
 
 ## First full run — 2026-09-28
 
