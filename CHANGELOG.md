@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
-- **The examples carry no vendor prices.** In 0.28.0 the live examples (`release_smoke`, `long_horizon`, `llm_compaction_live`, `decision`, and the extension examples' `--live` mode) each carried a small hardcoded table of DeepSeek, TypeSafe or Cloudflare rates, which would go stale the same way the bundled prices did. They now use models.dev (`enable_live`) and whatever your own `YOAGENT_PRICES` file lists, and print "unpriced" otherwise. `release_smoke`'s cost check bills a model nobody priced (DeepSeek) at a nominal USD 1 per million tokens, labelled as such: it tests the cost arithmetic, not a price.
+- **The examples carry no vendor prices.** In 0.28.0 the live examples (`release_smoke`, `long_horizon`, `llm_compaction_live`, `decision`, and the extension examples' `--live` mode) each carried a small hardcoded table of DeepSeek, TypeSafe or Cloudflare rates, which would go stale the same way the bundled prices did. They now use models.dev (`enable_live`) and whatever your own `YOAGENT_PRICES` file lists. A model neither prices is reported as such: `decision` prints "unpriced", `long_horizon` skips its cost check and `llm_compaction_live` leaves its cost column blank. `release_smoke`'s cost check bills a model nobody priced (DeepSeek) at a nominal USD 1 per million tokens, labelled as such: it tests the cost arithmetic, not a price.
 
 ## yoagent-rutis 0.14.0 and yoagent-workers 0.5.0 (2026-12-04)
 
