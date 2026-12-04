@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **Gemini 4 Neon and Hydrogen reach `xhigh` thinking.** Google's `thinkingLevel` has an `XHIGH` value, and its thinking guide gives it to Gemini 4 Neon and Hydrogen only. `ThinkingLevel::XHigh` and `Max` now send `XHIGH` to `gemini-4-neon…` and `gemini-4-hydrogen…` ids; every other Gemini model still gets `HIGH`, the most it takes. Vertex AI shares the mapping, but only the Gemini API's documentation was checked for `XHIGH`. Before, `xhigh` was unreachable on any Gemini model.
+
 ## yoagent-rutis 0.14.0 and yoagent-workers 0.5.0 (2026-12-04)
 
 Requirement bumps to yoagent 0.28. yoagent-rutis has no code change (rutis 0.20, Rust 1.88, as before). yoagent-workers no longer calls `prices::enable_bundled()` in its docs, tests and example: a Worker that wants Clef's spend reported installs its own price table (see its README).

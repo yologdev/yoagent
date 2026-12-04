@@ -534,9 +534,11 @@ enum GeminiRungs {
     /// `MINIMAL`, `LOW`, `MEDIUM`, `HIGH` — 3.6 / 3.5 Flash, 3.x Flash-Lite,
     /// 3 Flash.
     All,
-    /// `LOW`, `MEDIUM`, `HIGH` — 3.8 / 3.7 Flash, 3.1 Pro, and every 3.x+
-    /// model not documented as accepting `MINIMAL`.
+    /// `LOW`, `MEDIUM`, `HIGH` — 3.8 / 3.7 Flash, 3.1 Pro, Gemini 4 Carbon
+    /// and Argon, and every 3.x+ model not documented as accepting `MINIMAL`.
     NoMinimal,
+    /// `LOW`, `MEDIUM`, `HIGH`, `XHIGH` — Gemini 4 Neon and Hydrogen.
+    NoMinimalXHigh,
     /// `MINIMAL`, `HIGH` — 3.1 Flash Image and 3.1 Flash-Lite Image.
     MinimalHigh,
     /// `HIGH` only — 3 Pro Image.
@@ -563,6 +565,13 @@ enum GeminiRungs {
 /// "MINIMAL , HIGH"; Gemini 3 Pro Image takes "HIGH" only. Every 3.x+
 /// `-image` id is read that way (`-pro…-image` → `HIGH` only, any other →
 /// `MINIMAL`/`HIGH`).
+///
+/// `XHIGH`: the API reference lists it among `thinkingLevel`'s values, and
+/// the thinking guide gives it to Gemini 4 Neon and Hydrogen only ("support
+/// `low`, `medium`, `high` (default), and `xhigh`"); Carbon and Argon "cap at
+/// `high`". So `gemini-4-neon…` and `gemini-4-hydrogen…` take it, and every
+/// other model, later ones included, does not: the worst case is `HIGH`
+/// where `XHIGH` would have worked, never a 400.
 ///
 /// TTS models (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`,
 /// `gemini-3.1-flash-tts-preview`) appear in neither guide's list of models
@@ -602,7 +611,10 @@ fn gemini_thinking_param(model: &str) -> GeminiThinkingParam {
     if variant.contains("-tts") {
         return GeminiThinkingParam::Omit;
     }
-    let rungs = if variant.contains("-image") {
+    let rungs = if major == 4 && (variant.starts_with("-neon") || variant.starts_with("-hydrogen"))
+    {
+        GeminiRungs::NoMinimalXHigh
+    } else if variant.contains("-image") {
         if variant.starts_with("-pro") {
             GeminiRungs::HighOnly
         } else {
@@ -625,7 +637,8 @@ fn gemini_thinking_param(model: &str) -> GeminiThinkingParam {
 /// `Minimal` → `LOW` where `MINIMAL` is not accepted. On the `MINIMAL`/`HIGH`
 /// image models, `Low` goes down to `MINIMAL` (both are the "minimize latency
 /// and cost" end) and `Medium` goes up to `HIGH` (a request for some thinking
-/// gets thinking). `Off` never reaches here in practice: it omits
+/// gets thinking). `XHigh` and `Max` go out as `XHIGH` where the model takes
+/// it, else as `HIGH`. `Off` never reaches here in practice: it omits
 /// `thinkingConfig`, and is mapped like `Minimal` only to keep the match total.
 fn gemini_thinking_level(level: ThinkingLevel, rungs: GeminiRungs) -> &'static str {
     use GeminiRungs::*;
@@ -637,6 +650,7 @@ fn gemini_thinking_level(level: ThinkingLevel, rungs: GeminiRungs) -> &'static s
         (All, Off | Minimal) => "MINIMAL",
         (_, Off | Minimal | Low) => "LOW",
         (_, Medium) => "MEDIUM",
+        (NoMinimalXHigh, XHigh | Max) => "XHIGH",
         (_, High | XHigh | Max) => "HIGH",
     }
 }
@@ -1553,6 +1567,49 @@ mod tests {
                     serde_json::to_string(&legacy_budget_payload(level)).unwrap(),
                     "{model} {level:?}: byte-identical"
                 );
+            }
+        }
+    }
+
+    /// Gemini 4 Neon and Hydrogen take `XHIGH` (the API reference's
+    /// `thinkingLevel` enum; the thinking guide gives it to those two only):
+    /// `XHigh` and `Max` reach it. Carbon and Argon cap at `HIGH`. None of
+    /// them takes `MINIMAL`.
+    #[test]
+    fn gemini_4_neon_and_hydrogen_reach_xhigh() {
+        for (model, top) in [
+            ("gemini-4-neon", "XHIGH"),
+            ("gemini-4-hydrogen", "XHIGH"),
+            ("models/gemini-4-neon", "XHIGH"),
+            (
+                "projects/p/locations/global/publishers/google/models/gemini-4-hydrogen",
+                "XHIGH",
+            ),
+            ("gemini-4-neon@001", "XHIGH"),
+            ("gemini-4-carbon", "HIGH"),
+            ("gemini-4-argon", "HIGH"),
+            // Not Gemini 4: the variant name alone is not enough.
+            ("gemini-3.8-neon", "HIGH"),
+        ] {
+            let expect = [
+                None,        // Off: omitted, the model runs at its default
+                Some("LOW"), // Minimal: not accepted, clamped
+                Some("LOW"),
+                Some("MEDIUM"),
+                Some("HIGH"),
+                Some(top), // XHigh
+                Some(top), // Max
+            ];
+            for (level, want) in ALL_LEVELS.into_iter().zip(expect) {
+                let got = thinking_config(model, level);
+                match want {
+                    None => assert!(got.is_null(), "{model} {level:?}: {got}"),
+                    Some(want) => assert_eq!(
+                        got,
+                        serde_json::json!({"thinkingLevel": want, "includeThoughts": true}),
+                        "{model} {level:?}"
+                    ),
+                }
             }
         }
     }

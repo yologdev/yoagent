@@ -165,8 +165,8 @@ except for `Off`.
 `high` itself, so `XHigh` is sent as `high` and only `Max` selects `max`.
 
 ⁴ Gemini 3 and later get `thinkingConfig.thinkingLevel` instead, never both:
-`Minimal` → `MINIMAL`, `Low` → `LOW`, `Medium` → `MEDIUM`, `High` / `XHigh` /
-`Max` → `HIGH`. `Minimal` is clamped to `LOW` on models without a `MINIMAL`
+`Minimal` → `MINIMAL`, `Low` → `LOW`, `Medium` → `MEDIUM`, `High` → `HIGH`,
+`XHigh` / `Max` → `XHIGH` on Gemini 4 Neon and Hydrogen and `HIGH` elsewhere. `Minimal` is clamped to `LOW` on models without a `MINIMAL`
 rung (3.7 / 3.8 Flash, 3.x Pro, unlisted ids); it, not `Off`, is how to ask a
 Gemini 3 model for the least thinking. Image models take only the levels they
 list (3.1 Flash / Flash-Lite Image: `MINIMAL` or `HIGH`; 3 Pro Image: `HIGH`),

@@ -1963,10 +1963,8 @@ impl ModelConfig {
     /// Thinking is always on: `thinkingLevel` `low`/`medium`/`high`
     /// (default)/`xhigh`; `minimal` is an error, which this crate never
     /// sends to it. `ThinkingLevel::Off` sends no `thinkingConfig`, so the
-    /// model runs at `high`. This crate sends `HIGH` for
-    /// `ThinkingLevel::XHigh` and `Max` on every Gemini model, so `xhigh` is
-    /// not reachable. Sampling parameters are ignored (an out-of-range value
-    /// is a 400), so
+    /// model runs at `high`. `ThinkingLevel::XHigh` and `Max` send `XHIGH`.
+    /// Sampling parameters are ignored (an out-of-range value is a 400), so
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
     pub fn gemini_4_neon() -> Self {
         Self {
@@ -1984,9 +1982,8 @@ impl ModelConfig {
     /// Thinking is always on: `thinkingLevel` `low`/`medium`/`high`
     /// (default)/`xhigh`; `minimal` is an error, which this crate never
     /// sends to it. `ThinkingLevel::Off` sends no `thinkingConfig`, so the
-    /// model runs at `high`. As for [`gemini_4_neon`](Self::gemini_4_neon),
-    /// `xhigh` is not reachable. Sampling parameters are ignored (an
-    /// out-of-range value is a 400), so
+    /// model runs at `high`. `ThinkingLevel::XHigh` and `Max` send `XHIGH`.
+    /// Sampling parameters are ignored (an out-of-range value is a 400), so
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
     pub fn gemini_4_hydrogen() -> Self {
         Self {

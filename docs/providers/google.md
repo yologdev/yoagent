@@ -64,7 +64,9 @@ Both Google AI Studio and Vertex AI map `ThinkingLevel` onto
 - **Gemini 3 and later: `thinkingLevel`.** Google documents `thinkingLevel` as
   "Recommended for Gemini 3 or later models. Use with earlier models results
   in an error." `Off` → (omitted), `Minimal` → `MINIMAL`, `Low` → `LOW`,
-  `Medium` → `MEDIUM`, `High` / `XHigh` / `Max` → `HIGH`.
+  `Medium` → `MEDIUM`, `High` → `HIGH`, `XHigh` / `Max` → `XHIGH` on Gemini 4
+  Neon and Hydrogen (the only models Google lists with it) and `HIGH`
+  elsewhere.
 - **Gemini 2.x: `thinkingBudget`**, unchanged: 1,024 / 8,192 / 24,576 tokens
   (see the [`ThinkingLevel` table](../reference/configuration.md#thinkinglevel)).
 
