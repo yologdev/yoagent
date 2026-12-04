@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **Linux: `StdioOptions::die_with_parent(true)` ends an MCP stdio server when its host dies.** A host killed with `SIGKILL`, by the OOM killer, or by `panic = "abort"` runs no destructor, so nothing killed its stdio servers and they kept running. With this option the kernel sends the server `SIGKILL` when the host goes (`PR_SET_PDEATHSIG`), and a host that died while the server was being started never runs the command. It reaches the command only: a launcher such as `npx` is killed, and what it started lives on unless it exits when its input closes. Linux ties the signal to the thread that started the server, and Tokio retires threads, so these servers are started from one thread of yoagent's own that lasts as long as the process. Opt-in; the method exists only on Linux, so other targets fail to compile instead of silently doing nothing (#414).
+
 ## yoagent-rutis 0.14.0 and yoagent-workers 0.5.0 (2026-12-04)
 
 Requirement bumps to yoagent 0.28. yoagent-rutis has no code change (rutis 0.20, Rust 1.88, as before). yoagent-workers no longer calls `prices::enable_bundled()` in its docs, tests and example: a Worker that wants Clef's spend reported installs its own price table (see its README).

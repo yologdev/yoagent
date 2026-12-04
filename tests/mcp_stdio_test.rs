@@ -1297,3 +1297,176 @@ async fn an_idle_crash_closed_unseen_reads_as_exited() {
         assert!(!why.contains("was closed"), "group={group}: {why}");
     }
 }
+
+// --- die_with_parent (Linux) ----------------------------------------------
+//
+// The host must die without running a destructor, so it is a separate
+// process: this test binary, run again on `die_with_parent_helper` alone. It
+// starts a server and waits; the test kills it with SIGKILL.
+
+/// The helper side: starts a server that ignores its input closing (only a
+/// signal ends `sleep`), records its pid in `YOAGENT_DWP_PIDFILE`, and waits
+/// to be killed. Does nothing when run any other way.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a helper process for the die_with_parent tests"]
+fn die_with_parent_helper() {
+    let Ok(pidfile) = std::env::var("YOAGENT_DWP_PIDFILE") else {
+        return;
+    };
+    let on = std::env::var_os("YOAGENT_DWP_ON").is_some();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        use yoagent::mcp::{StdioOptions, StdioTransport};
+        let script = format!(
+            "echo $$ > {}; exec sleep 300",
+            quoted(std::path::Path::new(&pidfile))
+        );
+        let _server = StdioTransport::with_options(
+            "bash",
+            &["-c", &script],
+            None,
+            StdioOptions::new().die_with_parent(on),
+        )
+        .await
+        .unwrap();
+        std::future::pending::<()>().await;
+    });
+}
+
+/// Runs the helper, waits for its server's pid, then kills the helper with
+/// SIGKILL: no destructor runs, so only the kernel can end the server.
+#[cfg(target_os = "linux")]
+async fn kill_a_host(dir: &std::path::Path, die_with_parent: bool) -> String {
+    let pidfile = dir.join("server");
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "die_with_parent_helper",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+    ])
+    .env("YOAGENT_DWP_PIDFILE", &pidfile)
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    if die_with_parent {
+        cmd.env("YOAGENT_DWP_ON", "1");
+    }
+    // Killed if anything below fails, so no helper (and its server) lingers.
+    struct Host(std::process::Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let host = Host(cmd.spawn().unwrap());
+    let server = pid_in(&pidfile).await;
+    let reap = Reap(vec![server.clone()]);
+    assert!(alive(&server), "the server never ran");
+    drop(host);
+    std::mem::forget(reap);
+    server
+}
+
+/// Killed with SIGKILL, the host runs no destructor, yet its server goes.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn die_with_parent_kills_the_server_when_the_host_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = kill_a_host(dir.path(), true).await;
+    let _reap = Reap(vec![server.clone()]);
+    assert!(
+        until_gone(&server).await,
+        "server {server} outlived its host"
+    );
+}
+
+/// The control: without it, a server the host started outlives a host that
+/// was killed (the reason for the option).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn without_die_with_parent_the_server_outlives_a_killed_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = kill_a_host(dir.path(), false).await;
+    let _reap = Reap(vec![server.clone()]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(alive(&server), "server {server} went without the option");
+}
+
+/// The option changes nothing while the host lives: the server answers as
+/// usual, and dropping the client still ends it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn die_with_parent_leaves_a_live_hosts_server_alone() {
+    use yoagent::mcp::StdioOptions;
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("server");
+    let script = format!("{ID_OF}\necho $$ > {}\n{SERVER}", quoted(&pidfile));
+    let client = McpClient::connect_stdio_with(
+        "bash",
+        &["-c", &script],
+        None,
+        StdioOptions::new().die_with_parent(true),
+    )
+    .await
+    .unwrap();
+    let server = pid_in(&pidfile).await;
+    let _reap = Reap(vec![server.clone()]);
+    assert!(!client.list_tools().await.unwrap().is_empty());
+    assert!(alive(&server));
+    drop(client);
+    assert!(
+        until_gone(&server).await,
+        "dropping the client left {server}"
+    );
+}
+
+/// The server outlives the thread that connected it: Linux ties the death
+/// signal to the starting thread, so yoagent starts these servers from a
+/// thread of its own that lasts as long as the process. Here the connecting
+/// thread and its runtime end while the host lives on.
+#[cfg(target_os = "linux")]
+#[test]
+fn die_with_parent_survives_the_connecting_threads_exit() {
+    use yoagent::mcp::{StdioOptions, StdioTransport};
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("server");
+    let script = format!("echo $$ > {}; exec sleep 300", quoted(&pidfile));
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let server = StdioTransport::with_options(
+                "bash",
+                &["-c", &script],
+                None,
+                StdioOptions::new().die_with_parent(true),
+            )
+            .await
+            .unwrap();
+            // Not dropped: dropping would kill it (`kill_on_drop`).
+            std::mem::forget(server);
+        });
+    })
+    .join()
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let server = pid_in(&pidfile).await;
+        let _reap = Reap(vec![server.clone()]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            alive(&server),
+            "server {server} died with the connecting thread"
+        );
+    });
+}

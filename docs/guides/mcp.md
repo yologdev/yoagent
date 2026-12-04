@@ -83,6 +83,13 @@ How the stdio transport behaves:
   wrapper) has its group killed as soon as its exit is seen (`exited()`, a tool
   source's turn, a call finding its output closed): the server is gone, and so
   is what it left behind — including a real server a launcher backgrounded.
+- On Linux, `StdioOptions::new().die_with_parent(true)` has the kernel kill the
+  server when the host process dies without dropping its clients (killed with
+  `SIGKILL`, out of memory, `panic = "abort"`). It reaches the command only: a
+  launcher such as `npx` is killed, and what it started lives on unless it exits
+  when its input closes. Linux ties the signal to the thread that started the
+  server, so yoagent starts these servers from a thread of its own that lasts
+  as long as the process. Not available on macOS or the BSDs.
 - The server inherits the host's environment, provider keys included. Keep
   variables from it with `StdioOptions`: `env_remove(name)` /
   `env_remove_all(names)` start it with them **unset** (not `""` — an empty
