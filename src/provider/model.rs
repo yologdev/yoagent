@@ -2053,16 +2053,95 @@ impl ModelConfig {
     /// `ThinkingLevel::Off` sends no `thinkingConfig`, so the model runs at
     /// `medium`. Sampling parameters are ignored.
     ///
-    /// Priced at the **regular** rate, $4 / $20, cached $0.20 per Google's
-    /// pricing page (read 2026-10-18) — Google bills an introductory $2 / $10
-    /// / $0.10 through 2026-11-30, so until then costs read twice the bill: an
-    /// upper bound, so a `Budget` stops early, never late. See [`CostConfig`].
+    /// **Deprecated by Google:** from 2026-12-15 requests to `gemini-4-argon`
+    /// are routed to Gemini 4 Carbon, at Carbon's rates (the same). Prefer
+    /// [`gemini_4_carbon`](Self::gemini_4_carbon).
+    ///
+    /// Priced $4 / $20, cached $0.20 per Google's pricing page (raw markup,
+    /// read 2026-12-04). The introductory $2 / $10 ended on 2026-11-30. See
+    /// [`CostConfig`].
     pub fn gemini_4_argon() -> Self {
         Self {
             reasoning: true,
             context_window: 1_048_576,
             max_tokens: 65_536,
             ..Self::google("gemini-4-argon", "Gemini 4 Argon")
+        }
+    }
+
+    /// Gemini 4 Carbon (stable), the model Google routes Gemini 4 Argon to.
+    /// 1,048,576-token context, shared by input, thinking and output;
+    /// defaults to the model's 65,536-token streaming output cap (a
+    /// non-streaming request caps at 32,768; this crate streams). Google's
+    /// "long decode" (up to 1,048,576 output tokens over several requests
+    /// joined by a continuation token) is not used.
+    ///
+    /// Thinking is always on: `thinkingLevel` `low`/`medium` (default)/`high`
+    /// (`minimal` is an error, which this crate never sends to it);
+    /// `ThinkingLevel::Off` sends no `thinkingConfig`, so the model runs at
+    /// `medium`. Thinking tokens count against `max_tokens` and bill as
+    /// output. Sampling parameters are ignored, so
+    /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
+    ///
+    /// Priced $4 / $20, cached $0.20 per Google's pricing page (raw markup,
+    /// read 2026-12-04): one input rate for every modality, no long-context
+    /// tier, implicit caching only (no storage fee). See [`CostConfig`].
+    pub fn gemini_4_carbon() -> Self {
+        Self {
+            reasoning: true,
+            context_window: 1_048_576,
+            max_tokens: 65_536,
+            ..Self::google("gemini-4-carbon", "Gemini 4 Carbon")
+        }
+    }
+
+    /// Gemini 4 Neon (stable), the faster Gemini 4 model. 1,048,576-token
+    /// context, shared by input, thinking and output; 65,536 max output per
+    /// request (long decode is not used).
+    ///
+    /// Thinking is always on: `thinkingLevel` `low`/`medium`/`high`
+    /// (default)/`xhigh`; `minimal` is an error, which this crate never
+    /// sends to it. `ThinkingLevel::Off` sends no `thinkingConfig`, so the
+    /// model runs at `high`. This crate sends `HIGH` for
+    /// `ThinkingLevel::XHigh` and `Max` on every Gemini model, so `xhigh` is
+    /// not reachable. Sampling parameters are ignored (an out-of-range value
+    /// is a 400), so
+    /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
+    ///
+    /// Priced $3 / $15, cached $0.15 per Google's pricing page (raw markup,
+    /// read 2026-12-04): one input rate for every modality, no long-context
+    /// tier, no storage fee. See [`CostConfig`].
+    pub fn gemini_4_neon() -> Self {
+        Self {
+            reasoning: true,
+            context_window: 1_048_576,
+            max_tokens: 65_536,
+            ..Self::google("gemini-4-neon", "Gemini 4 Neon")
+        }
+    }
+
+    /// Gemini 4 Hydrogen (stable), the low-cost Gemini 4 model.
+    /// 1,048,576-token context, shared by input, thinking and output; 65,536
+    /// max output per request (long decode is not used).
+    ///
+    /// Thinking is always on: `thinkingLevel` `low`/`medium`/`high`
+    /// (default)/`xhigh`; `minimal` is an error, which this crate never
+    /// sends to it. `ThinkingLevel::Off` sends no `thinkingConfig`, so the
+    /// model runs at `high`. As for [`gemini_4_neon`](Self::gemini_4_neon),
+    /// `xhigh` is not reachable. Sampling parameters are ignored (an
+    /// out-of-range value is a 400), so
+    /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
+    ///
+    /// Priced at the paid tier's $1.50 / $7.50, cached $0.075 per Google's
+    /// pricing page (raw markup, read 2026-12-04); the free tier bills
+    /// nothing, so costs there read above the bill. One input rate for every
+    /// modality, no long-context tier, no storage fee. See [`CostConfig`].
+    pub fn gemini_4_hydrogen() -> Self {
+        Self {
+            reasoning: true,
+            context_window: 1_048_576,
+            max_tokens: 65_536,
+            ..Self::google("gemini-4-hydrogen", "Gemini 4 Hydrogen")
         }
     }
 
@@ -2403,6 +2482,9 @@ impl ModelConfig {
         ("openai", "gpt-6-luna", Self::gpt_6_luna),
         ("openai", "gpt-6.1-sol", Self::gpt_6_1_sol),
         ("openai", "gpt-6.1-terra", Self::gpt_6_1_terra),
+        ("google", "gemini-4-carbon", Self::gemini_4_carbon),
+        ("google", "gemini-4-neon", Self::gemini_4_neon),
+        ("google", "gemini-4-hydrogen", Self::gemini_4_hydrogen),
         ("google", "gemini-4-argon", Self::gemini_4_argon),
         ("google", "gemini-3.8-flash", Self::gemini_3_8_flash),
         ("google", "gemini-3.6-flash", Self::gemini_3_6_flash),
@@ -3327,7 +3409,7 @@ impl ModelConfig {
     ///
     /// Generic limits: 1M context, 8,192 output tokens, reasoning not
     /// marked. Current Gemini models have presets with their real limits
-    /// (1,048,576 / 65,536, thinking) — [`gemini_4_argon`](Self::gemini_4_argon),
+    /// (1,048,576 / 65,536, thinking) — [`gemini_4_carbon`](Self::gemini_4_carbon),
     /// [`gemini_3_8_flash`](Self::gemini_3_8_flash); prefer them (or [`ModelConfig::preset`]), which set those too.
     ///
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off for
@@ -3504,7 +3586,7 @@ mod tests {
                 config.id
             );
         }
-        assert_eq!(keys.len(), 33);
+        assert_eq!(keys.len(), 36);
     }
 
     #[test]
@@ -4509,6 +4591,9 @@ mod tests {
         }
         for (config, takes) in [
             (ModelConfig::gemini_4_argon(), false),
+            (ModelConfig::gemini_4_carbon(), false),
+            (ModelConfig::gemini_4_neon(), false),
+            (ModelConfig::gemini_4_hydrogen(), false),
             (ModelConfig::gemini_3_8_flash(), false),
             (ModelConfig::gemini_3_6_flash(), false),
             (ModelConfig::gemini_3_5_flash_lite(), false),
@@ -5161,6 +5246,9 @@ mod tests {
             ModelConfig::claude_haiku_5_5(),
             ModelConfig::gpt_6_1_sol(),
             ModelConfig::gemini_4_argon(),
+            ModelConfig::gemini_4_carbon(),
+            ModelConfig::gemini_4_neon(),
+            ModelConfig::gemini_4_hydrogen(),
             ModelConfig::gemini_3_8_flash(),
             ModelConfig::grok_4_7(),
             ModelConfig::mistral_large_4(),

@@ -423,13 +423,37 @@
         "source": "https://ai.google.dev/gemini-api/docs/pricing",
         "verified": "2026-11-09"
       },
+      "gemini-4-carbon": {
+        "input": 4.0,
+        "output": 20.0,
+        "cache_read": 0.2,
+        "note": "One input rate for every modality; output includes thinking tokens. No context tier. Implicit caching only, so no storage fee. Verified against the raw page markup.",
+        "source": "https://ai.google.dev/gemini-api/docs/pricing",
+        "verified": "2026-12-04"
+      },
+      "gemini-4-neon": {
+        "input": 3.0,
+        "output": 15.0,
+        "cache_read": 0.15,
+        "note": "One input rate for every modality; output includes thinking tokens. No context tier, no storage fee. Verified against the raw page markup.",
+        "source": "https://ai.google.dev/gemini-api/docs/pricing",
+        "verified": "2026-12-04"
+      },
+      "gemini-4-hydrogen": {
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.075,
+        "note": "Paid tier; the free tier bills nothing. One input rate for every modality; output includes thinking tokens. No context tier, no storage fee. Verified against the raw page markup.",
+        "source": "https://ai.google.dev/gemini-api/docs/pricing",
+        "verified": "2026-12-04"
+      },
       "gemini-4-argon": {
         "input": 4.0,
         "output": 20.0,
         "cache_read": 0.2,
-        "note": "Regular price. Google bills an introductory $2 / $10 / $0.10 through 2026-11-30: until then costs read twice the bill (an upper bound, so a Budget stops early, never late). No context tier.",
+        "note": "Deprecated: from 2026-12-15 Google routes it to gemini-4-carbon at Carbon's rates (the same). The introductory $2 / $10 ended on 2026-11-30. No context tier. Verified against the raw page markup.",
         "source": "https://ai.google.dev/gemini-api/docs/pricing",
-        "verified": "2026-11-09"
+        "verified": "2026-12-04"
       }
     },
     "mistral": {

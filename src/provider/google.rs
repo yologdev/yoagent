@@ -1618,6 +1618,9 @@ mod tests {
             "gemini-flash-latest", // hot-swapped alias: MINIMAL not assumed
             "gemini-3.8-flash",    // rejects MINIMAL (thinking guide)
             "gemini-4-argon",      // rejects MINIMAL; thinking cannot be off
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
         ] {
             assert_eq!(
                 thinking_config(model, ThinkingLevel::Minimal)["thinkingLevel"],
