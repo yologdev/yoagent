@@ -817,16 +817,27 @@ before → after:
 | coding @ 26K | 15.2 → 15.2 | 76.3 → 76.3 | 14.8 → 14.8 | 26.6 → 26.8 | 3.1 → 3.1 | 4.7 → 4.7 | 0 → 0 |
 | mixed @ 26K | 9.0 → 9.1 | 84.8 → 84.8 | 14.0 → 14.2 | 25.8 → 26.6 | 2.9 → 2.9 | 8.1 → 8.4 | 0 → 0 |
 
-- **What a compaction leaves is now the target.** `records` @ 96K keeps 48%
-  (target about 50%) instead of 10.5%; `chat` keeps 69.7% of a 0.70 target.
-  More turns stay in full detail in every 96K row.
+- **Where level 2 can reach the target, a compaction now leaves the target.**
+  `records` @ 96K keeps 48% (target about 50%) instead of 10.5%; `chat` keeps
+  69.7% of a 0.70 target. In `coding` and `mixed` a single large turn often
+  keeps level 2 from reaching it, and level 3 still decides the size there
+  (27.3% and 33.4%, up from 19.7% and 23.9%). More turns stay in full detail
+  in every 96K row.
 - **The cost is the one #394 predicted.** Keeping more means reaching the
   budget sooner: compactions per 100 requests rise (`records` 1.7 → 2.5,
   `chat` 0.4 → 1.2), the ideal hit rate falls by 0.2–0.7 pt, and each request
   carries more history (`in K`), which is the point of a higher target. A
   host that wants less retained sets a lower `compact_target_ratio`; until
-  now that setting did not decide the size at 96K.
-- **26K is unchanged or better.** There level 2 rarely reached the target
+  now that setting did not decide the size at 96K. `tests/context_cache_test.rs`
+  shows the same on its 300-turn replay at 102K: hit rate 95.69% → 95.44%,
+  8 → 9 cache invalidations, a compaction every 31–32 turns instead of 34–36
+  under the headroom policy.
+- **A fixed ratio no longer drifts.** Under a fixed 0.7 ratio the interval
+  between compactions used to shrink as the session grew (36 → 23 turns from
+  300 to 2400 turns), because the summaries level 2 left below the target
+  piled up. It now holds at 15–17 turns. The headroom policy still compacts
+  about half as often (31 turns).
+- **26K is essentially unchanged.** There level 2 rarely reached the target
   anyway, and level 3 took over as before; no row lost the head or the ask,
   left only the marker, or left an orphan.
 - **The front stays byte-stable.** A summary depends only on its own turn,

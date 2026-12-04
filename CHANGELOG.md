@@ -4,13 +4,13 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **Compaction level 2 summarizes only as many old turns as the target needs.** It used to replace every turn older than `keep_recent` with a summary in one pass, whatever the target, so at the default 96K budget a compaction left 10–24% of it while the target asked for 30–70%, and the model lost the detail of every older turn at once. It now summarizes the oldest turns first and stops at the first turn where the history fits the target; the turns after that stay in full. Measured with `examples/compaction_sweep` at 96K, a tool-heavy `records` session now keeps 48% of the budget after a compaction (was 10.5%). The cost: more history is kept, so compactions come sooner (1.7 → 2.5 per 100 requests there) and each request carries more tokens; lower `compact_target_ratio` to keep less. Small budgets (26K) are essentially unchanged. A summary depends only on its own turn, so the prefix cache keeps the summarized front when the cut moves forward (#394).
+
 ## yoagent-rutis 0.14.0 and yoagent-workers 0.5.0 (2026-12-04)
 
 Requirement bumps to yoagent 0.28. yoagent-rutis has no code change (rutis 0.20, Rust 1.88, as before). yoagent-workers no longer calls `prices::enable_bundled()` in its docs, tests and example: a Worker that wants Clef's spend reported installs its own price table (see its README).
-
-## Unreleased
-
-- **Compaction level 2 summarizes only as many old turns as the target needs.** It used to replace every turn older than `keep_recent` with a summary in one pass, whatever the target, so at the default 96K budget a compaction left 10–24% of it while the target asked for 30–70%, and the model lost the detail of every older turn at once. It now summarizes the oldest turns first and stops at the first turn where the history fits the target; the turns after that stay in full. Measured with `examples/compaction_sweep` at 96K, a tool-heavy `records` session now keeps 48% of the budget after a compaction (was 10.5%). The cost: more history is kept, so compactions come sooner (1.7 → 2.5 per 100 requests there) and each request carries more tokens; lower `compact_target_ratio` to keep less. Small budgets (26K) are unchanged. A summary depends only on its own turn, so the prefix cache keeps the summarized front when the cut moves forward (#394).
 
 ## 0.28.0 (2026-12-04)
 

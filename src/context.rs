@@ -822,20 +822,43 @@ fn level2_summarize_old_turns(
         return messages.to_vec();
     }
 
+    // Where each call's last result before the boundary is. The loop keeps a
+    // turn's results together, but a history built by hand can put a message
+    // between them: the cut must not stop before the last result of a call it
+    // summarized, or that result would be kept without its call.
+    let mut last_result: HashMap<&str, usize> = HashMap::new();
+    for (i, msg) in messages[..boundary].iter().enumerate() {
+        if let AgentMessage::Llm(Message::ToolResult { tool_call_id, .. }) = msg {
+            last_result.insert(tool_call_id.as_str(), i);
+        }
+    }
+
     // Walk the cut forward one turn at a time, keeping a running total: the
     // summarized front grows by each turn's summary, the full-detail rest
-    // shrinks by the turn. The first cut that fits wins.
+    // shrinks by the turn. The first cut that fits (and leaves no result
+    // behind) wins.
     let mut front: Vec<AgentMessage> = Vec::new();
     let mut front_tokens = 0;
     let mut rest_tokens = total_tokens(messages);
     let mut cut = 0;
+    let mut must_pass = 0;
     while cut < boundary {
+        if let AgentMessage::Llm(Message::Assistant { content, .. }) = &messages[cut] {
+            for c in content {
+                if let Some(&at) = match c {
+                    Content::ToolCall { id, .. } => last_result.get(id.as_str()),
+                    _ => None,
+                } {
+                    must_pass = must_pass.max(at + 1);
+                }
+            }
+        }
         let (end, summarized) = summarize_turn(messages, cut, boundary);
         rest_tokens -= messages[cut..end].iter().map(message_tokens).sum::<usize>();
         front_tokens += summarized.iter().map(message_tokens).sum::<usize>();
         front.extend(summarized);
         cut = end;
-        if front_tokens + rest_tokens <= target {
+        if front_tokens + rest_tokens <= target && cut >= must_pass {
             break;
         }
     }
@@ -3240,6 +3263,48 @@ mod compaction_retention {
             assert!(!has_result(&out, i), "summarized turn {i} kept its result");
         }
         assert_eq!(out.len(), 1 + n + 2 * (40 - n));
+    }
+
+    /// A history where a turn's results are split by a user message (the loop
+    /// never builds one, a hand-made history can): the cut goes past the last
+    /// result of every call it summarized, so no result is kept without its
+    /// call.
+    #[test]
+    fn level2_never_stops_on_a_tool_result() {
+        let mut msgs = vec![
+            AgentMessage::Llm(Message::user("TASK")),
+            assistant_call(0),
+            result_of(0, 1_000),
+            AgentMessage::Llm(Message::user("an aside")),
+            result_of(0, 1_000),
+        ];
+        for i in 1..10 {
+            msgs.push(assistant_call(i));
+            msgs.push(result_of(i, 1_000));
+        }
+        // Summarizing turn 0 alone is enough: the cut would stop on the aside,
+        // with turn 0's second result after it.
+        let target = total_tokens(&msgs) - 500;
+        let out = level2_summarize_old_turns(&msgs, 4, target);
+        let call_ids: Vec<String> = out
+            .iter()
+            .filter_map(|m| match m {
+                AgentMessage::Llm(Message::Assistant { content, .. }) => match content.first() {
+                    Some(Content::ToolCall { id, .. }) => Some(id.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        for m in &out {
+            if let AgentMessage::Llm(Message::ToolResult { tool_call_id, .. }) = m {
+                assert!(
+                    call_ids.contains(tool_call_id),
+                    "orphan result {tool_call_id}"
+                );
+            }
+        }
+        assert!(total_tokens(&out) <= target);
     }
 
     /// When summarizing everything before `keep_recent` is not enough, it

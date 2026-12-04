@@ -75,15 +75,19 @@ exclude_re = [
     # cargo-mutants can generate.
     '<impl std::fmt::Debug for ModelConfig>::fmt -> std::fmt::Result with Ok\(Default::default\(\)\)',
     '<impl std::fmt::Debug for LlmCompaction>::fmt -> std::fmt::Result with Ok\(Default::default\(\)\)',
-    # Not survivors: these KILL THE CI RUNNER. `level2_summarize_old_turns`
-    # advances with `i += 1` and pushes a summary or a cloned message on every
-    # step. Turning any of its four increments into `-=` or `*=` makes the loop
-    # revisit a message forever, pushing each time, so the test process grows
-    # until the 16 GB runner is shut down ("The runner has received a shutdown
-    # signal") before cargo-mutants' 60 s test timeout fires. That lost 4 of 8
-    # shards in each of the first two CI runs. Any test that reaches level 2
-    # would hang on them, so they are detected, not missed.
-    'src/context.rs:\d+:\d+: replace \+= with (-=|\*=) in level2_summarize_old_turns',
+    # Not survivors: these KILL THE CI RUNNER. Level 2 walks its cut forward
+    # with the position `summarize_turn` returns (`start + 1`, or past the
+    # turn's tool results with `end += 1`) and pushes a summary or a cloned
+    # message on every step. Turning any of those `+` / `+=` into `-`, `*`,
+    # `-=` or `*=` makes the walk revisit a message forever, pushing each
+    # time, so the test process grows until the 16 GB runner is shut down
+    # ("The runner has received a shutdown signal") before cargo-mutants' 60 s
+    # test timeout fires. That lost 4 of 8 shards in each of the first two CI
+    # runs (when the walk lived in `level2_summarize_old_turns`, #394 moved
+    # it). Any test that reaches level 2 would hang on them, so they are
+    # detected, not missed.
+    'src/context.rs:\d+:\d+: replace \+= with (-=|\*=) in summarize_turn',
+    'src/context.rs:\d+:\d+: replace \+ with (-|\*) in summarize_turn',
     # Triage of the 2026-10-26 run (#198; docs/evals/mutation-baseline.md).
     # Each matches a whole function or a unique name, so it cannot hide a
     # real gap elsewhere; survivors that would need a line number to exclude
