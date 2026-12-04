@@ -459,9 +459,10 @@ pub fn compact_messages(messages: Vec<AgentMessage>, config: &ContextConfig) -> 
         return compacted;
     }
 
-    // Level 2: Summarize old turns (keep recent N full, summarize the rest)
+    // Level 2: Summarize old turns, oldest first, until the history fits the
+    // target (the last `keep_recent` messages are never summarized)
     let before_l2 = compacted.len();
-    let compacted = level2_summarize_old_turns(&compacted, config.keep_recent);
+    let compacted = level2_summarize_old_turns(&compacted, config.keep_recent, target);
     if compacted.len() != before_l2 {
         tracing::debug!(
             "compaction level 2: old turns summarized, {} -> {} messages ({} tokens)",
@@ -786,12 +787,27 @@ fn truncate_text_head_tail(text: &str, max_lines: usize, key: Option<&str>) -> (
     (result, true)
 }
 
-/// Level 2: Summarize old assistant turns.
+/// Level 2: Summarize old assistant turns, oldest first, until the history
+/// fits `target`.
 ///
-/// Keeps the last `keep_recent` messages in full detail.
-/// For older messages: assistant messages with tool calls get replaced
-/// with a short summary, and their tool results get dropped.
-fn level2_summarize_old_turns(messages: &[AgentMessage], keep_recent: usize) -> Vec<AgentMessage> {
+/// The last `keep_recent` messages are never summarized. Before them, turns
+/// are summarized from the front: an assistant message is replaced with a
+/// short summary and its tool results are dropped. The cut stops at the first
+/// turn start where the history fits `target`, so the turns between the cut
+/// and the `keep_recent` boundary stay in full detail. When even summarizing
+/// everything before that boundary does not reach `target`, it summarizes all
+/// of it, and level 3 takes over.
+///
+/// Summarizing everything before the boundary in one pass, whatever the
+/// target, left 10–24% of the budget at the default 96K while the target asked
+/// for 30–70% (#394). The cut is a pure function of the history, and a summary
+/// depends only on its own turn, so the bytes before an earlier cut are the
+/// same on the next pass: the prefix cache survives a cut that moves forward.
+fn level2_summarize_old_turns(
+    messages: &[AgentMessage],
+    keep_recent: usize,
+    target: usize,
+) -> Vec<AgentMessage> {
     let len = messages.len();
     if len <= keep_recent {
         return messages.to_vec();
@@ -805,81 +821,116 @@ fn level2_summarize_old_turns(messages: &[AgentMessage], keep_recent: usize) -> 
     if boundary == 0 {
         return messages.to_vec();
     }
-    let mut result = Vec::new();
 
-    let mut i = 0;
-    while i < boundary {
-        let msg = &messages[i];
-        match msg {
-            AgentMessage::Llm(Message::Assistant {
-                content, timestamp, ..
-            }) => {
-                // Summarize: extract text content, skip tool call details
-                let text_parts: Vec<&str> = content
-                    .iter()
-                    .filter_map(|c| match c {
-                        Content::Text { text } => {
-                            if text.len() > 200 {
-                                None // Too long, will be replaced
-                            } else {
-                                Some(text.as_str())
-                            }
-                        }
-                        _ => None,
-                    })
-                    .collect();
-
-                let tool_count = content
-                    .iter()
-                    .filter(|c| matches!(c, Content::ToolCall { .. }))
-                    .count();
-
-                let summary = if !text_parts.is_empty() {
-                    text_parts.join(" ")
-                } else if tool_count > 0 {
-                    format!("[Assistant used {} tool(s)]", tool_count)
-                } else {
-                    "[Assistant response]".into()
-                };
-
-                // Inherit the summarized turn's timestamp rather than stamping
-                // wall-clock time: compaction must be a pure function of its
-                // input, or the same history compacts to different bytes on
-                // every pass.
-                result.push(AgentMessage::Llm(Message::User {
-                    content: vec![Content::Text {
-                        text: format!("{SUMMARY_PREFIX}{summary}"),
-                    }],
-                    timestamp: *timestamp,
-                }));
-
-                // Skip following tool results that belong to this turn
-                i += 1;
-                while i < boundary {
-                    if let AgentMessage::Llm(Message::ToolResult { .. }) = &messages[i] {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-            AgentMessage::Llm(Message::ToolResult { .. }) => {
-                // Skip orphaned tool results in old section
-                i += 1;
-                continue;
-            }
-            other => {
-                // Keep user messages as-is (they provide intent)
-                result.push(other.clone());
-            }
+    // Where each call's last result before the boundary is. The loop keeps a
+    // turn's results together, but a history built by hand can put a message
+    // between them: the cut must not stop before the last result of a call it
+    // summarized, or that result would be kept without its call.
+    let mut last_result: HashMap<&str, usize> = HashMap::new();
+    for (i, msg) in messages[..boundary].iter().enumerate() {
+        if let AgentMessage::Llm(Message::ToolResult { tool_call_id, .. }) = msg {
+            last_result.insert(tool_call_id.as_str(), i);
         }
-        i += 1;
     }
 
-    // Append recent messages in full
-    result.extend_from_slice(&messages[boundary..]);
-    result
+    // Walk the cut forward one turn at a time, keeping a running total: the
+    // summarized front grows by each turn's summary, the full-detail rest
+    // shrinks by the turn. The first cut that fits (and leaves no result
+    // behind) wins.
+    let mut front: Vec<AgentMessage> = Vec::new();
+    let mut front_tokens = 0;
+    let mut rest_tokens = total_tokens(messages);
+    let mut cut = 0;
+    let mut must_pass = 0;
+    while cut < boundary {
+        if let AgentMessage::Llm(Message::Assistant { content, .. }) = &messages[cut] {
+            for c in content {
+                if let Some(&at) = match c {
+                    Content::ToolCall { id, .. } => last_result.get(id.as_str()),
+                    _ => None,
+                } {
+                    must_pass = must_pass.max(at + 1);
+                }
+            }
+        }
+        let (end, summarized) = summarize_turn(messages, cut, boundary);
+        rest_tokens -= messages[cut..end].iter().map(message_tokens).sum::<usize>();
+        front_tokens += summarized.iter().map(message_tokens).sum::<usize>();
+        front.extend(summarized);
+        cut = end;
+        if front_tokens + rest_tokens <= target && cut >= must_pass {
+            break;
+        }
+    }
+
+    front.extend_from_slice(&messages[cut..]);
+    front
+}
+
+/// Summarize the turn at `start`: an assistant message and the tool results
+/// that follow it (up to `limit`) become one summary; a tool result with no
+/// assistant before it is dropped; any other message is kept as it is (user
+/// messages carry the intent). Returns where the next turn starts and what
+/// replaces this one.
+fn summarize_turn(
+    messages: &[AgentMessage],
+    start: usize,
+    limit: usize,
+) -> (usize, Vec<AgentMessage>) {
+    match &messages[start] {
+        AgentMessage::Llm(Message::Assistant {
+            content, timestamp, ..
+        }) => {
+            // Summarize: extract text content, skip tool call details
+            let text_parts: Vec<&str> = content
+                .iter()
+                .filter_map(|c| match c {
+                    Content::Text { text } => {
+                        if text.len() > 200 {
+                            None // Too long, will be replaced
+                        } else {
+                            Some(text.as_str())
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            let tool_count = content
+                .iter()
+                .filter(|c| matches!(c, Content::ToolCall { .. }))
+                .count();
+
+            let summary = if !text_parts.is_empty() {
+                text_parts.join(" ")
+            } else if tool_count > 0 {
+                format!("[Assistant used {} tool(s)]", tool_count)
+            } else {
+                "[Assistant response]".into()
+            };
+
+            // Skip the tool results that belong to this turn.
+            let mut end = start + 1;
+            while end < limit && is_tool_result(&messages[end]) {
+                end += 1;
+            }
+
+            // Inherit the summarized turn's timestamp rather than stamping
+            // wall-clock time: compaction must be a pure function of its
+            // input, or the same history compacts to different bytes on
+            // every pass.
+            let summary = AgentMessage::Llm(Message::User {
+                content: vec![Content::Text {
+                    text: format!("{SUMMARY_PREFIX}{summary}"),
+                }],
+                timestamp: *timestamp,
+            });
+            (end, vec![summary])
+        }
+        // An orphaned tool result in the old section goes.
+        AgentMessage::Llm(Message::ToolResult { .. }) => (start + 1, Vec::new()),
+        other => (start + 1, vec![other.clone()]),
+    }
 }
 
 /// Prefix of the user-role message that replaces a summarized old turn
@@ -1542,7 +1593,7 @@ mod tests {
             AgentMessage::Llm(Message::user("recent")),
         ];
 
-        let compacted = level2_summarize_old_turns(&messages, 1);
+        let compacted = level2_summarize_old_turns(&messages, 1, 0);
         assert!(matches!(
             compacted.get(1),
             Some(AgentMessage::Llm(Message::User { content, timestamp }))
@@ -2469,7 +2520,7 @@ mod tests {
             assistant_with(vec![text(201)]),
             AgentMessage::Llm(Message::user("recent")),
         ];
-        let compacted = level2_summarize_old_turns(&messages, 1);
+        let compacted = level2_summarize_old_turns(&messages, 1, 0);
         assert_eq!(
             user_texts(&compacted),
             [
@@ -2491,7 +2542,7 @@ mod tests {
             result_with(vec![Content::Text { text: "out".into() }]),
         ];
         // The history ends on the turn's tool result.
-        let compacted = level2_summarize_old_turns(&messages, 0);
+        let compacted = level2_summarize_old_turns(&messages, 0, 0);
         assert_eq!(
             user_texts(&compacted),
             ["task", "[Summary] [Assistant used 1 tool(s)]"]
@@ -2891,7 +2942,11 @@ mod compaction_retention {
             let l3_input = if total_tokens(&l1) <= cfg.max_context_tokens {
                 l1
             } else {
-                level2_summarize_old_turns(&l1, cfg.keep_recent)
+                level2_summarize_old_turns(
+                    &l1,
+                    cfg.keep_recent,
+                    cfg.compaction_target(cfg.max_context_tokens),
+                )
             };
             let len = l3_input.len();
             let newest = l3_input
@@ -3151,6 +3206,167 @@ mod compaction_retention {
                 "kr {keep_recent}: the ask was dropped"
             );
         }
+    }
+
+    /// `turns` tool turns after a task prompt, each result about `tokens`
+    /// tokens, with tool outputs short enough that level 1 leaves them alone.
+    fn level2_history(turns: usize, tokens: usize) -> Vec<AgentMessage> {
+        let mut msgs = vec![AgentMessage::Llm(Message::user("TASK: audit the records"))];
+        for i in 0..turns {
+            msgs.push(assistant_call(i));
+            msgs.push(result_of(i, tokens));
+        }
+        msgs
+    }
+
+    fn summaries(messages: &[AgentMessage]) -> usize {
+        messages
+            .iter()
+            .filter(|m| {
+                matches!(m, AgentMessage::Llm(Message::User { content, .. })
+                    if matches!(content.first(), Some(Content::Text { text }) if text.starts_with(SUMMARY_PREFIX)))
+            })
+            .count()
+    }
+
+    /// #394: level 2 summarizes the oldest turns only until the history fits
+    /// the target, and keeps the turns after its cut in full. It used to
+    /// summarize every turn before `keep_recent`, landing far below target.
+    #[test]
+    fn level2_summarizes_only_as_many_old_turns_as_the_target_needs() {
+        let msgs = level2_history(40, 1_000);
+        let total = total_tokens(&msgs);
+        let target = total / 2;
+        let out = level2_summarize_old_turns(&msgs, 4, target);
+
+        assert!(
+            total_tokens(&out) <= target,
+            "{} > {target}",
+            total_tokens(&out)
+        );
+        // Close to the target, not far below it: one more full turn would not
+        // have fitted, so what is left is within one turn of the target.
+        assert!(
+            total_tokens(&out) + 1_100 > target,
+            "{} left of a {target} target",
+            total_tokens(&out)
+        );
+        let n = summaries(&out);
+        assert!(n > 0 && n < 36, "{n} turns summarized");
+        // The task stays, the summaries come first, then every later turn in
+        // full: the first kept result is the turn right after the last summary.
+        assert!(has_text(&out, "TASK:"));
+        for i in n..40 {
+            assert!(has_result(&out, i), "turn {i} lost its result");
+        }
+        for i in 0..n {
+            assert!(!has_result(&out, i), "summarized turn {i} kept its result");
+        }
+        assert_eq!(out.len(), 1 + n + 2 * (40 - n));
+    }
+
+    /// A history where a turn's results are split by a user message (the loop
+    /// never builds one, a hand-made history can): the cut goes past the last
+    /// result of every call it summarized, so no result is kept without its
+    /// call.
+    #[test]
+    fn level2_never_stops_on_a_tool_result() {
+        let mut msgs = vec![
+            AgentMessage::Llm(Message::user("TASK")),
+            assistant_call(0),
+            result_of(0, 1_000),
+            AgentMessage::Llm(Message::user("an aside")),
+            result_of(0, 1_000),
+        ];
+        for i in 1..10 {
+            msgs.push(assistant_call(i));
+            msgs.push(result_of(i, 1_000));
+        }
+        // Summarizing turn 0 alone is enough: the cut would stop on the aside,
+        // with turn 0's second result after it.
+        let target = total_tokens(&msgs) - 500;
+        let out = level2_summarize_old_turns(&msgs, 4, target);
+        let call_ids: Vec<String> = out
+            .iter()
+            .filter_map(|m| match m {
+                AgentMessage::Llm(Message::Assistant { content, .. }) => match content.first() {
+                    Some(Content::ToolCall { id, .. }) => Some(id.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        for m in &out {
+            if let AgentMessage::Llm(Message::ToolResult { tool_call_id, .. }) = m {
+                assert!(
+                    call_ids.contains(tool_call_id),
+                    "orphan result {tool_call_id}"
+                );
+            }
+        }
+        assert!(total_tokens(&out) <= target);
+    }
+
+    /// When summarizing everything before `keep_recent` is not enough, it
+    /// summarizes all of it (level 3 then cuts), as before.
+    #[test]
+    fn level2_summarizes_everything_before_keep_recent_when_the_target_is_out_of_reach() {
+        let msgs = level2_history(10, 1_000);
+        let out = level2_summarize_old_turns(&msgs, 4, 10);
+        assert_eq!(summaries(&out), 8);
+        assert!(has_result(&out, 8) && has_result(&out, 9));
+        assert!(!has_result(&out, 7));
+    }
+
+    /// A history that already fits the target is summarized by one turn at
+    /// most: the cut stops at the first turn start that fits.
+    #[test]
+    fn level2_stops_at_the_first_cut_that_fits() {
+        let msgs = level2_history(10, 1_000);
+        let total = total_tokens(&msgs);
+        // Room for everything but about half a turn.
+        let out = level2_summarize_old_turns(&msgs, 4, total - 500);
+        assert_eq!(summaries(&out), 1);
+        assert!(has_result(&out, 1));
+    }
+
+    /// The cut moves forward between passes, and what is before the old cut is
+    /// byte-for-byte the same: summaries depend only on their own turn.
+    #[test]
+    fn a_moving_level2_cut_keeps_the_summarized_front_byte_for_byte() {
+        let first = level2_summarize_old_turns(&level2_history(40, 1_000), 4, 20_000);
+        let front = 1 + summaries(&first);
+        let mut next = first.clone();
+        for i in 40..55 {
+            next.push(assistant_call(i));
+            next.push(result_of(i, 1_000));
+        }
+        let second = level2_summarize_old_turns(&next, 4, 20_000);
+        assert!(
+            summaries(&second) > summaries(&first),
+            "the cut did not move"
+        );
+        let json = |m: &[AgentMessage]| serde_json::to_string(m).unwrap();
+        assert_eq!(json(&second[..front]), json(&first[..front]));
+    }
+
+    /// Through `compact_messages` at the default 96K budget and 0.5 target:
+    /// what is left is near the target, not a small fraction of it.
+    #[test]
+    fn compaction_at_96k_lands_near_its_target() {
+        let cfg = ContextConfig {
+            max_context_tokens: 96_000,
+            system_prompt_tokens: 0,
+            compact_target_ratio: 0.5,
+            ..Default::default()
+        };
+        let msgs = level2_history(70, 1_500);
+        assert!(total_tokens(&msgs) > 96_000);
+        let out = compact_messages(msgs, &cfg);
+        let left = total_tokens(&out);
+        assert!(left <= 48_000, "{left}");
+        assert!(left > 44_000, "only {left} of a 48,000 target left");
+        assert!(!has_text(&out, COMPACTION_MARKER), "level 3 ran");
     }
 
     /// Compacting again after more turns keeps the bytes of what was kept at

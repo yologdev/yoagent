@@ -155,7 +155,9 @@ Truncation is idempotent: re-running it on an already-truncated output returns i
 
 ### Level 2: Summarize Old Turns
 
-Keeps the last `keep_recent` messages in full detail. Older assistant messages are replaced with one-line summaries like `"[Summary] [Assistant used 3 tool(s)]"`, and their tool results are dropped. The boundary is pulled back to a turn start so an assistant message and its tool results are never split across it.
+Summarizes the oldest turns first, and only until the history fits the target. A summarized assistant message becomes a one-line summary like `"[Summary] [Assistant used 3 tool(s)]"`, and its tool results are dropped. The turns after the cut stay in full detail, and the last `keep_recent` messages are never summarized. When summarizing everything before them still does not reach the target, level 3 runs. Every cut is at a turn start, so an assistant message and its tool results are never split across it.
+
+A summary depends only on its own turn, so when the cut moves forward on a later compaction, the messages before the earlier cut stay byte for byte the same and the prefix cache keeps them. Through 0.28.0, level 2 summarized every turn before `keep_recent` in one pass, whatever the target, which at the default 96K budget left 10–24% of it after a compaction (#394).
 
 ### Level 3: Drop Middle Messages
 
