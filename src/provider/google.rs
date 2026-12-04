@@ -653,7 +653,7 @@ fn gemini_thinking_level(level: ThinkingLevel, rungs: GeminiRungs) -> &'static s
 /// `ThinkingLevel::Off` omits `thinkingConfig` on every model. On Gemini 3
 /// that does **not** disable thinking — the model runs at its own default
 /// level (3.1 Pro and 3 Flash `HIGH`, 3.5–3.8 Flash `MEDIUM`, Flash-Lite
-/// `MINIMAL`);
+/// `MINIMAL`; Gemini 4 Carbon and Argon `MEDIUM`, Neon and Hydrogen `HIGH`);
 /// `ThinkingLevel::Minimal` is the way to ask for the least thinking.
 ///
 /// [`GoogleCompat::thinking_level`]: super::GoogleCompat::thinking_level
@@ -1618,6 +1618,9 @@ mod tests {
             "gemini-flash-latest", // hot-swapped alias: MINIMAL not assumed
             "gemini-3.8-flash",    // rejects MINIMAL (thinking guide)
             "gemini-4-argon",      // rejects MINIMAL; thinking cannot be off
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
         ] {
             assert_eq!(
                 thinking_config(model, ThinkingLevel::Minimal)["thinkingLevel"],

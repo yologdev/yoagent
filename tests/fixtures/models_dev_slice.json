@@ -461,7 +461,8 @@
     "cost": {
      "input": 0.3,
      "output": 2.5,
-     "cache_read": 0.03
+     "cache_read": 0.03,
+     "input_audio": 0.3
     }
    },
    "gemini-3.1-flash-lite": {

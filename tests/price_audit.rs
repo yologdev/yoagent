@@ -161,7 +161,8 @@ const DEEPSEEK_REASONING: &str =
 /// Gemini lists an audio-input rate equal to its text-input rate.
 const GEMINI_AUDIO: &str =
     "models.dev's `input_audio` rate equals the text `input` rate (both at the \
-     introductory price): audio input bills like text, so the flat rate holds.";
+     same price, regular or introductory): audio input bills like text, so the \
+     flat rate holds.";
 
 /// Gemini lists a higher audio-input rate than its text-input rate.
 const GEMINI_AUDIO_HIGHER: &str =
@@ -177,7 +178,45 @@ const FLAT_RATE_GAPS: &[(&str, &str, FlatRateGap)] = &[
         "gemini-4-argon",
         FlatRateGap {
             keys: &["input_audio"],
-            rates: &[("/input_audio", 2.0), ("/input", 2.0)],
+            rates: &[("/input_audio", 4.0), ("/input", 4.0)],
+            why: GEMINI_AUDIO,
+        },
+    ),
+    (
+        "google",
+        "gemini-4-carbon",
+        FlatRateGap {
+            keys: &["input_audio"],
+            rates: &[("/input_audio", 4.0), ("/input", 4.0)],
+            why: GEMINI_AUDIO,
+        },
+    ),
+    (
+        "google",
+        "gemini-4-neon",
+        FlatRateGap {
+            keys: &["input_audio"],
+            rates: &[("/input_audio", 3.0), ("/input", 3.0)],
+            why: GEMINI_AUDIO,
+        },
+    ),
+    (
+        "google",
+        "gemini-4-hydrogen",
+        FlatRateGap {
+            keys: &["input_audio"],
+            rates: &[("/input_audio", 1.5), ("/input", 1.5)],
+            why: GEMINI_AUDIO,
+        },
+    ),
+    // models.dev added `input_audio` for it; Google's pricing page lists
+    // one rate for "text / image / video / audio" (read 2026-12-04).
+    (
+        "google",
+        "gemini-3.5-flash-lite",
+        FlatRateGap {
+            keys: &["input_audio"],
+            rates: &[("/input_audio", 0.3), ("/input", 0.3)],
             why: GEMINI_AUDIO,
         },
     ),
@@ -278,7 +317,8 @@ const PEAK_IS_TWICE_UPSTREAM: &[&str] = &["deepseek"];
 /// and models.dev lists the regular rate, the audit fails, and the model
 /// leaves this list.
 const PROMO_IS_HALF_REGULAR: &[(&str, &str)] = &[
-    ("google", "gemini-4-argon"),
+    // Gemini 4 Argon left on 2026-12-04: its introductory price ended on
+    // 2026-11-30, and models.dev lists the regular rate the crate carries.
     ("google", "gemini-3.8-flash"),
     ("google", "gemini-3.6-flash"),
     // Mistral Large 4 left on 2026-10-23: its launch sale ended, and
@@ -361,6 +401,9 @@ fn every_priced_preset_is_an_audited_entry() {
         ModelConfig::claude_haiku_5_5(),
         ModelConfig::gpt_6_1_sol(),
         ModelConfig::gemini_4_argon(),
+        ModelConfig::gemini_4_carbon(),
+        ModelConfig::gemini_4_neon(),
+        ModelConfig::gemini_4_hydrogen(),
         ModelConfig::gemini_3_8_flash(),
         ModelConfig::grok_4_7(),
         ModelConfig::mistral_large_4(),

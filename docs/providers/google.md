@@ -94,7 +94,9 @@ every Gemini model `Off` omits `thinkingConfig`. On 2.x that is the crate's
 long-standing behaviour. On Gemini 3 thinking cannot be switched off this way:
 with no `thinkingConfig` the model thinks at its own **default** level —
 `HIGH` on 3.1 Pro, `MEDIUM` on 3.5–3.8 Flash, `MINIMAL` on 3.x Flash-Lite
-(`HIGH` on 3 Flash) — per Google's level tables. Google: "If you don't
+(`HIGH` on 3 Flash) — per Google's level tables. Gemini 4 is the same:
+`MEDIUM` on Carbon and Argon, `HIGH` on Neon and Hydrogen, and thinking
+cannot be turned off there at all. Google: "If you don't
 specify a thinking level, Gemini will use the Gemini 3 models' default
 thinking level (e.g., "high" for Gemini 3.1 Pro, and "medium" for Gemini 3.5
 Flash)", and "You cannot disable thinking for Gemini 3.1 Pro. Gemini 3 Flash

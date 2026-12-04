@@ -115,6 +115,21 @@ fn pinned() -> Vec<(&'static str, ModelConfig, CostConfig)> {
             read_only(4.0, 20.0, 0.2),
         ),
         (
+            "gemini_4_carbon",
+            ModelConfig::gemini_4_carbon(),
+            read_only(4.0, 20.0, 0.2),
+        ),
+        (
+            "gemini_4_neon",
+            ModelConfig::gemini_4_neon(),
+            read_only(3.0, 15.0, 0.15),
+        ),
+        (
+            "gemini_4_hydrogen",
+            ModelConfig::gemini_4_hydrogen(),
+            read_only(1.5, 7.5, 0.075),
+        ),
+        (
             "gemini_3_8_flash",
             ModelConfig::gemini_3_8_flash(),
             read_only(1.5, 7.5, 0.15),
@@ -237,6 +252,9 @@ fn expected_max_tokens(name: &str) -> u32 {
         "claude_sonnet_5_5" | "claude_sonnet_4_6" | "claude_haiku_5_5" | "gpt_6_1_sol"
         | "gpt_6_1_terra" | "grok_4_7" => 64_000,
         "gemini_4_argon"
+        | "gemini_4_carbon"
+        | "gemini_4_neon"
+        | "gemini_4_hydrogen"
         | "gemini_3_8_flash"
         | "gemini_3_6_flash"
         | "gemini_3_5_flash_lite"
@@ -259,6 +277,9 @@ fn expected_context_window(name: &str) -> u32 {
         "gpt_5_5" => 1_000_000,
         "gpt_6_astra" | "gpt_6_sol" | "gpt_6_1_sol" | "gpt_6_1_terra" | "gpt_6_luna" => 1_050_000,
         "gemini_4_argon"
+        | "gemini_4_carbon"
+        | "gemini_4_neon"
+        | "gemini_4_hydrogen"
         | "gemini_3_8_flash"
         | "gemini_3_6_flash"
         | "gemini_3_5_flash_lite"
@@ -385,6 +406,9 @@ fn presets_lists_every_pinned_preset() {
 #[test]
 fn every_current_gemini_text_model_has_a_preset_with_its_limits() {
     for id in [
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
         "gemini-4-argon",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
