@@ -569,7 +569,8 @@ enum GeminiRungs {
 /// `XHIGH`: the API reference lists it among `thinkingLevel`'s values, and
 /// the thinking guide gives it to Gemini 4 Neon and Hydrogen only ("support
 /// `low`, `medium`, `high` (default), and `xhigh`"); Carbon and Argon "cap at
-/// `high`". So `gemini-4-neon…` and `gemini-4-hydrogen…` (version 4.0, not an
+/// `high`". Vertex AI's `GenerationConfig` reference and thinking table say
+/// the same, adding Neon for cyber (`gemini-4-neon-cyber-permissive`). So `gemini-4-neon…` and `gemini-4-hydrogen…` (version 4.0, not an
 /// image model) take it, and every other model, later 4.x releases included,
 /// does not: the worst case is `HIGH` where `XHIGH` would have worked, never
 /// a 400.
@@ -1590,6 +1591,8 @@ mod tests {
                 "XHIGH",
             ),
             ("gemini-4-neon@001", "XHIGH"),
+            // Vertex AI's Neon for cyber: "LOW, MEDIUM, HIGH, XHIGH".
+            ("gemini-4-neon-cyber-permissive", "XHIGH"),
             ("gemini-4-carbon", "HIGH"),
             ("gemini-4-argon", "HIGH"),
             // Not Gemini 4.0: the variant name alone is not enough, and a
