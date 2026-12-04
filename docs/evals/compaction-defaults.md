@@ -717,7 +717,8 @@ turns.
     (see the next section).
   - Separately, level 2's all-or-nothing summarization is the remaining cliff
     at 96K. It could summarize the oldest turns only until the target is met,
-    mirroring level 3's smallest-span rule.
+    mirroring level 3's smallest-span rule. **Adopted** (#394, see
+    "Level 2 stops at the target").
 - **Does this settle #150?** It settles the *mechanism* and the "not
   explained" `22 → 1` collapse, and it answers the floor question offline.
   #150's own acceptance criterion, **prefix-cache hit rate on a real provider**
@@ -794,6 +795,43 @@ The same sweep, `MIN_HEADROOM_RATIO` 0.30, every other default as shipped
   31–89% of compactions (from 100%): a single turn that large cannot fit with
   anything else. The latest ask survives there too (35% lost → 0%), and no
   compaction is marker-only (42 → 0).
+
+## Level 2 stops at the target (#394)
+
+Level 2 used to summarize every turn older than `keep_recent` in one pass,
+whatever the target, so at 96K a compaction left 10–24% of the budget while
+the target asked for 30–70%. It now summarizes the oldest turns only until the
+history fits the target, and keeps the turns after its cut in full.
+
+The shipped defaults (floor 0.30, headroom `Some(30)`, `keep_recent` 10),
+before → after:
+
+| profile @ budget | cmp/100 | hit% | in K | after% | min% | turns | head- / ask- / mkr / orph |
+|---|---|---|---|---|---|---|---|
+| chat @ 96K | 0.4 → 1.2 | 98.5 → 97.8 | 50.7 → 61.1 | 24.1 → 69.7 | 22.8 → 69.5 | 64.5 → 85.1 | 0 → 0 |
+| records @ 96K | 1.7 → 2.5 | 96.4 → 95.8 | 49.1 → 64.6 | 10.5 → 48.0 | 9.3 → 47.0 | 29.1 → 38.5 | 0 → 0 |
+| coding @ 96K | 3.8 → 4.3 | 93.0 → 92.6 | 54.7 → 56.7 | 19.7 → 27.3 | 9.9 → 17.7 | 15.4 → 16.7 | 0 → 0 |
+| mixed @ 96K | 2.3 → 2.6 | 95.8 → 95.6 | 53.5 → 58.2 | 23.9 → 33.4 | 7.4 → 14.9 | 23.7 → 28.5 | 0 → 0 |
+| chat @ 26K | 3.2 → 3.2 | 94.4 → 94.4 | 15.8 → 15.8 | 29.7 → 29.7 | 28.6 → 28.6 | 18.5 → 18.5 | 0 → 0 |
+| records @ 26K | 7.9 → 7.9 | 86.8 → 86.8 | 15.4 → 15.4 | 25.8 → 25.8 | 25.5 → 25.5 | 9.3 → 9.3 | 0 → 0 |
+| coding @ 26K | 15.2 → 15.2 | 76.3 → 76.3 | 14.8 → 14.8 | 26.6 → 26.8 | 3.1 → 3.1 | 4.7 → 4.7 | 0 → 0 |
+| mixed @ 26K | 9.0 → 9.1 | 84.8 → 84.8 | 14.0 → 14.2 | 25.8 → 26.6 | 2.9 → 2.9 | 8.1 → 8.4 | 0 → 0 |
+
+- **What a compaction leaves is now the target.** `records` @ 96K keeps 48%
+  (target about 50%) instead of 10.5%; `chat` keeps 69.7% of a 0.70 target.
+  More turns stay in full detail in every 96K row.
+- **The cost is the one #394 predicted.** Keeping more means reaching the
+  budget sooner: compactions per 100 requests rise (`records` 1.7 → 2.5,
+  `chat` 0.4 → 1.2), the ideal hit rate falls by 0.2–0.7 pt, and each request
+  carries more history (`in K`), which is the point of a higher target. A
+  host that wants less retained sets a lower `compact_target_ratio`; until
+  now that setting did not decide the size at 96K.
+- **26K is unchanged or better.** There level 2 rarely reached the target
+  anyway, and level 3 took over as before; no row lost the head or the ask,
+  left only the marker, or left an orphan.
+- **The front stays byte-stable.** A summary depends only on its own turn,
+  so a cut that moves forward on the next compaction leaves the bytes before
+  the old cut as they were (`a_moving_level2_cut_keeps_the_summarized_front_byte_for_byte`).
 
 ## Caveats
 
