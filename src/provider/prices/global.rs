@@ -22,13 +22,12 @@
 //!
 //! # Layers
 //!
-//! The **resolved table** is the bundled snapshot — only once
-//! [`enable_bundled`](super::enable_bundled) or an `enable_live*` function
-//! turned it on; empty by default — with the **fetched layer**
-//! ([`install_fetched`]) over it and the **user layer** ([`install_override`],
-//! or the `YOAGENT_PRICES` file) over that. Each layer replaces whole entries
-//! per `(provider, id)`. With no layer, the table is empty and constructors
-//! price nothing; each layer alone prices exactly the models it lists.
+//! The **resolved table** is the **fetched layer** ([`install_fetched`], or
+//! an `enable_live*` function) with the **user layer** ([`install_override`],
+//! or the `YOAGENT_PRICES` file) over it. The user layer replaces whole
+//! entries per `(provider, id)`. With no layer, the table is empty and
+//! constructors price nothing — the default: this crate bundles no prices.
+//! Each layer alone prices exactly the models it lists.
 //!
 //! Constructors read the resolved table **when they run**. Install prices
 //! first and build configs afterwards, or re-price configs you already hold
@@ -45,34 +44,34 @@
 //!   call. Its [`OverrideReport`] splits that into the overridden models
 //!   (`changes`) and models that revert because a previous override no
 //!   longer lists them (`reverted`).
-//! - [`install_fetched`] / [`install_fetched_with`] compare the bundled (when
-//!   enabled) plus fetched layers before and after the call. A change to a model the user
-//!   layer overrides is still reported, marked
+//! - [`install_fetched`] / [`install_fetched_with`] compare the fetched
+//!   layer before and after the call. A change to a model the user layer
+//!   overrides is still reported, marked
 //!   [`shadowed`](PriceChange::shadowed): it does not change what is billed.
+//!
+//! # Limits
+//!
+//! A table entry may state a model's limits. They are looked up separately
+//! from prices, with this crate's bundled limits data between the two layers:
+//! see [`ModelLimits::of`](crate::provider::ModelLimits::of).
 
-use super::{builtin_ref, diff_tables, PriceChange, PriceError, PriceTable};
+use super::{diff_tables, PriceChange, PriceError, PriceTable};
 use super::{PRICED_PROVIDERS, PRICES_ENV_VAR};
 use crate::provider::model::CostConfig;
 use std::path::PathBuf;
 use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// How many disagreements with the bundled snapshot [`install_fetched_with`]
-/// spells out in its log line; the rest are counted.
-const LOGGED_CHANGES: usize = 5;
-
 /// Which entries of a fetched table [`install_fetched_with`] installs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InstallPolicy {
-    /// Replace the fetched layer with the table: every entry overrides the
-    /// bundled snapshot (when enabled) where both list a model. What [`install_fetched`] does.
-    /// Replacing a non-empty fetched layer is logged at `warn`.
+    /// Replace the fetched layer with the table. What [`install_fetched`]
+    /// does. Replacing a non-empty fetched layer is logged at `warn`.
     #[default]
     ReplaceAll,
-    /// Merge into the current fetched layer only the models that no lower
-    /// layer — the bundled snapshot (when enabled) or the current fetched
-    /// layer — lists:
-    /// extend coverage, never override a price already in effect.
+    /// Merge into the current fetched layer only the models it does not
+    /// list yet: extend coverage, never replace a fetched price already in
+    /// effect.
     AddOnly,
 }
 
@@ -87,8 +86,9 @@ pub enum EnvOverride {
     Loaded {
         path: PathBuf,
         entries: usize,
-        /// The same warnings [`install_override`] reports (entries no
-        /// constructor reads, dropped tiers, newly unset cache rates).
+        /// Warnings about the file. Nothing is under it when it loads, so
+        /// of the warnings [`install_override`] reports only the one for
+        /// entries no constructor reads can appear here.
         warnings: Vec<String>,
     },
     /// The file was rejected: logged at `warn` and ignored, so no user layer
@@ -106,8 +106,8 @@ pub struct OverrideReport {
     /// before the call. Excludes `inert` entries.
     pub changes: Vec<PriceChange>,
     /// Models whose price changed because a previous user layer listed them
-    /// and the new one does not: they revert to the fetched or bundled
-    /// price, or become unpriced. Unlike `changes`, this can include
+    /// and the new one does not: they revert to the fetched price, or
+    /// become unpriced. Unlike `changes`, this can include
     /// entries for providers no constructor prices (an inert entry of the
     /// previous override); those never affected billing.
     pub reverted: Vec<PriceChange>,
@@ -130,29 +130,17 @@ struct UserLayer {
 }
 
 struct Layers {
-    /// Whether the bundled snapshot (`prices.json`) is the bottom layer.
-    /// Off until [`enable_bundled`](super::enable_bundled) or one of the
-    /// `enable_live*` functions turns it on.
-    bundled: bool,
     fetched: Option<PriceTable>,
     user: Option<UserLayer>,
-    /// The bundled snapshot (when enabled), then `fetched`, then `user`,
-    /// rebuilt on every change so a lookup is one map read.
+    /// `fetched`, then `user` over it, rebuilt on every change so a lookup
+    /// is one map read. Empty until a layer is installed.
     resolved: PriceTable,
 }
 
 impl Layers {
-    /// Everything below the user layer.
+    /// Everything below the user layer: the fetched layer, or nothing.
     fn lower(&self) -> PriceTable {
-        let base = if self.bundled {
-            builtin_ref().clone()
-        } else {
-            PriceTable::default()
-        };
-        match &self.fetched {
-            Some(fetched) => base.layered(fetched),
-            None => base,
-        }
+        self.fetched.clone().unwrap_or_default()
     }
 
     fn rebuild(&mut self) {
@@ -172,7 +160,6 @@ fn layers() -> &'static RwLock<Layers> {
         let (user, status) = env_layer();
         let _ = ENV_STATUS.set(status);
         let mut layers = Layers {
-            bundled: false,
             fetched: None,
             user,
             resolved: PriceTable::default(),
@@ -218,7 +205,8 @@ fn env_layer() -> (Option<UserLayer>, EnvOverride) {
     };
     match PriceTable::from_path(&path) {
         Ok(table) => {
-            let warnings = override_warnings(&table, builtin_ref());
+            // Nothing is below it yet: only the inert-entry warning applies.
+            let warnings = override_warnings(&table, &PriceTable::default());
             tracing::info!(
                 path = %path.display(),
                 entries = table.len(),
@@ -315,10 +303,10 @@ fn inert_entries(table: &PriceTable) -> Vec<String> {
 /// Install `table` as the **user layer**, replacing any previous one
 /// (including one loaded from `YOAGENT_PRICES`, which is not re-read).
 ///
-/// Its entries take precedence over the fetched layer and the bundled
-/// snapshot per `(provider, id)`; models it does not list keep their
-/// lower-layer price (none, when nothing else opted in). On its own it is an
-/// opt-in for exactly the models it lists. Affects configs built **after** this call.
+/// Its entries take precedence over the fetched layer per `(provider, id)`;
+/// models it does not list keep their fetched price (none, without a
+/// fetched layer). On its own it prices exactly the models it lists.
+/// Affects configs built **after** this call.
 ///
 /// The whole operation holds one lock. The [`OverrideReport`] compares the
 /// resolved table before and after it. An entry replaces the lower entry
@@ -382,12 +370,9 @@ pub fn clear_override() {
 /// Install `table` as the **fetched layer**, replacing the current one:
 /// [`install_fetched_with`] with [`InstallPolicy::ReplaceAll`].
 ///
-/// Returns the changes to the bundled-plus-fetched table (see the
-/// [module docs](self)). Separately, while the bundled snapshot is enabled,
-/// every snapshot model the new layer prices differently is logged at
-/// `warn` — the count and the first few — so trusting a fetched source is
-/// never silent. On its own (snapshot off) it prices exactly the models it
-/// lists; [`enable_live`](super::enable_live) installs over the snapshot.
+/// Returns the changes to the fetched layer (see the [module docs](self)).
+/// It prices exactly the models it lists; a user layer still wins for the
+/// models that lists. `enable_live*` fetch and install in one call.
 ///
 /// Affects configs built **after** this call: fetch and install first, then
 /// build configs, or [`reprice`](crate::provider::ModelConfig::reprice)
@@ -403,7 +388,7 @@ pub fn install_fetched(table: PriceTable) -> Vec<PriceChange> {
 /// # use yoagent::provider::{PriceSource, PriceTable};
 /// # use yoagent::provider::prices::global::{self, InstallPolicy};
 /// # async fn run() -> Result<(), yoagent::provider::PriceError> {
-/// // Extend coverage with models.dev without overriding any price in effect.
+/// // Extend coverage with models.dev without replacing a fetched price in effect.
 /// let fetched = PriceTable::fetch(&PriceSource::ModelsDev).await?;
 /// let added = global::install_fetched_with(fetched, InstallPolicy::AddOnly);
 /// eprintln!("models.dev priced {} more models", added.len());
@@ -422,33 +407,12 @@ pub fn install_fetched_with(table: PriceTable, policy: InstallPolicy) -> Vec<Pri
 struct FetchedInstall {
     changes: Vec<PriceChange>,
     warnings: Vec<String>,
-    disagreements: Vec<PriceChange>,
 }
 
 impl FetchedInstall {
     fn log(self, policy: InstallPolicy) -> Vec<PriceChange> {
         for warning in &self.warnings {
             tracing::warn!("yoagent prices: install_fetched: {warning}");
-        }
-        let disagreements = &self.disagreements;
-        if !disagreements.is_empty() {
-            let first: Vec<String> = disagreements
-                .iter()
-                .take(LOGGED_CHANGES)
-                .map(ToString::to_string)
-                .collect();
-            tracing::warn!(
-                differing = disagreements.len(),
-                "yoagent prices: the fetched table disagrees with the bundled snapshot on {} \
-                 model(s) and takes precedence for them: {}{}",
-                disagreements.len(),
-                first.join("; "),
-                if disagreements.len() > LOGGED_CHANGES {
-                    format!("; and {} more", disagreements.len() - LOGGED_CHANGES)
-                } else {
-                    String::new()
-                }
-            );
         }
         tracing::info!(
             changed = self.changes.len(),
@@ -490,17 +454,6 @@ fn install_fetched_locked(
             merged
         }
     };
-    // Disagreements with the bundled snapshot matter only when it is in
-    // effect: otherwise the fetched table overrides nothing.
-    let disagreements: Vec<PriceChange> = if layers.bundled {
-        fetched
-            .changes_from(builtin_ref())
-            .into_iter()
-            .filter(|c| c.before.is_some())
-            .collect()
-    } else {
-        Vec::new()
-    };
     layers.fetched = Some(fetched);
     layers.rebuild();
     let mut changes = diff_tables(&before, &layers.lower());
@@ -509,51 +462,27 @@ fn install_fetched_locked(
             change.shadowed = user.table.entry(&change.provider, &change.model).is_some();
         }
     }
-    FetchedInstall {
-        changes,
-        warnings,
-        disagreements,
-    }
+    FetchedInstall { changes, warnings }
 }
 
-/// Turn the bundled snapshot on and, when given, install `fetched` over it
-/// as the fetched layer ([`InstallPolicy::ReplaceAll`]), under one lock.
-/// Returns the changes to the resolved table — what constructors bill.
-/// Backs [`enable_bundled`](super::enable_bundled) and the `enable_live*`
-/// functions.
-pub(crate) fn enable(fetched: Option<PriceTable>) -> Vec<PriceChange> {
+/// Install `fetched` as the fetched layer ([`InstallPolicy::ReplaceAll`])
+/// and return the changes to the **resolved** table — what constructors
+/// bill, so a change the user layer hides is not listed. Backs the
+/// `enable_live*` functions.
+#[cfg(feature = "native")]
+pub(crate) fn install_live(fetched: PriceTable) -> Vec<PriceChange> {
     let mut layers = write_layers();
     let before = layers.resolved.clone();
-    layers.bundled = true;
-    layers.rebuild();
-    let installed =
-        fetched.map(|t| install_fetched_locked(&mut layers, t, InstallPolicy::ReplaceAll));
+    let installed = install_fetched_locked(&mut layers, fetched, InstallPolicy::ReplaceAll);
     let changes = diff_tables(&before, &layers.resolved);
     drop(layers);
-    if let Some(installed) = installed {
-        let _ = installed.log(InstallPolicy::ReplaceAll);
-    }
+    let _ = installed.log(InstallPolicy::ReplaceAll);
     changes
 }
 
-/// Turn the bundled snapshot off again: models only it priced become
-/// unpriced for configs built afterwards. The fetched and user layers stay.
-/// The default state of a process.
-pub fn clear_bundled() {
-    let mut layers = write_layers();
-    layers.bundled = false;
-    layers.rebuild();
-}
-
-/// Whether the bundled snapshot is in effect
-/// ([`enable_bundled`](super::enable_bundled) or an `enable_live*` call).
-pub fn is_bundled_enabled() -> bool {
-    read_layers().bundled
-}
-
-/// Whether any price is in effect — the bundled snapshot, a fetched table,
-/// or a user layer (`YOAGENT_PRICES` included). `false` in a process that
-/// never opted in: every constructor then leaves `cost` at `None`.
+/// Whether any price is in effect — a fetched table or a user layer
+/// (`YOAGENT_PRICES` included). `false` in a process that installed none:
+/// every constructor then leaves `cost` at `None`.
 pub fn pricing_enabled() -> bool {
     !read_layers().resolved.is_empty()
 }
@@ -594,67 +523,70 @@ pub fn load_env_override() -> Result<Option<PriceTable>, PriceError> {
 
 /// The rates a first-party constructor gets for `(provider, id)`.
 ///
-/// A miss while some prices are in effect but the bundled snapshot is not
-/// (only `YOAGENT_PRICES`, [`install_override`] or [`install_fetched`]) is
-/// warned about once per `(provider, id)`: the process asked for prices, so
-/// a model silently left unpriced is more likely a gap in the caller's table
-/// than an intent. With the snapshot on, a miss is a model the snapshot does
-/// not list either, as before — not warned.
+/// A miss while some prices are in effect (`YOAGENT_PRICES`,
+/// [`install_override`], [`install_fetched`], `enable_live*`) is warned
+/// about once per `(provider, id)`: the process asked for prices, so a model
+/// silently left unpriced is more likely a gap in the table than an intent.
+/// With no prices in effect nothing is warned: that is the default.
 pub(crate) fn resolved_cost(provider: &str, id: &str) -> Option<CostConfig> {
     let (cost, warn) = {
         let layers = read_layers();
         let cost = layers.resolved.cost(provider, id);
-        let warn = cost.is_none() && !layers.bundled && !layers.resolved.is_empty();
+        let warn = cost.is_none() && !layers.resolved.is_empty();
         (cost, warn)
     };
     if warn && first_miss(provider, id) {
         tracing::warn!(
             provider,
             model = id,
-            "yoagent prices: {provider}/{id} is not in the prices in effect (a user or \
-             fetched table, without the bundled snapshot), so it is unpriced; add it to \
-             that table, or enable the snapshot under it with prices::enable_bundled"
+            "yoagent prices: {provider}/{id} is not in the prices in effect (your table or a \
+             fetched one), so it is unpriced; add it to your table \
+             (prices::global::install_override or {PRICES_ENV_VAR}), or set its cost \
+             yourself. Logged once per model."
         );
     }
     cost
 }
 
-/// The tables limits are looked up in, in order: a user table's
-/// (`install_override`, `YOAGENT_PRICES`), the bundled snapshot's (checked
-/// against the vendor, applied whether or not pricing is enabled), then a
-/// fetched table's — fetched limits only fill models the snapshot does not
-/// list, so an error upstream cannot replace a checked row.
-fn limit_layers(layers: &Layers) -> impl Iterator<Item = &PriceTable> {
-    [
-        layers.user.as_ref().map(|user| &user.table),
-        Some(super::builtin_ref()),
-        layers.fetched.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-}
-
 /// The `(context_window, max_output)` a first-party constructor gets for
-/// `(provider, id)`: the first of [`limit_layers`] whose entry states them
-/// (an entry without limits passes to the next).
+/// `(provider, id)`, and what
+/// [`ModelLimits::of`](crate::provider::ModelLimits::of) answers: a user
+/// table's (`install_override`, `YOAGENT_PRICES`), else this crate's bundled
+/// limits (checked against the vendor, applied whether or not any price is
+/// in effect), else a fetched table's — fetched limits only fill models the
+/// bundled data does not list, so an error upstream cannot replace a checked
+/// row. A table entry without limits passes to the next layer.
 pub(crate) fn resolved_limits(provider: &str, id: &str) -> Option<(u32, u32)> {
     let layers = read_layers();
-    let found = limit_layers(&layers).find_map(|table| {
-        table
+    let of = |table: Option<&PriceTable>| {
+        table?
             .entry(provider, id)
             .and_then(super::PriceEntry::limits)
-    });
-    found
+    };
+    of(layers.user.as_ref().map(|user| &user.table))
+        .or_else(|| crate::provider::limits::bundled().get(provider, id))
+        .or_else(|| of(layers.fetched.as_ref()))
 }
 
 /// Every id of `provider` whose limits [`resolved_limits`] finds, sorted,
 /// without duplicates.
 pub(crate) fn ids_with_limits(provider: &str) -> Vec<String> {
     let layers = read_layers();
-    let mut ids: Vec<String> = limit_layers(&layers)
+    let tables = [
+        layers.user.as_ref().map(|user| &user.table),
+        layers.fetched.as_ref(),
+    ];
+    let mut ids: Vec<String> = tables
+        .into_iter()
+        .flatten()
         .flat_map(|table| table.iter())
         .filter(|(p, _, entry)| *p == provider && entry.limits().is_some())
         .map(|(_, id, _)| id.to_string())
+        .chain(
+            crate::provider::limits::bundled()
+                .ids(provider)
+                .map(str::to_string),
+        )
         .collect();
     ids.sort();
     ids.dedup();

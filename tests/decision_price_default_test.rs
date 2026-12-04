@@ -1,6 +1,7 @@
-//! The decision presets are unpriced until the process opts in to prices
-//! (0.25), and the same handles are priced right after — their prices are
-//! resolved at evaluation time, not at construction.
+//! The decision presets are unpriced until the process installs a table
+//! that lists their keys (yoagent bundles no prices), and the same handles
+//! are priced right after — their prices are resolved at evaluation time,
+//! not at construction.
 //!
 //! Its own test binary with a single test: it asserts on the process-wide
 //! price table before anything installs a layer, and it points the process
@@ -17,12 +18,13 @@ use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use yoagent::decision::{DecisionModel, OpenAiDecisionBackend};
-use yoagent::provider::prices::{self, global};
+use yoagent::provider::prices::global;
+use yoagent::provider::PriceTable;
 use yoagent::retry::RetryConfig;
 
 #[tokio::test]
-async fn decision_presets_are_unpriced_until_the_process_opts_in() {
-    // A developer's YOAGENT_PRICES would be an opt-in of its own.
+async fn decision_presets_are_unpriced_until_a_table_lists_their_keys() {
+    // A developer's YOAGENT_PRICES would be a table of its own.
     global::clear_override();
     assert!(!global::pricing_enabled());
 
@@ -64,7 +66,7 @@ async fn decision_presets_are_unpriced_until_the_process_opts_in() {
         "gpt-6-luna",
     );
 
-    // Before the opt-in: answered, with usage, and unpriced.
+    // With no table: answered, with usage, and unpriced.
     let eval = jev.ask("s").noul("q", "q?").send().await.unwrap();
     assert_eq!(eval.model(), "jev-1.13.0");
     assert_eq!(eval.cost_usd(), None, "jev() is unpriced by default");
@@ -81,20 +83,43 @@ async fn decision_presets_are_unpriced_until_the_process_opts_in() {
         .collect();
     assert_eq!(hosts, ["api.typesafe.ai", "api.openai.com"]);
 
-    // After the opt-in, the same handles are priced at the bundled rates:
-    // $0.042 / $0.10 per million input tokens, output free.
-    prices::enable_bundled();
+    // A table that lists other models only does not price them: models.dev,
+    // for one, lists neither key.
+    let _ = global::install_fetched(
+        PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {"openai": {"gpt-6-luna": {"input": 9, "output": 9}}}}"#,
+        )
+        .unwrap(),
+    );
+    let eval = luna.ask("s").noul("q", "q?").send().await.unwrap();
+    assert_eq!(
+        eval.cost_usd(),
+        None,
+        "the chat rate is not the decision rate"
+    );
+
+    // Once the caller's table lists the keys, the same handles are priced
+    // at its rates: here $0.042 / $0.10 per million input tokens, output free.
+    let report = global::install_override(
+        PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {
+                "typesafe": {"jev-1.13.0": {"input": 0.042, "output": 0.0}},
+                "openai-decisions": {"gpt-6-luna": {"input": 0.1, "output": 0.0}}}}"#,
+        )
+        .unwrap(),
+    );
+    // Decision keys are read in this build, so they are not inert entries.
+    assert!(report.inert.is_empty(), "{:?}", report.inert);
     let eval = jev.ask("s").noul("q", "q?").send().await.unwrap();
-    let cost = eval.cost_usd().expect("jev() priced after enable_bundled");
+    let cost = eval.cost_usd().expect("jev() priced by the table");
     assert!((cost - 0.042).abs() < 1e-12, "{cost}");
     let eval = luna.ask("s").noul("q", "q?").send().await.unwrap();
-    let cost = eval
-        .cost_usd()
-        .expect("gpt-6-luna priced after enable_bundled");
+    let cost = eval.cost_usd().expect("gpt-6-luna priced by the table");
     assert!((cost - 0.10).abs() < 1e-12, "{cost}");
 
-    // And unpriced again once the snapshot is cleared.
-    global::clear_bundled();
+    // And unpriced again once the table is removed.
+    global::clear_override();
+    global::clear_fetched();
     let eval = jev.ask("s").noul("q", "q?").send().await.unwrap();
     assert_eq!(eval.cost_usd(), None);
 }

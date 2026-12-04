@@ -26,7 +26,9 @@ the arithmetic (`CostConfig::cost_usd`, context tiers) and the lookup made at
 construction. `prices.rs` holds validation, layering and change reports.
 `prices/global.rs` resolves the layers that every constructor reads through.
 `prices/fetch.rs` is left out: it runs only when asked, and
-`tests/price_audit.rs` diffs its mapping against models.dev.
+`tests/price_fetch_test.rs` tests its mapping (live against models.dev with
+`--ignored`). Since the bundled price snapshot was dropped, the tests take
+their prices from the fixture `tests/fixtures/prices.json`.
 
 Mutants in scope, from `cargo mutants --list` with cargo-mutants 27.1.0 at
 9d060c7:
@@ -92,7 +94,7 @@ numbers are at 9d060c7.
 | `context.rs:1028` | `signature_hash` → `0` | Loop-detection tests repeat one signature at a time. Nothing puts two *different* repeated signatures in one session, where a constant hash makes the second look already steered. |
 | `llm_compaction.rs:1291` | `&&` → `\|\|` in `clip` (every over-long block clipped to `""`) | No test checks that a clipped block keeps its first `max` bytes. An empty result still satisfies any "at most `max`" check. |
 | `provider/model.rs:217` | last `!=` → `==` in `ContextTier::is_configured` (an all-zero tier reports configured) | No test calls `is_configured` on an all-zero `ContextTier`, or on a `CostConfig` whose only tier is all-zero. |
-| `provider/model.rs:1283` | delete `max_tokens` from `claude_fable_5` (64 000 → the `anthropic()` default 16 000) | `tests/preset_prices_test.rs` pins every preset's full `CostConfig`. Nothing pins the presets' `max_tokens`. |
+| `provider/model.rs:1283` | delete `max_tokens` from `claude_fable_5` (64 000 → the `anthropic()` default 16 000) | When this was measured the preset test pinned only each preset's `CostConfig`, not its `max_tokens`. `tests/preset_limits_test.rs` now pins every preset's `context_window` and `max_tokens`. |
 | `provider/model.rs:1410` | delete `max_tokens` from `claude_sonnet_5` (same) | Same. Other presets that override `max_tokens` probably have the same gap (not checked); the sample happened to include these two. |
 
 Two more are **boundary cases**. They are real but low priority:

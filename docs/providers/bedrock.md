@@ -61,7 +61,7 @@ let agent = Agent::from_config(config);
 
   ```rust
   let id = ModelConfig::bedrock_anthropic_id("us.anthropic.claude-sonnet-4-6").unwrap();
-  let base = ModelConfig::preset("anthropic", &id).and_then(|c| c.cost); // after prices::enable_bundled()
+  let base = ModelConfig::preset("anthropic", &id).and_then(|c| c.cost); // `None` until a price table is installed
   // config.cost = base.map(|c| /* your Bedrock premium */ c);
   ```
 - **Thinking.** This provider sends budget-based thinking

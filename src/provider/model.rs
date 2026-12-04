@@ -63,26 +63,22 @@ pub(crate) fn openai_id_is_reasoning(id: &str) -> bool {
 /// There is therefore no way to say "cache reads are free but input is
 /// not"; set a tiny positive rate if a vendor ever charges that.
 ///
-/// # These are a snapshot, not an authority
+/// # This crate carries no rates
 ///
 /// **Nothing is priced by default**: constructors leave `cost` at `None`
-/// until the process opts in, with
-/// [`prices::enable_bundled`](crate::provider::prices::enable_bundled)
-/// (offline) or `prices::enable_live` (native). See
+/// until the process installs a price table — live with
+/// `prices::enable_live` (native), or its own with
+/// [`global::install_override`](crate::provider::prices::global::install_override)
+/// or the `YOAGENT_PRICES` environment variable (all apply to configs built
+/// afterwards). Per config, use [`ModelConfig::with_prices`] and
+/// [`ModelConfig::reprice`], or set `cost` directly. See
 /// [`prices`](crate::provider::prices).
 ///
-/// The bundled rates live in `src/provider/prices.json` (see
-/// [`PriceTable`](crate::provider::PriceTable)), each entry verified against
-/// the vendor's published pricing on the date it records. Vendors reprice,
-/// and a compiled-in number cannot notice — `claude_sonnet_5` shipped Sonnet
-/// 4.6's rates across 18 releases, v0.9.0 through v0.16.5, overstating every
-/// `cost_usd` for that model by 50%, and nothing detected it. You can
-/// override the bundled data without waiting for a release: live with
-/// `prices::enable_live` (native), process-wide
-/// with [`global::install_override`](crate::provider::prices::global::install_override)
-/// or the `YOAGENT_PRICES` environment variable (both apply to configs built
-/// afterwards), or per config with [`ModelConfig::with_prices`] and
-/// [`ModelConfig::reprice`].
+/// Vendors reprice, and a number compiled into a release cannot notice —
+/// `claude_sonnet_5` once shipped Sonnet 4.6's rates across 18 releases
+/// (v0.9.0 through v0.16.5), overstating every `cost_usd` for that model by
+/// 50%, and nothing detected it. So the rates come from data the caller
+/// chooses and keeps current, never from this crate.
 ///
 /// # Context tiers
 ///
@@ -90,13 +86,8 @@ pub(crate) fn openai_id_is_reasoning(id: &str) -> bool {
 /// [`context_tiers`](Self::context_tiers) and `cost_usd` selects by the request's
 /// prompt tokens (`input + cache_read + cache_write`).
 ///
-/// The OpenAI presets set one at 272K: `gpt_5_5`, `gpt_6_astra`,
-/// `gpt_6_sol`, `gpt_6_1_sol`, `gpt_6_1_terra` and `gpt_6_luna` (checked
-/// 2026-09-25, 2026-10-18 and 2026-11-01; `gpt_5_5`'s long-band cache-read rate is unverified — see its
-/// docs). `claude_haiku_5_5` sets one at 100K and `grok_4_7` at 200K. The
-/// other Anthropic presets do not: Anthropic bills their full 1M window at
-/// standard rates (Haiku 5.5 is the exception). Meta's page says there is no
-/// long-context premium; Haiku 4.5 is flat because its window is 200K.
+/// A price table states them per model (`"tiers"`); a models.dev table maps
+/// its own tier data.
 ///
 /// Note the derivation: prompt size is `input + cache_read + cache_write`, which
 /// holds only where the provider subtracts cached tokens out of `input`.
@@ -104,22 +95,20 @@ pub(crate) fn openai_id_is_reasoning(id: &str) -> bool {
 /// small there and would select the cheap tier. Fix that before tiering a model
 /// Bedrock serves.
 ///
-/// `tests/price_audit.rs` diffs every `prices.json` entry against models.dev;
-/// run it before a release:
-///
-/// ```text
-/// cargo test --test price_audit -- --ignored --nocapture
-/// ```
-///
 /// `ModelConfig::cost` is a public field and `CostConfig` is `Deserialize`, so
-/// a caller never has to wait for a release — override it for a negotiated
-/// rate, or load rates from configuration:
+/// a caller can set it for a negotiated rate, or load rates from
+/// configuration:
 ///
 /// ```
-/// # use yoagent::provider::{CostConfig, ModelConfig};
-/// # yoagent::provider::prices::global::clear_override(); // ignore a developer's YOAGENT_PRICES
-/// yoagent::provider::prices::enable_bundled(); // opt in to the bundled prices
-/// // A named preset is then priced; adjust one rate and keep the rest.
+/// # use yoagent::provider::{CostConfig, ModelConfig, PriceTable};
+/// use yoagent::provider::prices::global;
+/// # global::clear_override(); // ignore a developer's YOAGENT_PRICES
+/// // Install the rates you pay; a preset built afterwards is priced.
+/// let _ = global::install_override(PriceTable::from_json_str(
+///     r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5":
+///         {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 2.5}}}}"#,
+/// ).unwrap());
+/// // Adjust one rate and keep the rest.
 /// let mut config = ModelConfig::claude_sonnet_5();
 /// config
 ///     .cost
@@ -939,7 +928,7 @@ const BEDROCK_PROFILE_PREFIXES: &[&str] = &[
 ];
 
 /// Bedrock model ids (after `anthropic.`) of the Claude models with a preset
-/// or with limits in the price table, with the Anthropic id, per AWS's model
+/// or with bundled limits, with the Anthropic id, per AWS's model
 /// cards (`docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-*`)
 /// and Anthropic's Bedrock page. Haiku 4.5 and Opus 4.5 carry a date and
 /// `-v1:0`, Opus 4.6 a bare `-v1` (the last id with that suffix); the rest
@@ -951,7 +940,7 @@ const BEDROCK_CLAUDE_IDS: &[(&str, &str)] = &[
     ("claude-opus-5-5", "claude-opus-5-5"),
     ("claude-opus-5", "claude-opus-5"),
     ("claude-opus-4-8", "claude-opus-4-8"),
-    // No named preset: built from the price table's limits.
+    // No named preset: built from the bundled limits.
     ("claude-opus-4-7", "claude-opus-4-7"),
     ("claude-opus-4-6-v1", "claude-opus-4-6"),
     ("claude-opus-4-5-20251101-v1:0", "claude-opus-4-5"),
@@ -986,7 +975,8 @@ const OPENROUTER_VENDORS: &[(&str, &str)] = &[
 const OPENROUTER_UNLISTED: &[&str] = &["qwen/qwen3.8-max"];
 
 /// A config's `(context_window, max_tokens)` from a model's
-/// `(context_window, max_output)` in the price table: `max_tokens` is half
+/// `(context_window, max_output)` (the bundled limits, or a price table's):
+/// `max_tokens` is half
 /// the model's most output, at most 64,000 — the presets' rule — but never
 /// below the provider's own default (`default_max_tokens`) unless that
 /// exceeds the model's most output.
@@ -1180,12 +1170,10 @@ pub struct ModelConfig {
     pub max_tokens: u32,
     /// Per-token rates, or `None` when this crate does not know the price.
     ///
-    /// **`None` from every constructor until the process opts in to prices**
-    /// ([`prices::enable_bundled`](crate::provider::prices::enable_bundled),
-    /// `prices::enable_live`, a user layer). After that, constructors fill
-    /// it from the process-wide price table **when the config is built**;
-    /// the bundled snapshot (`src/provider/prices.json`) lists every named
-    /// preset (`claude_fable_5_1`, `gpt_5_5`, …). The
+    /// **`None` from every constructor until the process installs prices**
+    /// (`prices::enable_live`, or its own table — this crate bundles none).
+    /// After that, constructors fill it from the process-wide price table
+    /// **when the config is built**. The named presets and the
     /// generic first-party constructors ([`anthropic`](Self::anthropic),
     /// [`openai`](Self::openai), [`openai_responses`](Self::openai_responses),
     /// [`google`](Self::google), [`xai`](Self::xai), [`groq`](Self::groq),
@@ -1204,9 +1192,9 @@ pub struct ModelConfig {
     /// The table is the process-wide resolved one
     /// ([`prices::global`](crate::provider::prices::global)): a user override
     /// ([`install_override`](crate::provider::prices::global::install_override)
-    /// or the `YOAGENT_PRICES` file) over an opt-in fetched layer
-    /// ([`install_fetched`](crate::provider::prices::global::install_fetched))
-    /// over the bundled snapshot (once enabled); empty by default. It is
+    /// or the `YOAGENT_PRICES` file) over a fetched layer
+    /// ([`install_fetched`](crate::provider::prices::global::install_fetched),
+    /// `prices::enable_live`); empty by default. It is
     /// read when the constructor runs, so
     /// install prices **before** building configs, or call
     /// [`reprice`](Self::reprice) afterwards.
@@ -1363,10 +1351,10 @@ impl ModelConfig {
     /// otherwise. Called by the first-party constructors only — a gateway or
     /// custom endpoint does not bill the vendor's list price.
     ///
-    /// Also the model's limits, when the table states them (the bundled
-    /// snapshot's apply whether or not pricing is enabled): the context
-    /// window, and `max_tokens` by [`config_limits`]. A named preset sets
-    /// its own after this.
+    /// Also the model's limits, when a table or this crate's bundled limits
+    /// state them (`global::resolved_limits`; the bundled ones apply whether
+    /// or not any price is installed): the context window, and `max_tokens`
+    /// by [`config_limits`]. A named preset sets its own after this.
     fn priced(self) -> Self {
         debug_assert!(
             super::prices::PRICED_PROVIDERS.contains(&self.provider.as_str()),
@@ -1395,8 +1383,7 @@ impl ModelConfig {
     }
 
     /// Repeat the constructor's price lookup against the process-wide table
-    /// **now** — for a config built before
-    /// [`enable_bundled`](super::prices::enable_bundled), `enable_live`,
+    /// **now** — for a config built before `enable_live`,
     /// [`global::install_override`](super::prices::global::install_override)
     /// or [`global::install_fetched`](super::prices::global::install_fetched).
     ///
@@ -1414,7 +1401,7 @@ impl ModelConfig {
     /// # use yoagent::provider::{ModelConfig, PriceTable};
     /// use yoagent::provider::prices::global;
     /// # global::clear_override(); // ignore a developer's YOAGENT_PRICES
-    /// let config = ModelConfig::claude_sonnet_5(); // built before any opt-in
+    /// let config = ModelConfig::claude_sonnet_5(); // built before any price is installed
     /// assert!(config.cost.is_none());
     /// let _ = global::install_override(PriceTable::from_json_str(
     ///     r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5": {"input": 1.8, "output": 9.0}}}}"#,
@@ -1464,9 +1451,8 @@ impl ModelConfig {
     /// When `table` lists the model its rates replace `cost`; when it does
     /// not, `cost` is left as it is. It **never clears a price**, so a
     /// partial table overrides exactly what it contains, as
-    /// [`PriceTable::layered`] does. To make a table the whole authority,
-    /// start from [`PriceTable::builtin`] (the bundled snapshot) and layer
-    /// yours on top. It needs no opt-in: the table you pass is the opt-in.
+    /// [`PriceTable::layered`] does. It needs no process-wide install: the
+    /// table you pass is all it reads.
     ///
     /// Unlike the process-wide overrides this touches no global state, and
     /// it **applies to any config, gateways and custom endpoints included**
@@ -1487,7 +1473,6 @@ impl ModelConfig {
     /// ```
     ///
     /// [`PriceTable::layered`]: super::PriceTable::layered
-    /// [`PriceTable::builtin`]: super::PriceTable::builtin
     pub fn with_prices(mut self, table: &super::PriceTable) -> Self {
         if let Some(cost) = table.cost(&self.provider, &self.id) {
             self.cost = Some(cost);
@@ -1536,11 +1521,12 @@ impl ModelConfig {
     /// `AnthropicCompat`, so the provider's defaults apply: adaptive thinking
     /// and tool-forced structured outputs, which every gateway accepts. The
     /// context window and output limit are generic (200K / 16K) unless the
-    /// price table states the model's (see [`prices`](super::prices#limits));
+    /// bundled limits or a price table state the model's (see
+    /// [`prices`](super::prices#limits));
     /// for a current model prefer its preset — [`claude_sonnet_5`](Self::claude_sonnet_5)
-    /// and friends, or [`ModelConfig::preset`] by id — which sets those too. Pricing comes from the process-wide price
-    /// table either way — none until the process opts in
-    /// ([`prices`](crate::provider::prices)).
+    /// and friends, or [`ModelConfig::preset`] by id — which sets those too.
+    /// Pricing comes from the process-wide price table either way — none
+    /// until the process installs one ([`prices`](crate::provider::prices)).
     pub fn anthropic(id: impl Into<String>, name: impl Into<String>) -> Self {
         let id = id.into();
         let compat = id
@@ -1571,10 +1557,6 @@ impl ModelConfig {
 
     /// Claude Fable 5 — Anthropic's most capable model.
     /// 1M context; defaults to 64K of the model's 128K max output.
-    ///
-    /// Rates verified against <https://platform.claude.com/docs/en/about-claude/pricing>
-    /// on 2026-08-19. Carried in `prices.json`; see
-    /// [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_fable_5() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1586,14 +1568,6 @@ impl ModelConfig {
 
     /// Claude Fable 5.1. 1M context; defaults to 64K of the model's 128K max
     /// output.
-    ///
-    /// Priced like [`claude_fable_5`](Self::claude_fable_5) in every column but
-    /// one: cache hits bill at **0.025x** input ($0.25/MTok) rather than 0.1x
-    /// ($1.00). On a cache-heavy agent loop that line dominates the bill, so a
-    /// consumer that maps `claude-fable-5-1` onto `claude_fable_5()` by prefix
-    /// reports cache reads 4x high. `cache_write_per_million` is the 5-minute
-    /// write rate ($12.50); the 1-hour rate ($20) is not modelled because this
-    /// crate only places 5-minute (`ephemeral`) breakpoints.
     ///
     /// **Not a drop-in for Fable 5 at the API level:**
     /// - Forced `tool_choice` (`any` / `tool`) is rejected with a 400. The
@@ -1610,11 +1584,6 @@ impl ModelConfig {
     ///   earlier turns invalidates them — switching a session to or from this
     ///   model with [`Agent::set_model`](crate::Agent::set_model) carries
     ///   blocks the other model cannot read.
-    ///
-    /// Rates verified against the raw markup of
-    /// <https://platform.claude.com/docs/en/about-claude/pricing> on
-    /// 2026-09-24. Carried in `prices.json`; see
-    /// [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_fable_5_1() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1626,14 +1595,6 @@ impl ModelConfig {
 
     /// Claude Fable 5.2. 1M context; defaults to 64K of the model's 128K max
     /// output.
-    ///
-    /// Cheaper than [`claude_fable_5_1`](Self::claude_fable_5_1) in every
-    /// column: $8 / $40, 5-minute cache write $10, cache hits $0.20 (0.025x
-    /// input, as on Fable 5.1). A consumer that maps `claude-fable-5-2` onto
-    /// `claude_fable_5()` by prefix reports input and output 25% high and
-    /// cache reads 5x high. The 1-hour cache write ($16) is not modelled
-    /// because this crate only places 5-minute (`ephemeral`) breakpoints.
-    /// There is no long-context tier: the full 1M window bills at these rates.
     ///
     /// At the API level it behaves like Fable 5.1:
     /// - Thinking is always on (adaptive) and cannot be turned off;
@@ -1651,11 +1612,6 @@ impl ModelConfig {
     /// On Bedrock (`ModelConfig::preset("bedrock", ..)`) the id is
     /// `anthropic.claude-fable-5-2`, which AWS serves only through its
     /// `global.` and `us.` inference profiles.
-    ///
-    /// Rates verified against the raw markup of
-    /// <https://platform.claude.com/docs/en/about-claude/pricing> on
-    /// 2026-12-04, limits against the models overview page. Carried in
-    /// `prices.json`; see [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_fable_5_2() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1667,11 +1623,6 @@ impl ModelConfig {
 
     /// Claude Opus 5.5. 1M context; defaults to 64K of the model's 128K max
     /// output.
-    ///
-    /// Cache hits bill at **0.05x** input ($0.20/MTok), not the usual 0.1x.
-    /// `cache_write_per_million` is the 5-minute write rate ($5); the 1-hour
-    /// rate ($8) is not modelled because this crate only places 5-minute
-    /// (`ephemeral`) breakpoints.
     ///
     /// **Not a drop-in for Opus 5 at the API level:**
     /// - Thinking is always on (adaptive) and cannot be disabled.
@@ -1693,11 +1644,6 @@ impl ModelConfig {
     ///   or from this model with [`Agent::set_model`](crate::Agent::set_model)
     ///   carries blocks the other model cannot read (Opus 5.5 reads Opus 5
     ///   and earlier Opus/Sonnet/Haiku thinking, but not Fable's).
-    ///
-    /// Rates verified against the raw markup of
-    /// <https://platform.claude.com/docs/en/about-claude/pricing> on
-    /// 2026-09-25. Carried in `prices.json`; see
-    /// [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_opus_5_5() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1714,10 +1660,6 @@ impl ModelConfig {
     /// sending `{"type": "disabled"}`, and those tokens still count against
     /// `max_tokens`. Any other level takes the adaptive path that
     /// `AnthropicCompat::default()` selects, which Opus 5 accepts unchanged.
-    ///
-    /// Rates verified against <https://platform.claude.com/docs/en/about-claude/pricing>
-    /// on 2026-08-19. Carried in `prices.json`; see
-    /// [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_opus_5() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1728,10 +1670,6 @@ impl ModelConfig {
     }
 
     /// Claude Opus 4.8. 1M context; defaults to 64K of the model's 128K max output.
-    ///
-    /// Rates verified against <https://platform.claude.com/docs/en/about-claude/pricing>
-    /// on 2026-08-19. Carried in `prices.json`; see
-    /// [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_opus_4_8() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1742,10 +1680,6 @@ impl ModelConfig {
     }
 
     /// Claude Sonnet 5. 1M context; defaults to 64K of the model's 128K max output.
-    ///
-    /// Rates verified against <https://platform.claude.com/docs/en/about-claude/pricing>
-    /// on 2026-08-19. Carried in `prices.json`; see
-    /// [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_sonnet_5() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1762,13 +1696,6 @@ impl ModelConfig {
     /// budget-based extended thinking as deprecated on it), default effort
     /// `high`. It uses the tokenizer of Sonnet 4.6 and earlier, not the newer
     /// one of Claude 4.7+.
-    ///
-    /// Rates verified against the raw markup of
-    /// <https://platform.claude.com/docs/en/about-claude/pricing> on
-    /// 2026-11-03: $3 / $15, cached $0.30, 5-minute cache write $3.75 (the
-    /// 1-hour write, $6, is not modelled); no long-context tier, the full 1M
-    /// bills at these rates. Carried in `prices.json`; see [`CostConfig`] — a
-    /// snapshot, not an authority.
     pub fn claude_sonnet_4_6() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1782,10 +1709,6 @@ impl ModelConfig {
     ///
     /// Uses budget-based extended thinking ([`AnthropicCompat::legacy`]):
     /// Haiku 4.5 does not support adaptive thinking.
-    ///
-    /// Rates verified against <https://platform.claude.com/docs/en/about-claude/pricing>
-    /// on 2026-08-19. Carried in `prices.json`; see
-    /// [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_haiku_4_5() -> Self {
         Self {
             context_window: 200_000,
@@ -1806,11 +1729,6 @@ impl ModelConfig {
     /// runs at its default effort (`high`). A non-default `temperature`,
     /// `top_p` or `top_k` is a 400 too, so
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
-    ///
-    /// Rates verified against <https://platform.claude.com/docs/en/about-claude/pricing>
-    /// on 2026-10-18 ($2 / $10, cached $0.10, 5-minute cache write $2.50; no
-    /// long-context tier). Carried in `prices.json`; see [`CostConfig`] — a
-    /// snapshot, not an authority.
     pub fn claude_sonnet_5_5() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1829,12 +1747,6 @@ impl ModelConfig {
     /// never sends `{"type": "disabled"}`). A non-default `temperature`,
     /// `top_p` or `top_k` is a 400, so
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
-    ///
-    /// Rates verified against <https://platform.claude.com/docs/en/about-claude/pricing>
-    /// on 2026-10-18: $0.10 / $0.50, cached $0.01, cache write $0.125; a
-    /// prompt over 100,000 tokens (input + cache reads + cache writes) bills
-    /// the whole request at $0.50 / $2.50 / $0.05 / $0.625. Carried in
-    /// `prices.json`; see [`CostConfig`] — a snapshot, not an authority.
     pub fn claude_haiku_5_5() -> Self {
         Self {
             context_window: 1_000_000,
@@ -1852,27 +1764,6 @@ impl ModelConfig {
     /// (`ThinkingLevel::Max` sends `xhigh`). `ThinkingLevel::Off` omits the
     /// effort, which runs the model at its default (`medium`); this crate
     /// does not send `none`.
-    ///
-    /// **Priced in two bands.** The model page
-    /// (<https://developers.openai.com/api/docs/models/gpt-5.5>, read
-    /// 2026-09-25) lists $5 input / $0.50 cached input / $30 output and states:
-    /// "For GPT-5.5, prompts with >272K input tokens are priced at 2x input and
-    /// 1.5x output for the full session". So above 272K prompt tokens this
-    /// preset bills $10 input / $45 output (a [`ContextTier`] at 272,000;
-    /// exclusive, so a prompt of exactly 272,000 stays on the base band).
-    /// OpenAI charges nothing extra for cache writes on this model ("No
-    /// additional cache-write charge" before GPT-5.6), so cache writes bill
-    /// at the input rate: set explicitly as $5, and $10 above 272K.
-    ///
-    /// **The long-band cached-input rate, $1.00, is UNVERIFIED.** The sentence
-    /// above names input and output only. $1.00 (2x, as the GPT-6 pages state
-    /// for their cache rates) is what models.dev records; the literal reading
-    /// would leave it at $0.50. (Left unset it would bill at the tier's input
-    /// rate, $10 — see [`CostConfig`].) OpenAI's pricing page no longer lists
-    /// gpt-5.5, so there is no table cell to settle it.
-    ///
-    /// Rates are carried in `prices.json` — a snapshot, not an authority; see
-    /// [`CostConfig`].
     pub fn gpt_5_5() -> Self {
         Self {
             reasoning: true,
@@ -1909,10 +1800,6 @@ impl ModelConfig {
     /// **Structured outputs are not enforced:** the Responses provider warns
     /// and ignores [`Agent::prompt_structured`](crate::Agent::prompt_structured)'s
     /// schema, so the reply is not constrained to it.
-    ///
-    /// Priced per OpenAI's pricing page (read 2026-09-25): $10 input / $1
-    /// cached / $12.50 cache write / $50 output; above 272K prompt tokens the
-    /// whole request bills at $20 / $2 / $25 / $75. See [`CostConfig`].
     pub fn gpt_6_astra() -> Self {
         Self::gpt_6("gpt-6-astra", "GPT-6 Astra")
     }
@@ -1939,10 +1826,6 @@ impl ModelConfig {
     /// **Structured outputs are not enforced:** the Responses provider warns
     /// and ignores [`Agent::prompt_structured`](crate::Agent::prompt_structured)'s
     /// schema, so the reply is not constrained to it.
-    ///
-    /// Priced per OpenAI's pricing page (read 2026-09-25): $2 input / $0.20
-    /// cached / $2.50 cache write / $10 output; above 272K prompt tokens the
-    /// whole request bills at $4 / $0.40 / $5 / $15. See [`CostConfig`].
     pub fn gpt_6_sol() -> Self {
         Self::gpt_6("gpt-6-sol", "GPT-6 Sol")
     }
@@ -1964,11 +1847,6 @@ impl ModelConfig {
     /// **Structured outputs are not enforced:** the Responses provider warns
     /// and ignores [`Agent::prompt_structured`](crate::Agent::prompt_structured)'s
     /// schema, so the reply is not constrained to it.
-    ///
-    /// Priced per OpenAI's pricing page (read 2026-09-25): $0.10 input /
-    /// $0.01 cached / $0.125 cache write / $0.50 output; above 272K prompt
-    /// tokens the whole request bills at $0.20 / $0.02 / $0.25 / $0.75. See
-    /// [`CostConfig`].
     pub fn gpt_6_luna() -> Self {
         Self::gpt_6("gpt-6-luna", "GPT-6 Luna")
     }
@@ -1990,16 +1868,12 @@ impl ModelConfig {
     /// **Structured outputs are not enforced:** the Responses provider warns
     /// and ignores [`Agent::prompt_structured`](crate::Agent::prompt_structured)'s
     /// schema.
-    ///
-    /// Priced per OpenAI's pricing page (read 2026-10-18): $2 input / $0.10
-    /// cached / $2.50 cache write / $10 output; above 272K prompt tokens the
-    /// whole request bills at $4 / $0.20 / $5 / $15. See [`CostConfig`].
     pub fn gpt_6_1_sol() -> Self {
         Self::gpt_6("gpt-6.1-sol", "GPT-6.1 Sol")
     }
 
-    /// GPT-6.1 Terra (`gpt-6.1-terra`), half
-    /// [`gpt_6_1_sol`](Self::gpt_6_1_sol)'s price.
+    /// GPT-6.1 Terra (`gpt-6.1-terra`), the lower-cost sibling of
+    /// [`gpt_6_1_sol`](Self::gpt_6_1_sol).
     /// 1,050,000-token context; defaults to 64K of the model's 128K max
     /// output.
     ///
@@ -2016,11 +1890,6 @@ impl ModelConfig {
     /// **Structured outputs are not enforced:** the Responses provider warns
     /// and ignores [`Agent::prompt_structured`](crate::Agent::prompt_structured)'s
     /// schema.
-    ///
-    /// Priced per OpenAI's pricing page (read 2026-11-01): $1 input / $0.05
-    /// cached / $1.25 cache write (30-minute default retention; writes are
-    /// not an additive fee) / $5 output; above 272K prompt tokens the whole
-    /// request bills at $2 / $0.10 / $2.50 / $7.50. See [`CostConfig`].
     pub fn gpt_6_1_terra() -> Self {
         Self::gpt_6("gpt-6.1-terra", "GPT-6.1 Terra")
     }
@@ -2054,12 +1923,8 @@ impl ModelConfig {
     /// `medium`. Sampling parameters are ignored.
     ///
     /// **Deprecated by Google:** from 2026-12-15 requests to `gemini-4-argon`
-    /// are routed to Gemini 4 Carbon, at Carbon's rates (the same). Prefer
+    /// are routed to Gemini 4 Carbon. Prefer
     /// [`gemini_4_carbon`](Self::gemini_4_carbon).
-    ///
-    /// Priced $4 / $20, cached $0.20 per Google's pricing page (raw markup,
-    /// read 2026-12-04). The introductory $2 / $10 ended on 2026-11-30. See
-    /// [`CostConfig`].
     pub fn gemini_4_argon() -> Self {
         Self {
             reasoning: true,
@@ -2082,10 +1947,6 @@ impl ModelConfig {
     /// `medium`. Thinking tokens count against `max_tokens` and bill as
     /// output. Sampling parameters are ignored, so
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
-    ///
-    /// Priced $4 / $20, cached $0.20 per Google's pricing page (raw markup,
-    /// read 2026-12-04): one input rate for every modality, no long-context
-    /// tier, implicit caching only (no storage fee). See [`CostConfig`].
     pub fn gemini_4_carbon() -> Self {
         Self {
             reasoning: true,
@@ -2107,10 +1968,6 @@ impl ModelConfig {
     /// not reachable. Sampling parameters are ignored (an out-of-range value
     /// is a 400), so
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
-    ///
-    /// Priced $3 / $15, cached $0.15 per Google's pricing page (raw markup,
-    /// read 2026-12-04): one input rate for every modality, no long-context
-    /// tier, no storage fee. See [`CostConfig`].
     pub fn gemini_4_neon() -> Self {
         Self {
             reasoning: true,
@@ -2131,11 +1988,6 @@ impl ModelConfig {
     /// `xhigh` is not reachable. Sampling parameters are ignored (an
     /// out-of-range value is a 400), so
     /// [`accepts_sampling_params`](Self::accepts_sampling_params) is off.
-    ///
-    /// Priced at the paid tier's $1.50 / $7.50, cached $0.075 per Google's
-    /// pricing page (raw markup, read 2026-12-04); the free tier bills
-    /// nothing, so costs there read above the bill. One input rate for every
-    /// modality, no long-context tier, no storage fee. See [`CostConfig`].
     pub fn gemini_4_hydrogen() -> Self {
         Self {
             reasoning: true,
@@ -2149,12 +2001,6 @@ impl ModelConfig {
     ///
     /// `thinkingLevel` `low`/`medium` (default)/`high`; `minimal` is an
     /// error, which this crate never sends to it.
-    ///
-    /// Priced at the **regular** rate, $1.50 / $7.50, cached $0.15 per
-    /// Google's pricing page (read 2026-10-18) — Google bills an introductory
-    /// $0.75 / $3.75 / $0.075 through 2026-12-31, so until then costs read
-    /// twice the bill (an upper bound). Context-cache storage is not
-    /// modelled. See [`CostConfig`].
     pub fn gemini_3_8_flash() -> Self {
         Self {
             reasoning: true,
@@ -2170,12 +2016,6 @@ impl ModelConfig {
     /// `thinkingLevel` `minimal`/`low`/`medium` (default)/`high`;
     /// `ThinkingLevel::Off` sends no `thinkingConfig`, so the model runs at
     /// `medium` — use `ThinkingLevel::Minimal` for the least thinking.
-    ///
-    /// Priced at the **regular** rate, $1.50 / $7.50, cached $0.15 per
-    /// Google's pricing page (read 2026-11-03) — Google bills $0.75 / $3.75 /
-    /// $0.075 through 2026-12-31, so until then costs read twice the bill (an
-    /// upper bound), as for [`gemini_3_8_flash`](Self::gemini_3_8_flash).
-    /// Context-cache storage is not modelled. See [`CostConfig`].
     pub fn gemini_3_6_flash() -> Self {
         Self {
             reasoning: true,
@@ -2191,10 +2031,6 @@ impl ModelConfig {
     /// `thinkingLevel` `minimal` (default)/`low`/`medium`/`high`;
     /// `ThinkingLevel::Off` sends no `thinkingConfig`, so the model runs at
     /// `minimal`.
-    ///
-    /// Priced per Google's pricing page (read 2026-11-09): $0.30 / $2.50,
-    /// cached $0.03, one input rate for text, image, video and audio.
-    /// Context-cache storage is not modelled. See [`CostConfig`].
     pub fn gemini_3_5_flash_lite() -> Self {
         Self {
             reasoning: true,
@@ -2211,12 +2047,6 @@ impl ModelConfig {
     /// Flash-Lite: Google's thinking table lists neither this model nor its
     /// default level. `ThinkingLevel::Off` sends no `thinkingConfig`, so the
     /// model runs at that default.
-    ///
-    /// Priced per Google's pricing page (read 2026-11-09): $0.25 / $1.50,
-    /// cached $0.025 for text, image and video input. Audio input bills
-    /// twice that ($0.50, cached $0.05), which a flat [`CostConfig`] cannot
-    /// express, so audio input is under-counted. Context-cache storage is not
-    /// modelled.
     pub fn gemini_3_1_flash_lite() -> Self {
         Self {
             reasoning: true,
@@ -2233,12 +2063,6 @@ impl ModelConfig {
     /// `thinkingLevel` `minimal`/`low`/`medium`/`high` (default);
     /// `ThinkingLevel::Off` sends no `thinkingConfig`, so the model thinks at
     /// `high`.
-    ///
-    /// Priced per Google's pricing page (read 2026-11-09): $0.50 / $3,
-    /// cached $0.05 for text, image and video input. Audio input bills twice
-    /// that ($1, cached $0.10), which a flat [`CostConfig`] cannot express,
-    /// so audio input is under-counted. Context-cache storage is not
-    /// modelled.
     pub fn gemini_3_flash_preview() -> Self {
         Self {
             reasoning: true,
@@ -2257,12 +2081,6 @@ impl ModelConfig {
     /// A Gemini 2.x model: yoagent sends `thinkingBudget` (generateContent
     /// rejects `thinkingLevel` before Gemini 3), and thinking is off unless a
     /// [`ThinkingLevel`] other than `Off` asks for it.
-    ///
-    /// Priced per Google's pricing page (read 2026-11-09): $0.10 / $0.40,
-    /// cached $0.01 for text, image and video input. Audio input bills three
-    /// times that ($0.30, cached $0.03), which a flat [`CostConfig`] cannot
-    /// express, so audio input is under-counted. Context-cache storage is not
-    /// modelled.
     pub fn gemini_2_5_flash_lite() -> Self {
         Self {
             reasoning: true,
@@ -2280,11 +2098,6 @@ impl ModelConfig {
     /// supported (this crate sends `low` for `ThinkingLevel::Minimal`).
     /// `ThinkingLevel::Off` sends no `thinkingConfig`, so the model thinks at
     /// `high`.
-    ///
-    /// Priced per Google's pricing page (read 2026-11-03): $2 / $12, cached
-    /// $0.20 for prompts up to 200,000 tokens; a longer prompt bills at $4 /
-    /// $18 / $0.40 (a [`ContextTier`] at 200,000). Context-cache storage is
-    /// not modelled. See [`CostConfig`].
     pub fn gemini_3_1_pro_preview() -> Self {
         Self {
             reasoning: true,
@@ -2300,10 +2113,6 @@ impl ModelConfig {
     /// Reasoning is always on: `reasoning_effort` `low`/`medium`/`high`
     /// (default)/`xhigh` ([`OpenAiCompat::xai`]'s ceiling); `ThinkingLevel::Off`
     /// omits it.
-    ///
-    /// Priced per xAI's model docs (read 2026-10-18): $2 / $6, cached $0.50;
-    /// a prompt of 200,000 tokens or more bills the whole request at $4 / $12
-    /// / $1. The US-region endpoint bills 10% more. See [`CostConfig`].
     pub fn grok_4_7() -> Self {
         Self {
             reasoning: true,
@@ -2318,10 +2127,6 @@ impl ModelConfig {
     ///
     /// Reasoning (`reasoning_effort` `high` or `none`) is not sent by this
     /// preset: the model runs at its own default.
-    ///
-    /// Priced at $0.70 / $2.10, cached $0.07 (Mistral's model page,
-    /// 2026-10-30; it listed $1.36 / $4.18 after the launch sale ended). See
-    /// [`CostConfig`].
     pub fn mistral_large_4() -> Self {
         Self {
             context_window: 1_000_000,
@@ -2335,9 +2140,6 @@ impl ModelConfig {
     /// Thinking is always on (`thinking.type` accepts only `enabled`); its
     /// `reasoning_effort` (`low`/`high`/`max`, default `max`) is not sent by
     /// this preset.
-    ///
-    /// Priced per Z.ai's pricing page (read 2026-10-18): $1.40 / $4.40,
-    /// cached $0.26. See [`CostConfig`].
     pub fn glm_5_3() -> Self {
         Self {
             reasoning: true,
@@ -2347,8 +2149,8 @@ impl ModelConfig {
         }
     }
 
-    /// GLM-5.3-Flash: [`glm_5_3`](Self::glm_5_3)'s shape at $0.15 / $0.50,
-    /// cached $0.03 (Z.ai's pricing page, read 2026-10-18).
+    /// GLM-5.3-Flash, the smaller GLM-5.3 model: [`glm_5_3`](Self::glm_5_3)'s
+    /// shape.
     pub fn glm_5_3_flash() -> Self {
         Self {
             reasoning: true,
@@ -2360,10 +2162,7 @@ impl ModelConfig {
 
     /// GLM-5.3-FlashX, the faster [`glm_5_3_flash`](Self::glm_5_3_flash)
     /// (~200 tokens/s per Z.ai): the same shape, thinking always on as for
-    /// [`glm_5_3`](Self::glm_5_3), at $0.37 / $1.25, cached $0.075 (Z.ai's
-    /// pricing page, read 2026-11-01). Z.ai lists cached-input storage as
-    /// free for a limited time; storage is not modelled, so costs will read
-    /// low once that ends.
+    /// [`glm_5_3`](Self::glm_5_3).
     pub fn glm_5_3_flashx() -> Self {
         Self {
             reasoning: true,
@@ -2378,10 +2177,6 @@ impl ModelConfig {
     ///
     /// The model thinks by default; this crate sends no thinking control for
     /// it, so `ThinkingLevel` has no effect here.
-    ///
-    /// Priced for the international (Singapore) deployment (read
-    /// 2026-10-18): $2 / $6, implicit-cache read $0.25, explicit-cache
-    /// creation $2.50. See [`CostConfig`].
     pub fn qwen_3_8_max() -> Self {
         Self {
             context_window: 1_000_000,
@@ -2390,9 +2185,8 @@ impl ModelConfig {
         }
     }
 
-    /// Qwen3.8-Flash: [`qwen_3_8_max`](Self::qwen_3_8_max)'s shape at $0.15 /
-    /// $0.47, cached $0.016, cache creation $0.20 (international deployment,
-    /// read 2026-10-18).
+    /// Qwen3.8-Flash, the smaller Qwen3.8 model:
+    /// [`qwen_3_8_max`](Self::qwen_3_8_max)'s shape.
     pub fn qwen_3_8_flash() -> Self {
         Self {
             context_window: 1_000_000,
@@ -2403,9 +2197,8 @@ impl ModelConfig {
 
     /// Qwen3.8-Omni-Flash: [`qwen_3_8_flash`](Self::qwen_3_8_flash)'s shape
     /// (1M context, 131,072 max output) for an omni model — text, image,
-    /// audio and video in, text out, every input billed at one rate. This
-    /// crate sends text and images only (an image costs 1 token per 32×32
-    /// px).
+    /// audio and video in, text out. This crate sends text and images only
+    /// (an image costs 1 token per 32×32 px).
     ///
     /// The model thinks by default (`reasoning_effort` default `xhigh`);
     /// this crate sends no thinking control for it, so `ThinkingLevel` has
@@ -2418,11 +2211,6 @@ impl ModelConfig {
     /// endpoint (`{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com`), and
     /// nothing confirms the model is served on the `dashscope-intl` base URL
     /// this preset uses; change `base_url` if it is not.
-    ///
-    /// Priced for the international (Singapore) deployment (read
-    /// 2026-11-01): $0.15 / $0.47, implicit-cache read $0.016, no cache
-    /// creation (implicit cache only); the Global and Beijing scopes bill
-    /// less. See [`CostConfig`].
     pub fn qwen_3_8_omni_flash() -> Self {
         Self {
             context_window: 1_000_000,
@@ -2447,7 +2235,7 @@ impl ModelConfig {
     /// limits are guesses.
     ///
     /// Each config is priced as its constructor prices it (none until the
-    /// process opts in; see [`prices`](crate::provider::prices)).
+    /// process installs prices; see [`prices`](crate::provider::prices)).
     ///
     /// ```
     /// # use yoagent::provider::ModelConfig;
@@ -2460,9 +2248,8 @@ impl ModelConfig {
     /// Every named preset: its provider and id as the constructor sets them,
     /// and the constructor. Keyed, so [`preset`](Self::preset) builds (and
     /// prices) only the match. A new preset belongs here too: the unit test
-    /// `preset_table_keys_match_their_constructors` checks the keys,
-    /// `every_priced_model_with_a_preset_is_listed` fails for a priced preset
-    /// left out, and `tests/preset_prices_test.rs` for a pinned one.
+    /// `preset_table_keys_match_their_constructors` checks the keys, and
+    /// `tests/preset_limits_test.rs` fails for a pinned preset left out.
     #[allow(clippy::type_complexity)]
     const PRESETS: &'static [(&'static str, &'static str, fn() -> Self)] = &[
         ("anthropic", "claude-fable-5", Self::claude_fable_5),
@@ -2560,8 +2347,8 @@ impl ModelConfig {
     ///   version with a dot (`anthropic/claude-sonnet-4.6` for
     ///   `claude-sonnet-4-6`); the dashed spelling, variants such as
     ///   `:batch`, and vendors without presets find nothing. Besides the
-    ///   vendor's named presets, a vendor model whose limits the price table
-    ///   states (see [`prices`](super::prices#limits)) is found too, with
+    ///   vendor's named presets, a vendor model whose limits yoagent knows
+    ///   ([`ModelLimits::of`](super::ModelLimits::of)) is found too, with
     ///   those limits (`anthropic/claude-opus-4.6`).
     ///
     /// From `provider/id` text, split at the first `/` (Groq's and
@@ -2576,7 +2363,7 @@ impl ModelConfig {
     ///
     /// let (provider, id) = "groq/openai/gpt-oss-120b".split_once('/').unwrap();
     /// let config = ModelConfig::preset(provider, id).or_else(|| {
-    ///     // No preset: unless the price table states the model's limits,
+    ///     // No preset: unless `ModelLimits::of` knows the model's limits,
     ///     // those below are the provider's defaults, not this model's.
     ///     ModelConfig::generic(provider, id)
     /// });
@@ -2591,7 +2378,7 @@ impl ModelConfig {
     /// assert_eq!(routed.id, "anthropic/claude-sonnet-4.6");
     /// assert!(ModelConfig::preset("openrouter", "anthropic/claude-sonnet-4-6").is_none());
     ///
-    /// // No named preset, but the price table states its limits.
+    /// // No named preset, but the bundled limits state its limits.
     /// assert!(ModelConfig::preset("anthropic", "claude-opus-4-6").is_none());
     /// assert_eq!(ModelConfig::anthropic("claude-opus-4-6", "x").context_window, 1_000_000);
     /// let legacy = ModelConfig::preset("openrouter", "anthropic/claude-opus-4.6").unwrap();
@@ -2603,6 +2390,14 @@ impl ModelConfig {
             "openrouter" => Self::openrouter_preset(id),
             _ => Self::named_preset(provider, id),
         }
+    }
+
+    /// Whether [`PRESETS`](Self::PRESETS) has a row for exactly `provider`
+    /// and `id` (nothing is built).
+    pub(crate) fn has_named_preset(provider: &str, id: &str) -> bool {
+        Self::PRESETS
+            .iter()
+            .any(|(p, i, _)| *p == provider && *i == id)
     }
 
     /// The row of [`PRESETS`](Self::PRESETS) for exactly `provider` and `id`,
@@ -2619,7 +2414,7 @@ impl ModelConfig {
     /// resolves, by the same rules (prefixes `global`, `us`, `us-gov`, `eu`,
     /// `apac`, `jp`, `au`, `ca`, `in`; Bedrock's spelling of Haiku 4.5), or
     /// `None` where that finds nothing. Only Claude models with a yoagent
-    /// preset, or with limits in the bundled price table (Opus 4.7, 4.6 and
+    /// preset, or with bundled limits (Opus 4.7, 4.6 and
     /// 4.5), are mapped (Bedrock ids are listed as AWS's model cards spell
     /// them — `anthropic.claude-opus-4-6-v1`,
     /// `anthropic.claude-opus-4-5-20251101-v1:0`; others are added when
@@ -2642,7 +2437,7 @@ impl ModelConfig {
     /// );
     /// assert_eq!(ModelConfig::bedrock_anthropic_id("xx.anthropic.claude-sonnet-4-6"), None);
     ///
-    /// // The vendor's rates (after `prices::enable_bundled()` or a live source).
+    /// // The vendor's rates, once a price table is installed (`None` before).
     /// let id = ModelConfig::bedrock_anthropic_id("eu.anthropic.claude-sonnet-4-6").unwrap();
     /// let _rates = ModelConfig::preset("anthropic", &id).and_then(|c| c.cost);
     /// ```
@@ -2659,7 +2454,7 @@ impl ModelConfig {
     }
 
     /// A Claude preset on Amazon Bedrock (see [`preset`](Self::preset)): the
-    /// named preset, else a model whose limits the price table states (built
+    /// named preset, else a model whose limits `resolved_limits` finds (built
     /// by the generic constructor, which reads them), as for OpenRouter.
     fn bedrock_preset(id: &str) -> Option<ModelConfig> {
         let anthropic_id = Self::bedrock_anthropic_id(id)?;
@@ -2690,8 +2485,8 @@ impl ModelConfig {
         }
         let (vendor, model) = id.split_once('/')?;
         let (_, provider) = OPENROUTER_VENDORS.iter().find(|(v, _)| *v == vendor)?;
-        // A named preset, else a vendor model whose limits the price table
-        // states (built by the vendor's generic constructor, which reads them).
+        // A named preset, else a vendor model whose limits `resolved_limits`
+        // finds (built by the vendor's generic constructor, which reads them).
         let preset = if *provider == "anthropic" {
             Self::PRESETS
                 .iter()
@@ -2835,8 +2630,8 @@ impl ModelConfig {
         let hint = if Self::preset(provider, model).is_some() {
             format!("ModelConfig::preset(\"{provider}\", \"{model}\") has the model's limits")
         } else if super::prices::global::resolved_limits(provider, model).is_some() {
-            "the price table lists this model's limits now; build the config again to use \
-             them, or ignore this if you set these limits on purpose"
+            "yoagent knows this model's limits now (ModelLimits::of); build the config again \
+             to use them, or ignore this if you set these limits on purpose"
                 .into()
         } else {
             "set `context_window` and `max_tokens` on the ModelConfig to the model's own".into()
@@ -2898,8 +2693,8 @@ impl ModelConfig {
     /// and reads the key from `OPENAI_API_KEY`.
     ///
     /// Priced when the process-wide price table lists the id (as for
-    /// [`openai`](Self::openai); nothing is listed until the process opts in),
-    /// else `cost: None`; set `cost` for a model it does not list.
+    /// [`openai`](Self::openai); nothing is listed until the process installs
+    /// prices), else `cost: None`; set `cost` for a model it does not list.
     ///
     /// Generic limits: 128K context, 16K output tokens. The GPT-6 models have
     /// presets with their real limits (1,050,000 / 64K) and effort ceiling —
@@ -3197,17 +2992,10 @@ impl ModelConfig {
     /// for every Muse model and `max` for `muse-wonder-1.0` and
     /// `muse-spark-1.3`.
     ///
-    /// Priced per model id once the process opts in to prices (see
-    /// [`prices`](crate::provider::prices)); the bundled snapshot lists
-    /// `muse-spark-1.1`, `muse-spark-1.2` and `muse-spark-1.3` at the standard
-    /// rates (verified 2026-08-19; 1.3 on 2026-11-01) and `muse-wonder-1.0`
-    /// (in preview; $4 / $20, verified 2026-11-01). Any other id, the
-    /// `-contributor` ids of 1.2 and 1.3 included, is `cost: None` — through
-    /// 0.19 every id got Muse Spark's standard rates, so
-    /// `ModelConfig::meta("muse-spark-1.2-contributor", ..)` overstated the
-    /// contributor tier (12x lower on input, 21x on output, 75x on cache
-    /// reads) badly; now it is unknown until you set `config.cost`. See
-    /// [`CostConfig`].
+    /// Priced per model id when the process-wide price table lists it (see
+    /// [`prices`](crate::provider::prices)). The `-contributor` ids of
+    /// `muse-spark-1.2` and `muse-spark-1.3` bill far below the standard
+    /// ids, so price each id by its own entry. See [`CostConfig`].
     pub fn meta(id: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -3351,7 +3139,7 @@ impl ModelConfig {
     /// The legacy names `deepseek-chat` and `deepseek-reasoner` were
     /// discontinued on 2026-07-24. `deepseek-v4-flash` and
     /// `deepseek-v4-flash-vision-exp` are still accepted but served by V4.1
-    /// Flash at its price; prefer `deepseek-flash`.
+    /// Flash; prefer `deepseek-flash`.
     ///
     /// Limits: 1M context, 384K output tokens, for every id (DeepSeek has no
     /// named preset).
@@ -3444,22 +3232,13 @@ impl ModelConfig {
 mod tests {
     use super::*;
 
-    /// Priced models with no named preset: their generic constructor's
-    /// limits are their real ones. A priced model is either here or in
-    /// `ModelConfig::presets()`, so a new preset cannot be left out of it.
-    const PRICED_WITHOUT_PRESET: &[(&str, &str)] = &[
-        // Limits and prices as data only (#1141's legacy Opus models).
+    /// Models with bundled limits and no named preset (#1141's legacy Opus
+    /// models): the generic constructor builds them with those limits. A
+    /// `limits.json` row is either here or a named preset.
+    const LIMITS_WITHOUT_PRESET: &[(&str, &str)] = &[
         ("anthropic", "claude-opus-4-5"),
         ("anthropic", "claude-opus-4-6"),
         ("anthropic", "claude-opus-4-7"),
-        ("deepseek", "deepseek-flash"),
-        ("deepseek", "deepseek-v4-flash"),
-        ("deepseek", "deepseek-v4-flash-vision-exp"),
-        ("deepseek", "deepseek-v4-pro"),
-        ("meta", "muse-spark-1.1"),
-        ("meta", "muse-spark-1.2"),
-        ("meta", "muse-spark-1.3"),
-        ("meta", "muse-wonder-1.0"),
     ];
 
     /// The presets' rule, at its edges: half the most output, at least 1,
@@ -3496,9 +3275,9 @@ mod tests {
         assert!(config.list_priced);
     }
 
-    /// OpenRouter finds a vendor model the table gives limits, with them.
+    /// OpenRouter finds a vendor model with bundled limits, with them.
     #[test]
-    fn openrouter_finds_a_model_the_table_gives_limits() {
+    fn openrouter_finds_a_model_with_bundled_limits() {
         let legacy = ModelConfig::preset("openrouter", "anthropic/claude-opus-4.6").unwrap();
         assert_eq!(legacy.id, "anthropic/claude-opus-4.6");
         assert_eq!(legacy.api, ApiProtocol::OpenAiCompletions);
@@ -3509,8 +3288,8 @@ mod tests {
         assert!(legacy.cost.is_none(), "a gateway bills its own rates");
     }
 
-    /// A model with no preset takes its limits from the price table — the
-    /// bundled snapshot's whether or not pricing is enabled — and is then not
+    /// A model with no preset takes its limits from the bundled limits —
+    /// whether or not any price is installed — and is then not
     /// "on guessed limits"; `max_tokens` is half its most output, at most 64K.
     #[test]
     fn listed_limits_fill_a_model_without_a_preset() {
@@ -3544,41 +3323,60 @@ mod tests {
         );
     }
 
+    /// Every row of the bundled `limits.json` is a named preset or one of
+    /// `LIMITS_WITHOUT_PRESET`, never both, and the generic constructor
+    /// builds it with the row's limits.
     #[test]
-    fn every_priced_model_with_a_preset_is_listed() {
-        let table = crate::provider::PriceTable::builtin();
+    fn every_bundled_limits_row_is_a_preset_or_listed_without_one() {
         let mut seen = 0;
-        for (provider, id, _) in table.iter() {
-            if !crate::provider::PRICED_PROVIDERS.contains(&provider) {
-                continue; // decision backends' prices, read by no constructor
-            }
+        for (provider, id, limits) in crate::provider::limits::bundled().iter() {
             seen += 1;
-            let listed = ModelConfig::preset(provider, id).is_some();
-            let exempt = PRICED_WITHOUT_PRESET.contains(&(provider, id));
+            let preset = ModelConfig::has_named_preset(provider, id);
+            let exempt = LIMITS_WITHOUT_PRESET.contains(&(provider, id));
             assert!(
-                listed != exempt,
-                "{provider}/{id}: listed in presets() = {listed}, in PRICED_WITHOUT_PRESET = {exempt}; \
-                 a priced model with a preset constructor belongs in ModelConfig::PRESETS, \
-                 one without a preset in PRICED_WITHOUT_PRESET (never both)"
+                preset != exempt,
+                "{provider}/{id}: in ModelConfig::PRESETS = {preset}, in \
+                 LIMITS_WITHOUT_PRESET = {exempt}; a limits.json row belongs to a named \
+                 preset or to LIMITS_WITHOUT_PRESET (never both)"
+            );
+            assert_eq!(
+                crate::provider::ModelLimits::of(provider, id)
+                    .map(|l| (l.context_window, l.max_output)),
+                Some(limits),
+                "{provider}/{id}"
+            );
+            let generic = ModelConfig::generic(provider, id)
+                .unwrap_or_else(|| panic!("{provider} has no generic constructor"));
+            assert_eq!(generic.context_window, limits.0, "{provider}/{id}");
+            assert!(!generic.has_default_limits(), "{provider}/{id}");
+        }
+        assert_eq!(seen, 14);
+        for (provider, id) in LIMITS_WITHOUT_PRESET {
+            assert!(
+                crate::provider::limits::bundled()
+                    .get(provider, id)
+                    .is_some(),
+                "{provider}/{id} is not in limits.json"
             );
         }
-        assert_eq!(
-            seen,
-            ModelConfig::presets().count() + PRICED_WITHOUT_PRESET.len()
-        );
     }
 
+    /// Each preset is listed once, and gets exactly the cost a price table
+    /// lists for it (here the test fixture, which lists every preset).
     #[test]
-    fn every_preset_is_priced_in_the_snapshot_and_listed_once() {
-        let table = crate::provider::PriceTable::builtin();
+    fn every_preset_is_listed_once_and_priced_from_the_table() {
+        crate::provider::prices::enable_test_prices();
+        let table = crate::provider::prices::test_prices();
         let mut keys = std::collections::HashSet::new();
         for config in ModelConfig::presets() {
+            let listed = table.cost(&config.provider, &config.id);
             assert!(
-                table.cost(&config.provider, &config.id).is_some(),
-                "{}/{} has no price in prices.json",
+                listed.is_some(),
+                "{}/{} is not in tests/fixtures/prices.json",
                 config.provider,
                 config.id
             );
+            assert_eq!(config.cost, listed, "{}/{}", config.provider, config.id);
             assert!(
                 keys.insert((config.provider.clone(), config.id.clone())),
                 "{}/{} listed twice",
@@ -3628,7 +3426,7 @@ mod tests {
 
     #[test]
     fn bedrock_preset_reads_inference_profile_ids() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let vendor = ModelConfig::claude_sonnet_4_6();
         for prefix in [
             "", "global.", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "ca.", "in.",
@@ -3645,15 +3443,15 @@ mod tests {
                 (vendor.context_window, vendor.max_tokens, vendor.reasoning)
             );
             // Bedrock bills its own rates (and more on regional profiles):
-            // never Anthropic's, even with the snapshot on.
+            // never Anthropic's, even while Anthropic's are installed.
             assert!(vendor.cost.is_some());
             assert!(config.cost.is_none(), "{id}");
             assert!(!config.list_priced);
             assert!(config.clone().reprice().cost.is_none(), "{id}");
-            // `with_prices` applies to gateways; the bundled table has no
+            // `with_prices` applies to gateways; this table has no
             // `bedrock` keys, so it must not borrow Anthropic's entry.
-            let builtin = crate::provider::PriceTable::builtin();
-            assert!(config.clone().with_prices(&builtin).cost.is_none(), "{id}");
+            let table = crate::provider::prices::test_prices();
+            assert!(config.clone().with_prices(&table).cost.is_none(), "{id}");
             assert!(config.anthropic.is_none() && config.compat.is_none());
             assert!(config.google.is_none());
         }
@@ -3664,7 +3462,7 @@ mod tests {
         assert_eq!((haiku.context_window, haiku.max_tokens), (200_000, 32_000));
         assert_eq!(haiku.id, "global.anthropic.claude-haiku-4-5-20251001-v1:0");
         // Opus 4.6 and 4.5 carry a version on Bedrock, and have no named
-        // preset: their limits come from the price table (#460).
+        // preset: their limits come from the bundled limits (#460).
         for (id, limits) in [
             ("anthropic.claude-opus-4-7", (1_000_000, 64_000)),
             ("eu.anthropic.claude-opus-4-6-v1", (1_000_000, 64_000)),
@@ -3686,12 +3484,12 @@ mod tests {
             (fable.context_window, fable.max_tokens),
             (1_000_000, 64_000)
         );
-        // Every row names a preset, or a model the price table gives limits.
+        // Every row names a preset, or a model with bundled limits.
         for (bedrock, anthropic) in BEDROCK_CLAUDE_IDS {
             let preset = ModelConfig::preset("anthropic", anthropic)
                 .or_else(|| {
                     assert!(
-                        PRICED_WITHOUT_PRESET.contains(&("anthropic", anthropic)),
+                        LIMITS_WITHOUT_PRESET.contains(&("anthropic", anthropic)),
                         "{anthropic}"
                     );
                     ModelConfig::generic("anthropic", anthropic)
@@ -3734,12 +3532,12 @@ mod tests {
                 "{id}"
             );
             assert!(ModelConfig::preset("bedrock", &id).is_some(), "{id}");
-            // A named preset, or limits stated in the bundled table.
+            // A named preset, or bundled limits.
             assert!(
                 ModelConfig::preset("anthropic", anthropic).is_some()
-                    || crate::provider::PriceTable::builtin()
-                        .entry("anthropic", anthropic)
-                        .is_some_and(|e| e.limits().is_some()),
+                    || crate::provider::limits::bundled()
+                        .get("anthropic", anthropic)
+                        .is_some(),
                 "{anthropic}"
             );
         }
@@ -3805,7 +3603,7 @@ mod tests {
 
     #[test]
     fn openrouter_preset_reads_vendor_slash_id() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         for (id, vendor) in [
             (
                 "anthropic/claude-sonnet-4.6",
@@ -3855,8 +3653,8 @@ mod tests {
             assert!(!config.list_priced);
             assert!(config.anthropic.is_none() && config.google.is_none());
             assert!(config.clone().reprice().cost.is_none(), "{id}");
-            let builtin = crate::provider::PriceTable::builtin();
-            assert!(config.with_prices(&builtin).cost.is_none(), "{id}");
+            let table = crate::provider::prices::test_prices();
+            assert!(config.with_prices(&table).cost.is_none(), "{id}");
         }
         // Every Claude preset is reachable by its OpenRouter spelling.
         for (provider, id, _) in ModelConfig::PRESETS {
@@ -3986,7 +3784,7 @@ mod tests {
 
     #[test]
     fn meta_preset_matches_launch_specs() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let mc = ModelConfig::meta("muse-spark-1.1", "Muse Spark 1.1");
         assert_eq!(mc.provider, "meta");
         assert_eq!(mc.api, ApiProtocol::OpenAiCompletions);
@@ -4163,7 +3961,7 @@ mod tests {
 
     #[test]
     fn test_new_generation_presets() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let fable = ModelConfig::claude_fable_5();
         assert_eq!(fable.id, "claude-fable-5");
         assert_eq!(fable.api, ApiProtocol::AnthropicMessages);
@@ -4263,7 +4061,7 @@ mod tests {
 
     #[test]
     fn gpt_6_presets() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         for (mc, id) in [
             (ModelConfig::gpt_6_astra(), "gpt-6-astra"),
             (ModelConfig::gpt_6_sol(), "gpt-6-sol"),
@@ -4336,10 +4134,10 @@ mod tests {
     }
 
     /// Every rate of every band, checked by pricing one million tokens of
-    /// each kind: the dollar figures are OpenAI's published per-1M rates.
+    /// each kind, against the test fixture's per-1M rates.
     #[test]
     fn gpt_6_rates_per_band() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         // (preset, short in/cached/write/out, long in/cached/write/out)
         type Band = [f64; 4];
         let cases: [(ModelConfig, Band, Band); 3] = [
@@ -4404,7 +4202,7 @@ mod tests {
 
     #[test]
     fn gpt_5_5_long_band() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let cost = ModelConfig::gpt_5_5().cost.unwrap();
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
         // Short band unchanged: $5 in, $0.50 cached, $30 out, no cache-write charge.
@@ -4617,18 +4415,16 @@ mod tests {
         );
     }
 
-    /// Every named Claude preset's limits are data too (#460): the table
+    /// Every named Claude preset's limits are data too (#460): `limits.json`
     /// states the model's context window and most output, and the preset's
     /// own limits are what `config_limits` derives from them.
     #[test]
-    fn every_claude_preset_has_its_limits_in_the_table() {
-        let table = crate::provider::PriceTable::builtin();
+    fn every_claude_preset_has_its_limits_in_limits_json() {
         let mut seen = 0;
         for config in ModelConfig::presets().filter(|c| c.provider == "anthropic") {
-            let (context_window, max_output) = table
-                .entry("anthropic", &config.id)
-                .and_then(|e| e.limits())
-                .unwrap_or_else(|| panic!("{} has no limits in prices.json", config.id));
+            let (context_window, max_output) = crate::provider::limits::bundled()
+                .get("anthropic", &config.id)
+                .unwrap_or_else(|| panic!("{} has no limits in limits.json", config.id));
             assert_eq!(
                 (config.context_window, config.max_tokens),
                 config_limits((context_window, max_output), 16_000),
@@ -4646,9 +4442,15 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 11);
-        let most = |id| table.entry("anthropic", id).unwrap().max_output;
-        assert_eq!(most("claude-fable-5-2"), Some(128_000));
-        assert_eq!(most("claude-haiku-4-5"), Some(64_000));
+        // The public reader states the model's own most output, not the
+        // config's `max_tokens`.
+        let most = |id| {
+            crate::provider::ModelLimits::of("anthropic", id)
+                .unwrap()
+                .max_output
+        };
+        assert_eq!(most("claude-fable-5-2"), 128_000);
+        assert_eq!(most("claude-haiku-4-5"), 64_000);
     }
 
     #[test]
@@ -5040,7 +4842,7 @@ mod tests {
 
     /// A constructor with no listed price must say so with `None` rather than
     /// all-zero rates that read as free (#172): generic constructors given an
-    /// id `prices.json` does not list, and gateways/custom endpoints for any
+    /// id no installed table lists (other tests install the fixture), and gateways/custom endpoints for any
     /// id — their billing is not the vendor's list price, so they never look
     /// the table up, even for an id it lists.
     #[test]
@@ -5072,7 +4874,7 @@ mod tests {
             ModelConfig::qwen("qwen-plus", "Qwen"),
             ModelConfig::xai("grok-4-1-fast", "Grok"),
             ModelConfig::groq("llama-3.3-70b-versatile", "Llama"),
-            // A DeepSeek id the snapshot does not list (the retired names are).
+            // A DeepSeek id the fixture does not list (the retired names are).
             ModelConfig::deepseek("deepseek-chat", "DeepSeek"),
             ModelConfig::mistral("mistral-large-latest", "Mistral"),
             ModelConfig::google("gemini-3-pro", "Gemini"),
@@ -5179,7 +4981,7 @@ mod tests {
     /// with exactly the named preset's rates.
     #[test]
     fn generic_constructors_price_listed_ids() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let pairs = [
             (
                 ModelConfig::anthropic("claude-sonnet-5", "S"),
@@ -5225,9 +5027,32 @@ mod tests {
         assert_eq!(local.cost, Some(CostConfig::new(0.0, 0.0)));
     }
 
+    /// `reprice` repeats the constructor's lookup: a first-party config gets
+    /// what the installed table lists; a gateway is left alone.
     #[test]
-    fn named_presets_are_priced() {
-        crate::provider::prices::enable_bundled();
+    fn reprice_repeats_the_lookup_against_the_installed_table() {
+        crate::provider::prices::enable_test_prices();
+        let table = crate::provider::prices::test_prices();
+        let mut config = ModelConfig::claude_sonnet_5();
+        config.cost = Some(CostConfig::new(123.0, 456.0));
+        assert_eq!(
+            config.reprice().cost,
+            table.cost("anthropic", "claude-sonnet-5")
+        );
+        // Not listed: `reprice` clears a cost the caller set.
+        let mut unlisted = ModelConfig::anthropic("claude-x", "X");
+        unlisted.cost = Some(CostConfig::new(1.0, 2.0));
+        assert!(unlisted.reprice().cost.is_none());
+        let mut gateway = ModelConfig::opencode_zen("claude-sonnet-5");
+        gateway.cost = Some(CostConfig::new(1.0, 2.0));
+        assert_eq!(gateway.reprice().cost, Some(CostConfig::new(1.0, 2.0)));
+    }
+
+    /// Every named preset gets a cost once a table lists it (here the test
+    /// fixture).
+    #[test]
+    fn named_presets_are_priced_from_an_installed_table() {
+        crate::provider::prices::enable_test_prices();
         for mc in [
             ModelConfig::claude_fable_5(),
             ModelConfig::claude_fable_5_1(),
@@ -5275,7 +5100,7 @@ mod tests {
     /// `None` must not be written as `null` (older releases would reject it).
     #[test]
     fn cost_serde_back_compat() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let mut v = serde_json::to_value(ModelConfig::claude_sonnet_5()).unwrap();
 
         // A priced object round-trips to Some with its rates.

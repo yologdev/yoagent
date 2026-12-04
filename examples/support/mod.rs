@@ -18,6 +18,36 @@ use yoagent::provider::{MockProvider, ModelConfig};
 use yoagent::sub_agent::SubAgentTool;
 use yoagent::*;
 
+/// The live examples' own price table, installed over the fetched one: the
+/// models.dev mapping skips DeepSeek (it bills by time of day, and a flat
+/// rate cannot say which), and yoagent bundles no prices. These are
+/// DeepSeek's **peak** rates in USD per million tokens as read on
+/// 2026-10-16 — an upper bound off-peak, and numbers to keep current: check
+/// <https://api-docs.deepseek.com/quick_start/pricing>.
+const OWN_PRICES: &str = r#"{"schema": 1, "providers": {"deepseek": {
+    "deepseek-flash": {"input": 0.3, "output": 1.2, "cache_read": 0.006}}}}"#;
+
+/// Install prices for the live model, before any config is built: yoagent
+/// bundles none. Fetches models.dev's (one request, native only — a failed
+/// fetch installs nothing and is noted) and puts [`OWN_PRICES`] over them.
+/// Offline (no `--live`) it does nothing: the scripted model's cost is set
+/// by the example itself.
+pub async fn install_prices() {
+    if !std::env::args().any(|a| a == "--live") {
+        return;
+    }
+    #[cfg(feature = "native")]
+    {
+        use yoagent::provider::{prices, PriceSource};
+        let live = prices::enable_live(&PriceSource::ModelsDev).await;
+        if let Some(e) = live.origin.fetch_error().filter(|_| live.is_unavailable()) {
+            eprintln!("note: no fetched prices ({e})");
+        }
+    }
+    let own = yoagent::provider::PriceTable::from_json_str(OWN_PRICES).expect("OWN_PRICES parses");
+    let _ = yoagent::provider::prices::global::install_override(own);
+}
+
 /// The live model, when `--live` was passed and a key is set.
 ///
 /// Decided once per process, so a missing key is reported once.

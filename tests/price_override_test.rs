@@ -2,13 +2,15 @@
 //! fetched layer, what each install reports, and `reprice`.
 //!
 //! Every test mutates process-wide state or asserts on `tracing` output, so
-//! all of them serialize on `LOCK` and start from the bundled snapshot only
-//! (opted in with `prices::enable_bundled`).
+//! all of them serialize on `LOCK` and start with no layer installed (the
+//! default: yoagent bundles no prices). A test that needs a lower layer
+//! installs the fixture `tests/fixtures/prices.json` as the fetched layer
+//! with `install_base`.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use tracing_subscriber::layer::SubscriberExt;
 use yoagent::provider::prices::global::{self, InstallPolicy, OverrideReport};
-use yoagent::provider::{CostConfig, ModelConfig, PriceChange, PriceTable};
+use yoagent::provider::{CostConfig, ModelConfig, ModelLimits, PriceChange, PriceTable};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -16,8 +18,23 @@ fn exclusive() -> MutexGuard<'static, ()> {
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     global::clear_override();
     global::clear_fetched();
-    yoagent::provider::prices::enable_bundled();
     guard
+}
+
+/// The test fixture: plausible rates for many models, not shipped as data.
+fn fixture() -> PriceTable {
+    table(include_str!("fixtures/prices.json"))
+}
+
+/// Install the fixture as the fetched layer: the layer below the user one.
+fn install_base() -> PriceTable {
+    let base = fixture();
+    let _ = global::install_fetched(base.clone());
+    base
+}
+
+fn limits(provider: &str, id: &str) -> Option<(u32, u32)> {
+    ModelLimits::of(provider, id).map(|l| (l.context_window, l.max_output))
 }
 
 fn table(json: &str) -> PriceTable {
@@ -86,10 +103,11 @@ fn names(changes: &[PriceChange]) -> Vec<String> {
 }
 
 #[test]
-fn user_override_beats_builtin_per_model() {
+fn user_override_beats_fetched_per_model() {
     let _g = exclusive();
-    let builtin_sonnet = ModelConfig::claude_sonnet_5().cost;
-    assert_eq!(builtin_sonnet.as_ref().unwrap().input_per_million, 2.0);
+    let base = install_base();
+    let fetched_sonnet = ModelConfig::claude_sonnet_5().cost;
+    assert_eq!(fetched_sonnet.as_ref().unwrap().input_per_million, 2.0);
     // Positive control: unlisted before the override.
     assert!(ModelConfig::mistral("mistral-large-latest", "M")
         .cost
@@ -109,12 +127,12 @@ fn user_override_beats_builtin_per_model() {
         ModelConfig::anthropic("claude-sonnet-5", "S").cost,
         Some(sonnet)
     );
-    // A partial override leaves everything else on the built-in data.
+    // A partial override leaves everything else on the fetched layer.
     assert_eq!(
         ModelConfig::claude_opus_5().cost,
-        PriceTable::builtin().cost("anthropic", "claude-opus-5")
+        base.cost("anthropic", "claude-opus-5")
     );
-    // And can price a model the built-in data does not know.
+    // And can price a model the fetched layer does not know.
     assert_eq!(
         input(ModelConfig::mistral("mistral-large-latest", "M")),
         0.3
@@ -130,7 +148,7 @@ fn user_override_beats_builtin_per_model() {
     );
 
     global::clear_override();
-    assert_eq!(ModelConfig::claude_sonnet_5().cost, builtin_sonnet);
+    assert_eq!(ModelConfig::claude_sonnet_5().cost, fetched_sonnet);
     assert!(ModelConfig::mistral("mistral-large-latest", "M")
         .cost
         .is_none());
@@ -156,6 +174,7 @@ fn an_explicit_cost_wins_over_the_layers() {
 #[test]
 fn configs_resolve_at_construction() {
     let _g = exclusive();
+    install_base();
     let before = ModelConfig::claude_sonnet_5();
     let _ = global::install_override(sonnet_override());
     assert_eq!(before.cost.as_ref().unwrap().input_per_million, 2.0);
@@ -165,6 +184,7 @@ fn configs_resolve_at_construction() {
 #[test]
 fn install_override_reports_changes_reverts_and_inert_entries() {
     let _g = exclusive();
+    install_base();
     let (report, _) = warns_of(|| {
         global::install_override(table(
             r#"{"schema": 1, "providers": {
@@ -188,14 +208,14 @@ fn install_override_reports_changes_reverts_and_inert_entries() {
     assert!(report.reverted.is_empty());
 
     // Replacing it: mistral-large-latest reverts to unpriced, sonnet reverts to
-    // its built-in price, and the replacement is warned about.
+    // its fetched price, and the replacement is warned about.
     let (report, warns) = warns_of(|| {
         global::install_override(table(
             r#"{"schema": 1, "providers": {"anthropic": {"claude-opus-5":
                 {"input": 5, "output": 25, "cache_read": 0.5, "cache_write": 6.25}}}}"#,
         ))
     });
-    // Restating a built-in price is not a change.
+    // Restating the price already in effect is not a change.
     assert!(report.changes.is_empty(), "{:?}", report.changes);
     assert_eq!(
         names(&report.reverted),
@@ -227,6 +247,7 @@ fn install_override_reports_changes_reverts_and_inert_entries() {
 #[test]
 fn risky_overrides_are_warned_about() {
     let _g = exclusive();
+    install_base();
     let (report, warns): (OverrideReport, _) = warns_of(|| {
         global::install_override(table(
             r#"{"schema": 1, "providers": {
@@ -258,8 +279,8 @@ fn risky_overrides_are_warned_about() {
     assert!(warns.is_empty(), "{warns:?}");
 }
 
-/// Item 18: override changes are computed against the resolved table, which
-/// includes the fetched layer — not against the built-in data alone.
+/// Item 18: override changes are computed against the resolved table — the
+/// fetched layer's price, not "unpriced".
 #[test]
 fn an_override_after_a_fetch_reports_against_the_fetched_price() {
     let _g = exclusive();
@@ -269,7 +290,6 @@ fn an_override_after_a_fetch_reports_against_the_fetched_price() {
             "mistral": {"mistral-large-latest": {"input": 0.15, "output": 0.6,
                 "tiers": [{"above_prompt_tokens": 128000, "input": 0.3, "output": 1.2}]}}}}"#,
     ));
-    let builtin = PriceTable::builtin();
     let (report, _) = warns_of(|| {
         global::install_override(table(&format!(
             r#"{{"schema": 1, "providers": {{
@@ -281,9 +301,8 @@ fn an_override_after_a_fetch_reports_against_the_fetched_price() {
             .unwrap()
         )))
     });
-    // Restoring sonnet to exactly its built-in rates is still a change: the
-    // fetched layer had it at 1.5. (Against the built-in data alone it would
-    // look like no change at all.)
+    // The change is reported from the fetched layer's 1.5, not as a new
+    // model.
     let sonnet: Vec<&PriceChange> = report
         .changes
         .iter()
@@ -293,7 +312,11 @@ fn an_override_after_a_fetch_reports_against_the_fetched_price() {
     assert_eq!(sonnet[0].before.as_ref().unwrap().input_per_million, 1.5);
     assert_eq!(
         sonnet[0].after,
-        builtin.cost("anthropic", "claude-sonnet-5")
+        Some(
+            CostConfig::new(2.0, 10.0)
+                .with_cache_read(0.2)
+                .with_cache_write(2.5)
+        )
     );
     // Only the fetched layer had mistral-large-latest's tier; dropping it warns.
     assert!(
@@ -359,8 +382,8 @@ fn install_fetched_reports_against_the_previous_state_and_marks_shadowed() {
     assert_eq!(input(ModelConfig::claude_sonnet_5()), 1.0);
 }
 
-/// `AddOnly` merges into the fetched layer only models no lower layer
-/// prices, and never replaces a previous layer.
+/// `AddOnly` merges into the fetched layer only the models it does not
+/// list yet, and never replaces an entry already there.
 #[test]
 fn add_only_merges_and_never_overrides() {
     let _g = exclusive();
@@ -378,14 +401,14 @@ fn add_only_merges_and_never_overrides() {
             InstallPolicy::AddOnly,
         )
     });
-    // Only the model neither the built-in data nor the current fetched layer
-    // listed.
-    assert_eq!(names(&changes), ["mistral/mistral-small-latest"]);
-    assert!(warns.is_empty(), "{warns:?}");
+    // Only the models the current fetched layer did not list.
     assert_eq!(
-        ModelConfig::claude_sonnet_5().cost,
-        PriceTable::builtin().cost("anthropic", "claude-sonnet-5")
+        names(&changes),
+        ["anthropic/claude-sonnet-5", "mistral/mistral-small-latest"]
     );
+    assert!(changes.iter().all(|c| c.before.is_none()));
+    assert!(warns.is_empty(), "{warns:?}");
+    assert_eq!(input(ModelConfig::claude_sonnet_5()), 1.5);
     // The earlier fetched entry survived (merged, not replaced).
     assert_eq!(
         input(ModelConfig::mistral("mistral-large-latest", "M")),
@@ -399,7 +422,7 @@ fn add_only_merges_and_never_overrides() {
     // Positive control: the default policy replaces the layer and overrides.
     let changes = global::install_fetched_with(
         table(
-            r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5": {"input": 1.5, "output": 7.5}}}}"#,
+            r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5": {"input": 1.6, "output": 8.0}}}}"#,
         ),
         InstallPolicy::default(),
     );
@@ -411,56 +434,50 @@ fn add_only_merges_and_never_overrides() {
             "mistral/mistral-small-latest"
         ]
     );
-    assert_eq!(input(ModelConfig::claude_sonnet_5()), 1.5);
+    assert_eq!(input(ModelConfig::claude_sonnet_5()), 1.6);
     assert!(ModelConfig::mistral("mistral-large-latest", "M")
         .cost
         .is_none());
+
+    // `AddOnly` again cannot move sonnet back: the layer lists it.
+    let changes = global::install_fetched_with(
+        table(
+            r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5": {"input": 1.5, "output": 7.5}}}}"#,
+        ),
+        InstallPolicy::AddOnly,
+    );
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(input(ModelConfig::claude_sonnet_5()), 1.6);
 }
 
-/// Disagreements with the bundled snapshot are logged: the first five, then
-/// a count of the rest.
+/// A first fetched install has nothing to replace or to disagree with: it
+/// logs no warning, and reports every entry as new.
 #[test]
-fn fetched_disagreements_are_logged_and_truncated() {
+fn a_first_fetched_install_is_quiet_and_reports_every_entry() {
     let _g = exclusive();
-    let mut fetched = PriceTable::new();
-    let builtin = PriceTable::builtin();
-    let seven: Vec<(String, String)> = builtin
-        .iter()
-        .take(7)
-        .map(|(p, m, _)| (p.to_string(), m.to_string()))
-        .collect();
-    for (p, m) in &seven {
-        let mut entry = builtin.entry(p, m).unwrap().clone();
-        entry.cost.output_per_million += 1.0;
-        fetched.insert(p, m, entry).unwrap();
-    }
-    let (changes, warns) = warns_of(|| global::install_fetched(fetched));
-    assert_eq!(changes.len(), 7);
-    let log = warns
-        .iter()
-        .find(|w| w.contains("disagrees with the bundled snapshot"))
-        .expect("the disagreement is logged");
-    assert!(log.contains("on 7 model(s)"), "{log}");
-    assert!(log.contains("and 2 more"), "{log}");
-
-    // Positive control: an agreeing table logs no disagreement.
-    global::clear_fetched();
-    let (_, warns) = warns_of(|| global::install_fetched(PriceTable::builtin()));
+    let base = fixture();
+    let (changes, warns) = warns_of(|| global::install_fetched(base.clone()));
     assert!(warns.is_empty(), "{warns:?}");
+    assert_eq!(changes.len(), base.len());
+    assert!(changes.iter().all(|c| c.before.is_none() && !c.shadowed));
+    assert_eq!(global::resolved(), base);
 }
 
-/// Precedence end to end: user > fetched > built-in.
+/// Precedence end to end: user > fetched > nothing.
 #[test]
-fn precedence_user_over_fetched_over_builtin() {
+fn precedence_user_over_fetched_over_nothing() {
     let _g = exclusive();
-    let builtin_opus = ModelConfig::claude_opus_5().cost;
+    // No layer: nothing is priced.
+    assert!(!global::pricing_enabled());
+    assert!(ModelConfig::claude_sonnet_5().cost.is_none());
     let _ = global::install_fetched(table(
         r#"{"schema": 1, "providers": {"anthropic": {
             "claude-sonnet-5": {"input": 1.5, "output": 7.5},
             "claude-haiku-4-5": {"input": 0.5, "output": 2.5}}}}"#,
     ));
     assert_eq!(input(ModelConfig::claude_sonnet_5()), 1.5);
-    assert_eq!(ModelConfig::claude_opus_5().cost, builtin_opus);
+    // A fetched layer prices exactly what it lists.
+    assert!(ModelConfig::claude_opus_5().cost.is_none());
     let _ = global::install_override(table(
         r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5": {"input": 1.0, "output": 5.0}}}}"#,
     ));
@@ -469,10 +486,8 @@ fn precedence_user_over_fetched_over_builtin() {
     global::clear_override();
     assert_eq!(input(ModelConfig::claude_sonnet_5()), 1.5);
     global::clear_fetched();
-    assert_eq!(
-        ModelConfig::claude_sonnet_5().cost,
-        PriceTable::builtin().cost("anthropic", "claude-sonnet-5")
-    );
+    assert!(ModelConfig::claude_sonnet_5().cost.is_none());
+    assert!(global::resolved().is_empty());
 }
 
 /// `reprice` repeats the constructor lookup — including clearing a price
@@ -481,6 +496,7 @@ fn precedence_user_over_fetched_over_builtin() {
 #[test]
 fn reprice_repeats_the_constructor_lookup() {
     let _g = exclusive();
+    let base = install_base();
     let _ = global::install_override(sonnet_override());
     let flash = ModelConfig::mistral("mistral-large-latest", "M");
     let sonnet = ModelConfig::claude_sonnet_5();
@@ -496,9 +512,10 @@ fn reprice_repeats_the_constructor_lookup() {
     // Listed before, not now: cleared (with_prices would never do this).
     assert!(flash.clone().reprice().cost.is_none());
     assert!(flash.with_prices(&global::resolved()).cost.is_some());
-    let builtin = PriceTable::builtin().cost("anthropic", "claude-sonnet-5");
-    assert_eq!(sonnet.reprice().cost, builtin);
-    assert_eq!(generic.reprice().cost, builtin);
+    let fetched = base.cost("anthropic", "claude-sonnet-5");
+    assert!(fetched.is_some());
+    assert_eq!(sonnet.reprice().cost, fetched);
+    assert_eq!(generic.reprice().cost, fetched);
     // A gateway was not priced by its constructor: left alone.
     assert!(gateway.clone().reprice().cost.is_some());
     // Nor is a deserialized config (the marker is not persisted).
@@ -515,6 +532,7 @@ fn reprice_repeats_the_constructor_lookup() {
 #[test]
 fn reprice_ignores_a_config_whose_provider_changed() {
     let _g = exclusive();
+    let base = install_base();
     let _ = global::install_override(table(
         r#"{"schema": 1, "providers": {"openrouter": {"claude-sonnet-5": {"input": 9, "output": 9}}}}"#,
     ));
@@ -528,24 +546,25 @@ fn reprice_ignores_a_config_whose_provider_changed() {
     restored.provider = "anthropic".into();
     assert_eq!(
         restored.reprice().cost,
-        PriceTable::builtin().cost("anthropic", "claude-sonnet-5")
+        base.cost("anthropic", "claude-sonnet-5")
     );
 }
 
-/// With prices in effect but not the bundled snapshot (a user table alone),
-/// a first-party lookup that misses is warned about, once per model; with
-/// the snapshot on, or with nothing priced at all, a miss stays quiet.
+/// With any price in effect (a user table, a fetched one, or both), a
+/// first-party lookup that misses is warned about, once per model; with
+/// nothing priced at all — the default — a miss stays quiet.
 #[test]
-fn a_miss_under_a_user_table_alone_is_warned_once_per_model() {
+fn a_miss_while_prices_are_in_effect_is_warned_once_per_model() {
     let _g = exclusive();
-    global::clear_bundled();
     let _ = global::install_override(sonnet_override());
 
     let (config, warns) = warns_of(|| ModelConfig::anthropic("claude-warn-test-a", "A"));
     assert!(config.cost.is_none());
     assert_eq!(warns.len(), 1, "{warns:?}");
     assert!(
-        warns[0].contains("anthropic/claude-warn-test-a") && warns[0].contains("enable_bundled"),
+        warns[0].contains("anthropic/claude-warn-test-a")
+            && warns[0].contains("install_override")
+            && warns[0].contains("unpriced"),
         "{warns:?}"
     );
     // Once per model: not again for the same one, but for another.
@@ -558,29 +577,39 @@ fn a_miss_under_a_user_table_alone_is_warned_once_per_model() {
     assert!(config.cost.is_some());
     assert!(warns.is_empty(), "{warns:?}");
 
-    // With the snapshot under it, a miss is a model nobody lists: quiet.
-    let _ = yoagent::provider::prices::enable_bundled();
+    // A fetched table alone is prices in effect too: a miss is warned.
+    global::clear_override();
+    install_base();
     let (config, warns) = warns_of(|| ModelConfig::anthropic("claude-warn-test-c", "C"));
     assert!(config.cost.is_none());
-    assert!(warns.is_empty(), "{warns:?}");
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert!(warns[0].contains("claude-warn-test-c"), "{warns:?}");
 
     // Nothing priced at all: the default, quiet.
-    global::clear_bundled();
-    global::clear_override();
+    global::clear_fetched();
     let (config, warns) = warns_of(|| ModelConfig::anthropic("claude-warn-test-d", "D"));
     assert!(config.cost.is_none());
     assert!(warns.is_empty(), "{warns:?}");
 }
 
-/// Limits follow the layers like prices: a user table's limits win over the
-/// bundled snapshot's; an entry without limits leaves the snapshot's.
+/// A user table's limits win over the bundled limits; an entry without
+/// limits leaves the bundled ones. `ModelLimits::of` reads the same answer.
 #[test]
-fn a_user_table_s_limits_win_over_the_snapshot_s() {
+fn a_user_table_s_limits_win_over_the_bundled_ones() {
     let _guard = exclusive();
+    // The bundled row, with no table installed at all.
     assert_eq!(
         ModelConfig::anthropic("claude-opus-4-6", "x").context_window,
         1_000_000
     );
+    assert_eq!(
+        limits("anthropic", "claude-opus-4-6"),
+        Some((1_000_000, 128_000))
+    );
+    // Matched exactly, by provider and id; unknown is `None`.
+    assert_eq!(limits("anthropic", "claude-no-such-model"), None);
+    assert_eq!(limits("openai", "claude-opus-4-6"), None);
+    assert_eq!(limits("anthropic", "Claude-Opus-4-6"), None);
     let _ = global::install_override(table(
         r#"{"schema": 1, "providers": {"anthropic": {
             "claude-opus-4-6": {"input": 5, "output": 25, "context_window": 500000, "max_output": 20000},
@@ -592,16 +621,29 @@ fn a_user_table_s_limits_win_over_the_snapshot_s() {
         (overridden.context_window, overridden.max_tokens),
         (500_000, 16_000)
     );
+    assert_eq!(
+        limits("anthropic", "claude-opus-4-6"),
+        Some((500_000, 20_000))
+    );
     let kept = ModelConfig::anthropic("claude-opus-4-7", "x");
     assert_eq!((kept.context_window, kept.max_tokens), (1_000_000, 64_000));
+    assert_eq!(
+        limits("anthropic", "claude-opus-4-7"),
+        Some((1_000_000, 128_000))
+    );
     global::clear_override();
+    assert_eq!(
+        limits("anthropic", "claude-opus-4-6"),
+        Some((1_000_000, 128_000))
+    );
 }
 
-/// The snapshot's checked limits win over a fetched table's; fetched limits
-/// fill a model the snapshot does not list.
+/// The bundled, checked limits win over a fetched table's; fetched limits
+/// fill a model the bundled data does not list; a user table wins over both.
 #[test]
 fn fetched_limits_fill_gaps_but_do_not_replace_checked_ones() {
     let _guard = exclusive();
+    assert_eq!(limits("anthropic", "claude-fetched-only"), None);
     let _ = global::install_fetched(table(
         r#"{"schema": 1, "providers": {"anthropic": {
             "claude-opus-4-6": {"input": 5, "output": 25, "context_window": 200000, "max_output": 64000},
@@ -614,7 +656,31 @@ fn fetched_limits_fill_gaps_but_do_not_replace_checked_ones() {
         (filled.context_window, filled.max_tokens),
         (300_000, 20_000)
     );
+    assert_eq!(
+        limits("anthropic", "claude-opus-4-6"),
+        Some((1_000_000, 128_000))
+    );
+    assert_eq!(
+        limits("anthropic", "claude-fetched-only"),
+        Some((300_000, 40_000))
+    );
+    // The user layer is first, over the bundled and the fetched limits.
+    let _ = global::install_override(table(
+        r#"{"schema": 1, "providers": {"anthropic": {
+            "claude-opus-4-6": {"input": 5, "output": 25, "context_window": 400000, "max_output": 10000},
+            "claude-fetched-only": {"input": 1, "output": 2, "context_window": 100000, "max_output": 8000}}}}"#,
+    ));
+    assert_eq!(
+        limits("anthropic", "claude-opus-4-6"),
+        Some((400_000, 10_000))
+    );
+    assert_eq!(
+        limits("anthropic", "claude-fetched-only"),
+        Some((100_000, 8_000))
+    );
+    global::clear_override();
     global::clear_fetched();
+    assert_eq!(limits("anthropic", "claude-fetched-only"), None);
 }
 
 /// Limits are read when a config is built; `reprice` leaves them alone.

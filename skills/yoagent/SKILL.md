@@ -55,8 +55,10 @@ Before writing loop code of your own, find the hook below.
 | show streamed text without retry duplicates | `retry::retry_safe_events(rx)` | `docs/concepts/retry.md` |
 | save and restore a conversation | `agent.save_messages()` / `restore_messages(&json)` | `docs/concepts/persistence.md` |
 | branch / restore history | `session::Session` (a tree, JSONL) | `docs/concepts/session-trees.md` |
-| know what it cost | `agent.total_cost_usd()`, `SessionStats` buckets | `docs/concepts/pricing.md` |
-| use current prices, not the bundled snapshot | `prices::enable_live_cached(&source, path, CacheOptions)` (native), then `agent.reprice()` for configs built before | `docs/concepts/pricing.md#live-sources` |
+| know what it cost | install prices first (next two rows; yoagent bundles none), then `agent.total_cost_usd()`, `SessionStats` buckets | `docs/concepts/pricing.md` |
+| price models from a live source | `prices::enable_live(&PriceSource::ModelsDev).await` or `prices::enable_live_cached(&source, path, CacheOptions)` (native; check `is_unavailable()`), then `agent.reprice()` for configs built before | `docs/concepts/pricing.md#live-sources` |
+| price models from your own table (wasm32, offline, negotiated rates) | `prices::global::install_override(PriceTable::from_json_str(json)?)` or the `YOAGENT_PRICES` file; it wins over a fetched table | `docs/concepts/pricing.md#enabling-pricing` |
+| read a model's context window and max output | `ModelLimits::of(provider, id)` (bundled; no prices needed) | `docs/concepts/pricing.md#limits` |
 | keep API keys from processes it starts | MCP stdio: `StdioOptions::new().env_remove_all(provider::api_key_variables())` (unset, not `""`); elsewhere unset or blank each of `provider::api_key_variables()` | `docs/providers/overview.md` |
 | record runs to a git repo (GASP) | `gasp::GaspRecorder` + `recording_sender` (feature `gasp`, native) | `docs/concepts/gasp.md` |
 | test without a network | `MockProvider` + `Agent::from_provider` | `docs/guides/testing.md` |
@@ -129,10 +131,17 @@ run.
 
 ### A dollar budget
 
+A budget needs a price, and yoagent bundles none: fetch them first (native,
+below) or install your own table (`prices::global::install_override`).
+
 ```rust
 use yoagent::extension::Budget;
+use yoagent::provider::{prices, PriceSource};
 
-yoagent::provider::prices::enable_bundled(); // pricing is opt-in since 0.25
+let live = prices::enable_live(&PriceSource::ModelsDev).await; // one request
+if live.is_unavailable() {
+    eprintln!("no prices: this run has no budget"); // the fetch failed
+}
 let config = ModelConfig::claude_sonnet_5();
 if let Some(budget) = Budget::for_model(2.00, &config) { // None when unpriced
     agent = agent.with_extension(budget.across_runs()); // one total for the session
@@ -219,9 +228,19 @@ UI, model layer, agents) rather than add agent tools.
 
 ## Tips and pitfalls
 
-- **Pricing is opt-in (0.25).** Call `prices::enable_bundled()` once,
-  *before* building configs, on a path tests reach too (tests never run
-  `main`). Without it every cost is `None`, `Budget::for_model` is `None`.
+- **yoagent bundles no prices.** Install them once, *before* building
+  configs, on a path tests reach too (tests never run `main`):
+  `prices::enable_live(..)` (native, one request; a failed fetch installs
+  nothing — check `is_unavailable()`), or your own table with
+  `prices::global::install_override(..)` / `YOAGENT_PRICES` (the only route
+  on wasm32 and offline). Without one every cost is `None` and
+  `Budget::for_model` is `None`. A model the installed table does not list
+  stays unpriced, with a `warn!` once per model. models.dev does not list
+  the decision presets (`jev`, `clef`, `gpt_6_luna`) and yoagent skips its
+  DeepSeek rows (time-of-day pricing): price those in your own table.
+- **Limits need no prices.** Context windows and output limits of the
+  presets and of the models in the bundled limits data apply in every
+  process; `ModelLimits::of(provider, id)` reads them.
 - **`with_tools` replaces the list.** An agent starts with no tools; the
   built-ins come from `tools::default_tools()`. `with_mcp_server_*` adds to
   that list, so call `with_tools` first — a later `with_tools` drops the
@@ -281,6 +300,21 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
+- **Unreleased — breaking: no bundled prices.** The price snapshot compiled
+  into the crate is gone (it went stale between releases), and with it
+  `prices::enable_bundled()`, `PriceTable::builtin()`,
+  `global::clear_bundled()` / `is_bundled_enabled()` and
+  `PriceSource::YoagentMain`. Replace `enable_bundled()` with
+  `prices::enable_live(&PriceSource::ModelsDev).await` (native) or your own
+  table (`global::install_override(PriceTable::from_json_str(..)?)`,
+  `YOAGENT_PRICES`). A failed live fetch now installs nothing:
+  `LivePrices::fell_back()` became `is_unavailable()`, and
+  `PriceOrigin::Builtin` became `PriceOrigin::Unavailable` (an empty table).
+  Limits are unaffected — still bundled — and
+  `PriceTable::builtin().entry(p, id)` for a model's limits becomes
+  `ModelLimits::of(p, id)`. The decision presets and DeepSeek are priced
+  only by your own table.
+
 - **0.27.9** — Bedrock with thinking on always sends `maxTokens` above the
   budget: the request's `max_tokens`, else the model config's, else 8,192,
   raised to budget + 1,024 when it does not exceed it (as the Anthropic
@@ -318,8 +352,8 @@ Newest first; the full list is `CHANGELOG.md`.
 - **0.27.2** — additive. Model limits are data: a price-table entry may
   carry `context_window` / `max_output` (`PriceEntry::with_limits`), and a
   first-party constructor uses them for a model with no named preset — the
-  bundled snapshot's limits apply even with pricing off (prices stay
-  opt-in). Claude Opus 4.7 / 4.6 / 4.5 rows. `ModelConfig::bedrock_anthropic_id`
+  bundled limits apply with or without prices. Claude Opus 4.7 / 4.6 / 4.5
+  rows. `ModelConfig::bedrock_anthropic_id`
   maps a Bedrock id to the Anthropic id behind it, so a host can price
   Bedrock usage with its own rule.
 - **0.27.1** — no panic when the HTTP client cannot be built: a CA
@@ -368,8 +402,7 @@ Newest first; the full list is `CHANGELOG.md`.
   `ExecutionLimits::with_token_accounting(TokenAccounting::Growth)` (the
   run's starting conversation is the baseline; opt-in, default unchanged).
 - **0.26.4** — presets `gpt_6_1_terra()`, `glm_5_3_flashx()`,
-  `qwen_3_8_omni_flash()`; `ModelConfig::meta` prices `muse-spark-1.3` and
-  `muse-wonder-1.0` (after `prices::enable_bundled()`). No API change.
+  `qwen_3_8_omni_flash()`. No API change.
 - **0.26.3** — Gemini and Vertex keep text, thinking and tool arguments
   intact when an HTTP chunk ends inside a UTF-8 character (Chinese, emoji
   came back as U+FFFD); their SSE parser now scans each event once.
@@ -451,11 +484,10 @@ Newest first; the full list is `CHANGELOG.md`.
   name the tool `<prefix>__<tool>` (the prefix was ignored); the server is
   still called with its own name. The `with_mcp_server_*` helpers add no
   prefix: wrap a server yourself when two offer the same tool name.
-- **0.25.6** — DeepSeek is priced (after `prices::enable_bundled()`):
-  `deepseek-flash`, `deepseek-v4-pro`, `deepseek-v4-flash`, at the **peak**
-  rate (off-peak is half; a flat price has no time of day), so its costs are
-  an upper bound and a `Budget` stops early rather than late. Install the
-  off-peak rates as an override to count those (`docs/concepts/pricing.md`).
+- **0.25.6** — DeepSeek got a price at its **peak** rate (off-peak is
+  half; a flat price has no time of day). Superseded: the crate carries no
+  prices now, and the models.dev mapping skips DeepSeek, so state the rate
+  to bill at in your own table (`docs/concepts/pricing.md`).
 - **0.25.5** — the built-in `search` tool ignores the user's ripgrep
   config (`--no-config`) and `GREP_OPTIONS`, finds `rg` without `which`
   (`details.engine` says `"rg"` or `"grep"`), and reports a search that
@@ -475,7 +507,7 @@ Newest first; the full list is `CHANGELOG.md`.
 - **0.25.1** — GASP records plugin log lines on their run
   (`GaspRecorder::extension()` + `plugin_log_layer()`).
 - **0.25.0** — `Extension` / `RunHooks` (the contract above), `Budget`;
-  pricing opt-in (`enable_bundled`); `AgentMessage::Extension` renamed
+  pricing opt-in (nothing priced by default); `AgentMessage::Extension` renamed
   `Custom`; `ToolGate` / `InputGuard` run as extensions; encrypted
   reasoning opt-in for the Responses API. **Breaking for event consumers:**
   every message now gets its `MessageStart` / `MessageEnd` (a cancel during

@@ -268,9 +268,16 @@ fn policy_recipe(agent: Agent) -> Agent {
     agent
 }
 
+// `enable_live` is native-only; the rest of the recipe runs anywhere.
+#[cfg(feature = "native")]
 #[allow(dead_code)]
-fn budget_recipe(mut agent: Agent) -> Agent {
-    yoagent::provider::prices::enable_bundled(); // pricing is opt-in since 0.25
+async fn budget_recipe(mut agent: Agent) -> Agent {
+    use yoagent::provider::{prices, PriceSource};
+
+    let live = prices::enable_live(&PriceSource::ModelsDev).await; // one request
+    if live.is_unavailable() {
+        eprintln!("no prices: this run has no budget"); // the fetch failed
+    }
     let config = ModelConfig::claude_sonnet_5();
     if let Some(budget) = Budget::for_model(2.00, &config) {
         // None when unpriced
@@ -365,6 +372,10 @@ fn prose_names() {
     let _ = ModelConfig::bedrock_anthropic_id;
     let _ = |c: ModelConfig| c.with_accepts_sampling_params(false);
     let _ = |e: yoagent::provider::prices::PriceEntry| e.with_limits(1, 1);
+    let _ = yoagent::provider::ModelLimits::of;
+    let _ = yoagent::provider::prices::global::install_override;
+    let _ = yoagent::provider::PriceTable::from_json_str;
+    let _ = |a: &mut Agent| a.reprice();
     let _ = |c: ModelConfig| c.with_image_input(false);
     #[cfg(feature = "native")]
     let _ = |t: yoagent::tools::ReadFileTool| t.with_max_image_bytes(1);

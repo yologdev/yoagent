@@ -1,14 +1,20 @@
-//! Nothing is priced until the process opts in (0.25).
+//! yoagent bundles no prices: nothing is priced until the process installs
+//! a table. Limits are bundled and apply either way.
 //!
 //! Its own test binary with a single test: it asserts on the process-wide
 //! price table before anything installs a layer.
 
 use yoagent::extension::Budget;
 use yoagent::provider::mock::MockResponse;
-use yoagent::provider::prices::{self, global};
-use yoagent::provider::{MockProvider, ModelConfig, PriceTable};
+use yoagent::provider::prices::global;
+use yoagent::provider::{MockProvider, ModelConfig, ModelLimits, PriceTable};
 use yoagent::types::Usage;
 use yoagent::Agent;
+
+/// The test fixture: plausible rates, not shipped as data.
+fn fixture() -> PriceTable {
+    PriceTable::from_json_str(include_str!("fixtures/prices.json")).unwrap()
+}
 
 fn usage() -> Usage {
     Usage {
@@ -21,28 +27,36 @@ fn usage() -> Usage {
 }
 
 #[tokio::test]
-async fn nothing_is_priced_until_the_process_opts_in() {
-    // A developer's YOAGENT_PRICES would be an opt-in of its own.
+async fn nothing_is_priced_until_the_process_installs_a_table() {
+    // A developer's YOAGENT_PRICES would be a table of its own.
     global::clear_override();
 
     assert!(!global::pricing_enabled());
-    assert!(!global::is_bundled_enabled());
     assert!(global::resolved().is_empty());
-    for config in [
-        ModelConfig::claude_sonnet_5(),
-        ModelConfig::gpt_5_5(),
-        ModelConfig::anthropic("claude-opus-5", "Opus"),
-        ModelConfig::deepseek("deepseek-v4-pro", "DeepSeek"),
-    ] {
+    // Every preset and every generic constructor: no cost anywhere.
+    for config in ModelConfig::presets() {
         assert!(config.cost.is_none(), "{} is priced", config.id);
     }
+    for config in [
+        ModelConfig::anthropic("claude-opus-5", "Opus"),
+        ModelConfig::deepseek("deepseek-v4-pro", "DeepSeek"),
+        ModelConfig::meta("muse-spark-1.3", "Muse"),
+    ] {
+        assert!(config.cost.is_none(), "{} is priced", config.id);
+        assert!(config.reprice().cost.is_none());
+    }
     assert!(Budget::for_model(1.0, &ModelConfig::claude_sonnet_5()).is_none());
-    // Limits are not prices: the snapshot's apply with pricing off.
+    // Limits are not prices: the bundled ones apply with nothing installed.
     let unpriced = ModelConfig::anthropic("claude-opus-4-6", "x");
     assert!(unpriced.cost.is_none());
     assert_eq!(
         (unpriced.context_window, unpriced.max_tokens),
         (1_000_000, 64_000)
+    );
+    let limits = ModelLimits::of("anthropic", "claude-opus-4-6").unwrap();
+    assert_eq!(
+        (limits.context_window, limits.max_output),
+        (1_000_000, 128_000)
     );
 
     // A run on a default-built preset reports its spend as unpriced.
@@ -55,30 +69,29 @@ async fn nothing_is_priced_until_the_process_opts_in() {
     assert_eq!(agent.session_cost_usd(), None);
     assert_eq!(agent.total_cost_usd(), None);
 
-    // The offline opt-in prices configs built afterwards, and says what
-    // changed: every snapshot entry, from unpriced.
-    let changes = prices::enable_bundled();
-    assert_eq!(changes.len(), PriceTable::builtin().len());
+    // A table the process installs prices configs built afterwards, and
+    // says what changed: every entry, from unpriced.
+    let table = fixture();
+    let changes = global::install_fetched(table.clone());
+    assert_eq!(changes.len(), table.len());
     assert!(changes.iter().all(|c| c.before.is_none()));
-    assert!(global::pricing_enabled() && global::is_bundled_enabled());
-    assert_eq!(global::resolved(), PriceTable::builtin());
+    assert!(global::pricing_enabled());
+    assert_eq!(global::resolved(), table);
     assert_eq!(
         ModelConfig::claude_sonnet_5().cost,
-        PriceTable::builtin().cost("anthropic", "claude-sonnet-5")
+        table.cost("anthropic", "claude-sonnet-5")
     );
     assert!(Budget::for_model(1.0, &ModelConfig::claude_sonnet_5()).is_some());
-    // Idempotent.
-    assert!(prices::enable_bundled().is_empty());
 
-    // A config built before the opt-in keeps `None` until repriced.
+    // A config built before the install keeps `None` until repriced.
     assert!(early.cost.is_none());
     assert_eq!(
         early.reprice().cost,
-        PriceTable::builtin().cost("anthropic", "claude-sonnet-5")
+        table.cost("anthropic", "claude-sonnet-5")
     );
 
-    // And off again.
-    global::clear_bundled();
+    // And off again: there is no layer underneath.
+    global::clear_fetched();
     assert!(!global::pricing_enabled());
     assert!(ModelConfig::claude_sonnet_5().cost.is_none());
 }

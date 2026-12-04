@@ -773,7 +773,6 @@ impl LlmCompaction {
     /// Re-price the summarization model against the process-wide price
     /// table now — [`ModelConfig::reprice`] on its config — for a strategy
     /// built before
-    /// [`prices::enable_bundled`](crate::provider::prices::enable_bundled),
     /// `prices::enable_live`,
     /// [`global::install_override`](crate::provider::prices::global::install_override)
     /// or [`global::install_fetched`](crate::provider::prices::global::install_fetched).

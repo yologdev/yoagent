@@ -67,13 +67,13 @@ let both = DecisionModel::jev().or(DecisionModel::local("http://localhost:8000")
 
 | Preset | Endpoint | Key (read at call time) | Model | Priced |
 |---|---|---|---|---|
-| `jev()` | `https://api.typesafe.ai/v1/systemone` (or `TYPESAFE_BASE_URL`) | `TYPESAFE_API_KEY` | `jev-latest` | after an opt-in (see [Pricing](#pricing)), by the reported version — only while the base URL is TypeSafe's host |
+| `jev()` | `https://api.typesafe.ai/v1/systemone` (or `TYPESAFE_BASE_URL`) | `TYPESAFE_API_KEY` | `jev-latest` | when your price table lists it (see [Pricing](#pricing)), by the reported version — only while the base URL is TypeSafe's host |
 | `jev_opencode()` | `https://opencode.ai/zen/v1/systemone` | `OPENCODE_API_KEY` | `jev-1.13` | unpriced (a gateway) |
 | `jev_opencode_free()` | same | `OPENCODE_API_KEY` | `jev-1.13-free` | unpriced |
 | `local(url)` | `{url}/v1/systemone` | none | `jev-latest` | $0 |
-| `clef(account_id)` | `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/cloudflare/clef` | `CLOUDFLARE_API_TOKEN`, then `CLOUDFLARE_AUTH_TOKEN` | `clef` | after an opt-in (see [Pricing](#pricing)), by the reported model id |
+| `clef(account_id)` | `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/cloudflare/clef` | `CLOUDFLARE_API_TOKEN`, then `CLOUDFLARE_AUTH_TOKEN` | `clef` | when your price table lists it (see [Pricing](#pricing)), by the reported model id |
 | `clef_flash(account_id)` | same, `…/@cf/cloudflare/clef-flash` | same | `clef-flash` | same |
-| `gpt_6_luna()` | `https://api.openai.com/v1/decisions` | `OPENAI_API_KEY` | `gpt-6-luna` | after an opt-in (see [Pricing](#pricing)), by the reported model id — only while the host is `api.openai.com` |
+| `gpt_6_luna()` | `https://api.openai.com/v1/decisions` | `OPENAI_API_KEY` | `gpt-6-luna` | when your price table lists it (see [Pricing](#pricing)), by the reported model id — only while the host is `api.openai.com` |
 | `from_openai_backend(backend, id)` | as `gpt_6_luna`, with your `OpenAiDecisionBackend` settings (base URL, key, `safety_identifier`) | as `gpt_6_luna` | `id` | as `gpt_6_luna` |
 | `logprobs(url, id)` | `{url}/chat/completions` (`/v1` added to a bare host) | none unless `with_api_key` | `id` | $0 on a loopback host, otherwise unpriced |
 | `from_logprob_backend(backend, id)` | as `logprobs`, with your `LogprobBackend` settings | as `logprobs` | `id` | as `logprobs` |
@@ -869,38 +869,53 @@ API.
 
 ## Pricing
 
-Like chat models, the decision presets are **unpriced until the process opts
-in** to prices — `yoagent::provider::prices::enable_bundled()` (offline) or
-`prices::enable_live(..)` (native); see
-[Model Pricing](pricing.md#enabling-pricing). Free handles need no opt-in:
-`local()` and a loopback `logprobs()` are always $0, and `with_cost` sets a
-price of your own.
+yoagent bundles no prices, and models.dev lists none of the decision models.
+So the decision presets are **unpriced unless your own price table lists
+their key** (`prices::global::install_override(..)` or `YOAGENT_PRICES`; see
+[Model Pricing](pricing.md#enabling-pricing)), or you set a rate on the
+handle with `with_cost`. `local()` and a loopback `logprobs()` are always $0.
 
-The bundled `prices.json` carries `cloudflare/clef` (input $0.24 per million) and
-`cloudflare/clef-flash` (input $0.09 per million); Workers AI lists no output
-price for them, recorded as $0. `clef()` / `clef_flash()` price each
-evaluation by the model id the response reports (an `@cf/cloudflare/` prefix
-is ignored) while requests go to `api.cloudflare.com`; once prices are
-enabled, an id missing from the table is unpriced, with a warning logged once. These are list prices:
-Cloudflare bills Workers AI in neurons, with a daily free allocation, so the
-bill can be lower.
+| Preset | Price key |
+|--------|-----------|
+| `jev()` | `typesafe/<reported id>`, e.g. `typesafe/jev-1.13.0` |
+| `clef(..)` / `clef_flash(..)` | `cloudflare/clef` / `cloudflare/clef-flash` |
+| `gpt_6_luna()` | `openai-decisions/gpt-6-luna` |
 
-`prices.json` also carries `typesafe/jev-1.13.0` (input $0.042 per million, output
-$0.00). `DecisionModel::jev()` prices each evaluation by the **versioned id
-the API reports**, and only while its base URL is TypeSafe's own host: an
-alias, an unlisted version, or a `TYPESAFE_BASE_URL` pointing elsewhere is
-unpriced (`None`), never guessed. The runtime price layers
-(`install_override`, `YOAGENT_PRICES`) apply as for chat models. models.dev
-does not list TypeSafe, so the price audit records the entry as explicitly
-absent upstream.
+An example table (example numbers: check each vendor's page and keep them
+current yourself):
 
-`prices.json` carries `openai-decisions/gpt-6-luna` (input $0.10 per million;
-output free) — its own provider key, because a decision is billed at its own
-rate, not at chat `gpt-6-luna`'s. OpenAI bills only input tokens (cached input
-included; no cache-read, cache-write or output charges). `gpt_6_luna()` prices
-each evaluation by the model id the response reports while requests go to
-`api.openai.com`; any other host, or an unlisted id, is unpriced. OpenAI's
-regional-processing and long-context multipliers are not modelled.
+```rust
+use yoagent::provider::{prices::global, PriceTable};
+
+let _ = global::install_override(PriceTable::from_json_str(r#"{
+  "schema": 1, "providers": {
+    "cloudflare": { "clef": { "input": 0.24, "output": 0.0 },
+                    "clef-flash": { "input": 0.09, "output": 0.0 } },
+    "typesafe": { "jev-1.13.0": { "input": 0.042, "output": 0.0 } },
+    "openai-decisions": { "gpt-6-luna": { "input": 0.1, "output": 0.0 } } } }"#)?);
+```
+
+`clef()` / `clef_flash()` price each evaluation by the model id the response
+reports (an `@cf/cloudflare/` prefix is ignored) while requests go to
+`api.cloudflare.com`. Workers AI lists a price for input tokens only. A rate
+per token is the list price: Cloudflare bills Workers AI in neurons, with a
+daily free allocation, so the bill can be lower.
+
+`DecisionModel::jev()` prices each evaluation by the **versioned id the API
+reports**, and only while its base URL is TypeSafe's own host: an alias, an
+unlisted version, or a `TYPESAFE_BASE_URL` pointing elsewhere is unpriced
+(`None`), never guessed.
+
+`gpt_6_luna()` uses its own provider key, `openai-decisions`, because a
+decision is billed at its own rate, not at chat `gpt-6-luna`'s. OpenAI bills
+only input tokens (cached input included; no cache-read, cache-write or
+output charges). It prices each evaluation by the model id the response
+reports while requests go to `api.openai.com`; any other host, or an unlisted
+id, is unpriced. OpenAI's regional-processing and long-context multipliers
+are not modelled.
+
+While any price is installed, an id missing from the table is unpriced, with
+a warning logged once.
 
 ## Testing
 

@@ -135,7 +135,8 @@ fn models_dev_fixture_maps_into_our_schema() {
     let gemini = t.cost("google", "gemini-2.5-pro").unwrap();
     assert_eq!(gemini.context_tiers[0].above_prompt_tokens, 200_000);
     // DeepSeek bills by time of day: never taken from models.dev (it lists
-    // the off-peak rate), so the snapshot's peak rate stands.
+    // the off-peak rate). It stays unpriced until the caller's own table
+    // states the rate to bill at.
     assert!(t.cost("deepseek", "deepseek-v4-pro").is_none());
     assert!(t.cost("deepseek", "deepseek-flash").is_none());
     // alibaba is our qwen.
@@ -148,14 +149,14 @@ fn models_dev_fixture_maps_into_our_schema() {
     assert!(t.cost("poe", "cerebras/qwen3-32b-cs").is_none());
     assert_eq!(t.len(), 22);
 
-    // Against the built-in data: every overlapping model agrees as billed
-    // (gpt-5.5's implicit cache_write equals its explicit input-rate one), so
-    // only new models are reported.
-    // (Mistral Large 4 agrees too: both carry its 2026-10-30 rate.)
-    // The one exception is Gemini 3.6 Flash: models.dev lists Google's
-    // half-price promotion, the snapshot the regular rate it returns to
-    // (`PROMO_IS_HALF_REGULAR` in the price audit).
-    let changes = t.changes_from(&PriceTable::builtin());
+    // `changes_from` another table (the test fixture, which states the same
+    // rates for the models both list): every overlapping model agrees as
+    // billed (gpt-5.5's implicit cache_write equals the fixture's explicit
+    // input-rate one), so only models the fixture lacks are reported.
+    // The one exception is Gemini 3.6 Flash: the slice has Google's
+    // half-price promotion, the fixture the regular rate.
+    let fixture = PriceTable::from_json_str(include_str!("fixtures/prices.json")).unwrap();
+    let changes = t.changes_from(&fixture);
     let promo: Vec<_> = changes
         .iter()
         .filter(|c| c.before.is_some())
@@ -183,7 +184,7 @@ fn models_dev_fixture_maps_into_our_schema() {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
     );
-    // A model the snapshot lacks is reported as new.
+    // A model the other table lacks is reported as new.
     assert!(changes
         .iter()
         .any(|c| c.provider == "google" && c.model == "gemini-2.5-pro"));
@@ -248,13 +249,18 @@ fn models_dev_provider_keys_are_renamed() {
         .is_some());
 }
 
-/// A built-in model models.dev describes in a way this crate cannot map is
-/// named in a warning — it silently keeps its built-in price otherwise.
+/// A model this crate has a named preset or bundled limits for, which
+/// models.dev describes in a way this crate cannot map, is named in a
+/// warning — it would silently stay unpriced otherwise.
 #[test]
-fn skipping_a_builtin_model_is_named_in_a_warning() {
+fn skipping_a_preset_model_is_named_in_a_warning() {
     let _g = exclusive();
+    // `claude-opus-5` has a preset; `claude-opus-4-7` only bundled limits;
+    // `claude-nobody-knows` neither.
     let doc = r#"{"anthropic": {"models": {
         "claude-opus-5": {"cost": {"input": 5, "output": 25, "per_request": 0.01}},
+        "claude-opus-4-7": {"cost": {"input": 5, "output": 25, "per_request": 0.01}},
+        "claude-nobody-knows": {"cost": {"input": 5, "output": 25, "per_request": 0.01}},
         "claude-sonnet-5": {"cost": {"input": 2, "output": 10}}}}}"#;
     let logs = CapturedLogs::default();
     let report = {
@@ -263,14 +269,20 @@ fn skipping_a_builtin_model_is_named_in_a_warning() {
         PriceTable::from_models_dev_json_report(doc).unwrap()
     };
     assert_eq!(report.table.len(), 1);
-    assert_eq!(report.skipped.len(), 1);
+    // Every skipped model is in the report, known by name or not.
+    assert_eq!(report.skipped.len(), 3);
     let warns = logs.warns();
     assert_eq!(warns.len(), 1, "{warns:?}");
-    assert!(warns[0].contains("anthropic/claude-opus-5"), "{warns:?}");
+    assert!(warns[0].contains("anthropic/claude-opus-5 ("), "{warns:?}");
+    assert!(
+        warns[0].contains("anthropic/claude-opus-4-7 ("),
+        "{warns:?}"
+    );
+    assert!(!warns[0].contains("claude-nobody-knows"), "{warns:?}");
     assert!(warns[0].contains("per_request"), "{warns:?}");
 
-    // Positive control: a model the built-in data does not list is skipped
-    // quietly (it is still in the report).
+    // Positive control: with no model this crate knows by name among the
+    // skipped, nothing is logged (they are still in the report).
     let quiet = CapturedLogs::default();
     let report = {
         let _log =
@@ -375,21 +387,12 @@ async fn http_errors_timeouts_and_refused_connections_are_reported() {
 fn source_urls() {
     let _g = exclusive();
     assert_eq!(PriceSource::ModelsDev.url(), "https://models.dev/api.json");
-    assert!(PriceSource::YoagentMain
-        .url()
-        .starts_with("https://raw.githubusercontent.com/yologdev/yoagent/main/"));
-}
-
-/// The file `PriceSource::YoagentMain` serves is this crate's own data file:
-/// the path after `/main/` in the URL must exist here and parse.
-#[test]
-fn the_yoagent_main_url_names_the_checked_in_file() {
-    let _g = exclusive();
-    let url = PriceSource::YoagentMain.url();
-    let (_, rel) = url.split_once("/main/").expect("a /main/ URL");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-    assert!(path.exists(), "{} does not exist", path.display());
-    assert_eq!(PriceTable::from_path(&path).unwrap(), PriceTable::builtin());
+    for source in [
+        PriceSource::ModelsDevAt("https://mirror.example/api.json".into()),
+        PriceSource::Url("https://mirror.example/api.json".into()),
+    ] {
+        assert_eq!(source.url(), "https://mirror.example/api.json");
+    }
 }
 
 #[tokio::test]
@@ -460,19 +463,19 @@ async fn an_expired_cache_is_refetched_and_rewritten() {
 }
 
 #[tokio::test]
-async fn offline_falls_back_to_the_stale_cache_then_builtin() {
+async fn offline_falls_back_to_the_stale_cache_then_has_no_prices() {
     let _g = serial().await;
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("prices.json");
     let down = serve("/prices.json", ResponseTemplate::new(500)).await;
     let source = url_source(&down);
 
-    // No cache: built-in, with the fetch error.
+    // No cache: no prices (an empty table), with the fetch error.
     let got = PriceTable::fetch_cached(&source, &cache, opts(Duration::ZERO, Duration::MAX)).await;
     assert!(
         matches!(
             got.origin,
-            PriceOrigin::Builtin {
+            PriceOrigin::Unavailable {
                 fetch_error: PriceError::Http { status: 500, .. },
                 ..
             }
@@ -480,10 +483,11 @@ async fn offline_falls_back_to_the_stale_cache_then_builtin() {
         "{:?}",
         got.origin
     );
-    assert_eq!(got.table, PriceTable::builtin());
+    assert!(got.table.is_empty(), "there is no fallback table");
+    assert!(got.origin.is_unavailable());
     assert!(!cache.exists(), "a failed fetch must not write a cache");
 
-    // An expired cache beats built-in.
+    // An expired cache beats nothing.
     write_cache(&cache, &source, FETCHED);
     let got = PriceTable::fetch_cached(&source, &cache, opts(Duration::ZERO, Duration::MAX)).await;
     assert!(
@@ -500,10 +504,11 @@ async fn offline_falls_back_to_the_stale_cache_then_builtin() {
     );
     assert_eq!(got.table, PriceTable::from_json_str(FETCHED).unwrap());
 
-    // Too old for `max_stale`: not used, built-in instead.
+    // Too old for `max_stale`: not used, so there are no prices.
     set_mtime(&cache, std::time::SystemTime::now() - 10 * DAY);
     let got = PriceTable::fetch_cached(&source, &cache, opts(Duration::ZERO, 7 * DAY)).await;
-    assert!(got.origin.is_builtin(), "{:?}", got.origin);
+    assert!(got.origin.is_unavailable(), "{:?}", got.origin);
+    assert!(got.table.is_empty());
     assert!(got.origin.fetch_error().is_some());
     // Positive control: within the bound, the same file is used.
     let got = PriceTable::fetch_cached(&source, &cache, opts(Duration::ZERO, 14 * DAY)).await;
@@ -515,7 +520,7 @@ async fn offline_falls_back_to_the_stale_cache_then_builtin() {
     // A corrupt cache is reported, not fatal.
     std::fs::write(&cache, "not json").unwrap();
     let got = PriceTable::fetch_cached(&source, &cache, opts(DAY, Duration::MAX)).await;
-    assert!(got.origin.is_builtin());
+    assert!(got.origin.is_unavailable());
     assert!(
         matches!(got.cache_problem, Some(CacheProblem::Invalid { .. })),
         "{:?}",
@@ -579,7 +584,7 @@ async fn a_future_mtime_is_treated_as_expired() {
     write_cache(&cache, &source, FETCHED);
     set_mtime(&cache, future);
     let got = PriceTable::fetch_cached(&source, &cache, opts(year, year)).await;
-    assert!(got.origin.is_builtin());
+    assert!(got.origin.is_unavailable());
     let got = PriceTable::fetch_cached(&source, &cache, opts(year, Duration::MAX)).await;
     assert!(
         matches!(got.origin, PriceOrigin::StaleCache { age: None, .. }),
@@ -726,7 +731,7 @@ async fn an_unreadable_cache_is_reported() {
             let _log =
                 tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
             let got = PriceTable::fetch_cached(&source, &cache, opts(DAY, DAY)).await;
-            assert!(got.origin.is_builtin());
+            assert!(got.origin.is_unavailable());
             let logged = logs
                 .warns()
                 .iter()
@@ -789,4 +794,76 @@ async fn a_cached_models_dev_table_never_brings_back_off_peak_deepseek() {
     write_cache(&cache, &mine, old);
     let got = PriceTable::fetch_cached(&mine, &cache, opts(DAY, DAY)).await;
     assert!(got.table.cost("deepseek", "deepseek-flash").is_some());
+}
+
+/// `PriceSource::ModelsDev` against the live document: the mapper must still
+/// understand models.dev's schema — it maps thousands of models, and every
+/// model this crate has a named preset for — so a process that calls
+/// `prices::enable_live` is not silently handed a near-empty table.
+///
+/// ```text
+/// cargo test --all-features --test price_fetch_test -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "network: fetches models.dev; run before a release"]
+async fn models_dev_source_still_maps() {
+    /// Presets models.dev does not list (or lists in a way the mapping
+    /// skips), each with why. Empty unless needed.
+    const NOT_UPSTREAM: &[(&str, &str, &str)] = &[];
+
+    let _g = serial().await;
+    let report = PriceTable::fetch_with(&PriceSource::ModelsDev, FetchOptions::new())
+        .await
+        .unwrap_or_else(|e| panic!("PriceSource::ModelsDev: {e}"));
+    let fetched = report.table;
+    println!(
+        "models.dev mapped {} entries, skipped {}",
+        fetched.len(),
+        report.skipped.len()
+    );
+    assert!(
+        fetched.len() >= 1000,
+        "only {} models mapped — has models.dev's schema changed?",
+        fetched.len()
+    );
+    // Time-of-day-priced providers are skipped by the mapping on purpose
+    // (an off-peak rate must not be billed all day), and must stay so.
+    let deepseek: Vec<&str> = fetched
+        .iter()
+        .filter(|(p, _, _)| *p == "deepseek")
+        .map(|(_, m, _)| m)
+        .collect();
+    assert!(
+        deepseek.is_empty(),
+        "the models.dev mapping took DeepSeek's off-peak rates: {deepseek:?}"
+    );
+    let mut missing = Vec::new();
+    for preset in ModelConfig::presets() {
+        let (p, m) = (preset.provider.as_str(), preset.id.as_str());
+        let excused = NOT_UPSTREAM.iter().find(|(ep, em, _)| *ep == p && *em == m);
+        match (fetched.entry(p, m), excused) {
+            (Some(entry), None) => println!(
+                "  {p}/{m}: input {} output {}",
+                entry.cost.input_per_million, entry.cost.output_per_million
+            ),
+            (Some(_), Some(_)) => {
+                panic!("{p}/{m} is excused in NOT_UPSTREAM but models.dev lists it: remove it")
+            }
+            (None, Some((_, _, why))) => println!("  {p}/{m}: not upstream ({why})"),
+            (None, None) => {
+                let skipped = report
+                    .skipped
+                    .iter()
+                    .find(|s| s.provider == p && s.model == m)
+                    .map_or("not listed".to_string(), |s| {
+                        format!("skipped: {}", s.reason)
+                    });
+                missing.push(format!("{p}/{m} ({skipped})"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "presets `prices::enable_live(&PriceSource::ModelsDev)` leaves unpriced: {missing:?}"
+    );
 }

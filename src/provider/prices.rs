@@ -1,38 +1,48 @@
-//! Model prices as data: the bundled `prices.json` snapshot, [`PriceTable`],
-//! the opt-in functions, runtime overrides ([`global`]) and live sources
-//! ([`PriceSource`]).
+//! Model prices as data: [`PriceTable`], the process-wide layers
+//! ([`global`]) and live sources ([`PriceSource`]).
 //!
-//! # Nothing is priced until you opt in
+//! # yoagent bundles no prices
 //!
-//! By default every constructor leaves [`ModelConfig::cost`] at `None`, so
-//! costs (`total_cost_usd()`, `Budget::for_model`, …) report *unpriced*.
-//! Opt in once, process-wide, **before** building configs:
-//!
-//! ```
-//! use yoagent::provider::prices;
-//! // Offline and reproducible: the snapshot compiled into this release.
-//! prices::enable_bundled();
-//! # prices::global::clear_bundled();
-//! ```
+//! Every constructor leaves [`ModelConfig::cost`] at `None`, so costs
+//! (`total_cost_usd()`, `Budget::for_model`, …) report *unpriced*, until the
+//! process installs a table. A rate compiled into a release goes stale and
+//! cannot notice, so this crate carries none. Install prices once,
+//! process-wide, **before** building configs:
 //!
 //! ```no_run
 //! # #[cfg(feature = "native")]
 //! # async fn run() {
 //! use yoagent::provider::{prices, PriceSource};
-//! // Live (native only): fetch models.dev now, over the bundled snapshot;
-//! // a failed fetch falls back to the snapshot and says so.
+//! // Live (native only): fetch models.dev now and install it. A failed
+//! // fetch installs nothing and says so.
 //! let live = prices::enable_live(&PriceSource::ModelsDev).await;
-//! if live.fell_back() { eprintln!("using the bundled snapshot"); }
+//! if live.is_unavailable() { eprintln!("no prices: costs will read as unpriced"); }
 //! # }
 //! ```
 //!
-//! A `YOAGENT_PRICES` file, [`global::install_override`] or
-//! [`global::install_fetched`] also opt in — for exactly the models they
-//! list. No pricing function makes a network request unless you call one
-//! that says it does.
+//! ```
+//! use yoagent::provider::{prices::global, ModelConfig, PriceTable};
+//! # global::clear_override(); // ignore a developer's YOAGENT_PRICES
+//! // Your own table (every target, offline): the rates you pay, kept by you.
+//! let _ = global::install_override(PriceTable::from_json_str(
+//!     r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5":
+//!         {"input": 1.8, "output": 9.0, "cache_read": 0.18, "cache_write": 2.25}}}}"#,
+//! )?);
+//! assert!(ModelConfig::claude_sonnet_5().cost.is_some());
+//! # global::clear_override();
+//! # Ok::<(), yoagent::provider::PriceError>(())
+//! ```
 //!
-//! The **bundled snapshot** lives in `src/provider/prices.json`, embedded
-//! at compile time (applied only when asked), keyed by [`ModelConfig::provider`] then [`ModelConfig::id`]:
+//! A `YOAGENT_PRICES` file is the same table without code. On wasm32 there
+//! is no `enable_live*`: install your own table, or fetch one with
+//! [`PriceTable::fetch`] and pass it to [`global::install_fetched`]. No
+//! pricing function makes a network request unless you call one that says
+//! it does.
+//!
+//! # The table format
+//!
+//! A table is JSON keyed by [`ModelConfig::provider`] then
+//! [`ModelConfig::id`]:
 //!
 //! ```json
 //! {
@@ -58,33 +68,35 @@
 //!
 //! # Limits
 //!
-//! A first-party constructor that looks a price up also takes the entry's
-//! limits for its context window and `max_tokens` (half of `max_output`, at
-//! most 64,000, and never below the provider's own default unless that
-//! exceeds `max_output`), so a model with no preset is not left on the
-//! provider's generic defaults. Unlike prices, the **bundled snapshot's
-//! limits always apply**, opted in or not: a wrong limit costs no more than
-//! the generic guess it replaces. A user table's limits win over the
-//! snapshot's, and the snapshot's (checked against the vendor) over a fetched
-//! table's, which only fill models the snapshot does not list; an entry
+//! Limits, unlike prices, **are bundled**: this crate carries the context
+//! window and most output tokens of the models listed in its
+//! `src/provider/limits.json`, and they apply whether or not any price is
+//! installed — a wrong limit costs no more than the generic guess it
+//! replaces. A first-party constructor takes a model's limits for its
+//! context window and `max_tokens` (half of `max_output`, at most 64,000,
+//! and never below the provider's own default unless that exceeds
+//! `max_output`), so a model with no preset is not left on the provider's
+//! generic defaults. A user table's limits win over the bundled ones, and
+//! the bundled ones (checked against the vendor) over a fetched table's,
+//! which only fill models the bundled data does not list; a table entry
 //! without limits passes to the next layer. A named preset sets its own
 //! limits after all of these, and limits are read when a config is built
 //! ([`ModelConfig::reprice`](crate::provider::ModelConfig::reprice) leaves
-//! them alone).
+//! them alone). [`ModelLimits::of`](crate::provider::ModelLimits::of) reads
+//! what a constructor would get.
 //!
 //! # Format evolution
 //!
 //! - A field that **changes what is billed** (a new rate, a new kind of tier)
 //!   must bump `schema`. An older release then rejects the file with
 //!   [`PriceError::UnsupportedSchema`] instead of billing without the field.
-//! - A **metadata-only** field (like `note`) must **not** bump `schema`, so
-//!   older releases keep reading this crate's published file. They parse
-//!   [`PriceSource::YoagentMain`] and the [`fetch_cached`](PriceTable::fetch_cached)
-//!   cache leniently: unknown fields are ignored, logged at `warn` and
-//!   returned to the caller. Everything else — [`PriceTable::from_json_str`],
-//!   [`PriceTable::from_path`], `YOAGENT_PRICES`, [`PriceSource::Url`] — is
-//!   usually maintained by hand and is strict: an unknown field is
-//!   [`PriceError::UnknownField`].
+//! - A **metadata-only** field (like `note`) must **not** bump `schema`. The
+//!   [`fetch_cached`](PriceTable::fetch_cached) cache, which a newer release
+//!   may have written, is parsed leniently: unknown fields are ignored,
+//!   logged at `warn` and returned to the caller. Everything else —
+//!   [`PriceTable::from_json_str`], [`PriceTable::from_path`],
+//!   `YOAGENT_PRICES`, [`PriceSource::Url`] — is usually maintained by hand
+//!   and is strict: an unknown field is [`PriceError::UnknownField`].
 //!
 //! A test pins the field set to [`PRICE_SCHEMA_VERSION`], so changing it
 //! without deciding which of the two it is fails CI.
@@ -96,12 +108,12 @@
 //! [`ModelConfig::google`], …, and the named presets built on them) look
 //! their `(provider, id)` up in the process-wide table when they build a
 //! config and get `Some` for a listed model, `None` otherwise — always
-//! `None` until something opted in. Gateways and custom endpoints
+//! `None` until a table is installed. Gateways and custom endpoints
 //! ([`ModelConfig::custom`], [`ModelConfig::openai_compat`],
 //! [`ModelConfig::local`], [`ModelConfig::ollama`], the OpenCode gateways)
 //! never look up: what they bill is not the vendor's list price.
 //!
-//! # Runtime overrides and precedence
+//! # Layers and precedence
 //!
 //! Constructors read a process-wide **resolved table** ([`global`]), built in
 //! layers, highest first:
@@ -111,14 +123,11 @@
 //! 2. the **fetched layer**: [`global::install_fetched`] or `enable_live*`,
 //!    from a live [`PriceSource`] (see its trust caveats) — nothing is
 //!    fetched unless you call `enable_live*`, [`PriceTable::fetch`] or
-//!    `PriceTable::fetch_cached`;
-//! 3. the **bundled snapshot** (`prices.json`), off until
-//!    [`enable_bundled`] or `enable_live*` turns it on
-//!    ([`global::clear_bundled`] turns it off).
+//!    `PriceTable::fetch_cached`.
 //!
 //! With no layer installed the table is empty and nothing is priced.
 //!
-//! Each layer replaces whole entries per `(provider, id)`. **Constructors
+//! The user layer replaces whole entries per `(provider, id)`. **Constructors
 //! resolve when they run**, so install prices before building configs, or
 //! re-price existing ones with [`ModelConfig::reprice`] (or
 //! `Agent::reprice` / `SubAgentTool::reprice`).
@@ -146,7 +155,7 @@ use super::model::{ContextTier, CostConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 mod fetch;
 pub mod global;
@@ -181,39 +190,17 @@ pub const PRICED_PROVIDERS: &[&str] = &[
     "meta",
 ];
 
-/// Price first-party constructors from the **bundled snapshot** — the
-/// `prices.json` compiled into this release — process-wide, offline and
-/// reproducible. Nothing is priced until you opt in (this, or
-/// [`enable_live`] / [`enable_live_cached`], or a user layer).
-///
-/// Affects configs built **after** the call (re-price others with
-/// [`ModelConfig::reprice`](crate::provider::ModelConfig::reprice)).
-/// Idempotent; works on every target. Returns every entry of the resolved
-/// table that changed (empty on a repeat call), including providers no
-/// constructor reads, such as decision-model prices without the `decision`
-/// feature. Undo with
-/// [`global::clear_bundled`].
-///
-/// ```
-/// use yoagent::provider::{prices, ModelConfig};
-/// prices::enable_bundled();
-/// assert!(ModelConfig::claude_sonnet_5().cost.is_some());
-/// # prices::global::clear_bundled();
-/// ```
-pub fn enable_bundled() -> Vec<PriceChange> {
-    global::enable(None)
-}
-
-/// What [`enable_live`] / [`enable_live_cached`] installed.
+/// What [`enable_live`] / [`enable_live_cached`] did.
 #[cfg(feature = "native")]
 #[cfg_attr(docsrs, doc(cfg(feature = "native")))]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[must_use = "a fetch that failed falls back to the bundled snapshot; check `fell_back()` or `origin`"]
+#[must_use = "a fetch that failed installs no prices; check `is_unavailable()` or `origin`"]
 pub struct LivePrices {
-    /// Where the prices came from. [`PriceOrigin::Builtin`] means the fetch
-    /// failed (see [`PriceOrigin::fetch_error`]) and only the bundled
-    /// snapshot was enabled — see [`fell_back`](Self::fell_back).
+    /// Where the prices came from. [`PriceOrigin::Unavailable`] means the
+    /// fetch failed (see [`PriceOrigin::fetch_error`]) with no usable cache,
+    /// and nothing was installed — see
+    /// [`is_unavailable`](Self::is_unavailable).
     pub origin: PriceOrigin,
     /// Every entry of the resolved table whose price changed (providers no
     /// constructor reads included), compared with the resolved table before
@@ -222,7 +209,7 @@ pub struct LivePrices {
     pub changes: Vec<PriceChange>,
     /// Models a models.dev source listed but could not be mapped.
     pub skipped: Vec<SkippedModel>,
-    /// Fields a lenient parse ignored.
+    /// Fields a lenient parse of the cache file ignored.
     pub ignored_fields: Vec<String>,
     /// A cache file that existed but could not be used
     /// ([`enable_live_cached`] only).
@@ -231,22 +218,24 @@ pub struct LivePrices {
 
 #[cfg(feature = "native")]
 impl LivePrices {
-    /// The fetch failed (and no usable cache existed): only the bundled
-    /// snapshot is in effect.
-    pub fn fell_back(&self) -> bool {
-        self.origin.is_builtin()
+    /// The fetch failed and no usable cache existed: this call installed
+    /// nothing. There is no fallback table — models stay unpriced (or keep
+    /// what an earlier call or your own table installed).
+    pub fn is_unavailable(&self) -> bool {
+        self.origin.is_unavailable()
     }
 }
 
 /// Price first-party constructors from a **live** source, process-wide:
 /// fetch `source` now (one request, [`DEFAULT_FETCH_TIMEOUT`]) and install
-/// it over the bundled snapshot. If the fetch fails, the bundled snapshot
-/// alone is enabled, logged at `warn` and reported as
-/// [`PriceOrigin::Builtin`] ([`LivePrices::fell_back`]).
+/// it as the fetched layer. If the fetch fails, **nothing is installed**:
+/// it is logged at `warn` and reported as [`PriceOrigin::Unavailable`]
+/// ([`LivePrices::is_unavailable`]). There is no bundled table to fall back
+/// to, so costs then read as unpriced unless your own table
+/// ([`global::install_override`], `YOAGENT_PRICES`) lists the model.
 ///
-/// The bundled snapshot stays underneath either way: the fetched table
-/// overrides it for every model it lists, and models it does not list (or
-/// could not map) keep the snapshot's price. Mind the trust caveats on
+/// A fetched table prices exactly the models it lists (and could map); a
+/// user layer wins for the models that lists. Mind the trust caveats on
 /// [`PriceSource`] — [`PriceSource::ModelsDev`] is community-maintained.
 ///
 /// This is the only network request pricing ever makes, and only because
@@ -258,7 +247,7 @@ impl LivePrices {
 /// use yoagent::provider::{prices, PriceSource};
 /// let live = prices::enable_live(&PriceSource::ModelsDev).await;
 /// if let Some(e) = live.origin.fetch_error() {
-///     eprintln!("price fetch failed ({e}); using the bundled snapshot");
+///     eprintln!("price fetch failed ({e}); costs will read as unpriced");
 /// }
 /// # }
 /// ```
@@ -270,7 +259,7 @@ pub async fn enable_live(source: &PriceSource) -> LivePrices {
             origin: PriceOrigin::Fetched {
                 cache_write_error: None,
             },
-            changes: global::enable(Some(report.table)),
+            changes: global::install_live(report.table),
             skipped: report.skipped,
             ignored_fields: report.ignored_fields,
             cache_problem: None,
@@ -279,11 +268,11 @@ pub async fn enable_live(source: &PriceSource) -> LivePrices {
             tracing::warn!(
                 url = source.url(),
                 error = %fetch_error,
-                "yoagent prices: fetch failed; falling back to the bundled snapshot"
+                "yoagent prices: fetch failed; no prices installed"
             );
             LivePrices {
-                origin: PriceOrigin::Builtin { fetch_error },
-                changes: global::enable(None),
+                origin: PriceOrigin::Unavailable { fetch_error },
+                changes: Vec::new(),
                 skipped: Vec::new(),
                 ignored_fields: Vec::new(),
                 cache_problem: None,
@@ -294,8 +283,9 @@ pub async fn enable_live(source: &PriceSource) -> LivePrices {
 
 /// [`enable_live`] through a cache file: [`PriceTable::fetch_cached`]
 /// (a fresh cache is used without a request; a failed fetch falls back to
-/// an expired cache within `max_stale`, then to the bundled snapshot), and
-/// the result installed over the bundled snapshot.
+/// an expired cache within `max_stale`), and the result installed as the
+/// fetched layer. With no fetch and no usable cache, nothing is installed
+/// ([`LivePrices::is_unavailable`]).
 ///
 /// ```no_run
 /// # async fn run() {
@@ -306,8 +296,8 @@ pub async fn enable_live(source: &PriceSource) -> LivePrices {
 ///     CacheOptions::new(), // refetch daily; offline, accept a week-old cache
 /// )
 /// .await;
-/// if live.fell_back() {
-///     eprintln!("no live prices; using the bundled snapshot");
+/// if live.is_unavailable() {
+///     eprintln!("no live prices and no cache; costs will read as unpriced");
 /// }
 /// # }
 /// ```
@@ -319,9 +309,13 @@ pub async fn enable_live_cached(
     options: CacheOptions,
 ) -> LivePrices {
     let cached = PriceTable::fetch_cached(source, cache_path, options).await;
-    let fetched = (!cached.origin.is_builtin()).then_some(cached.table);
+    let changes = if cached.origin.is_unavailable() {
+        Vec::new()
+    } else {
+        global::install_live(cached.table)
+    };
     LivePrices {
-        changes: global::enable(fetched),
+        changes,
         origin: cached.origin,
         skipped: cached.skipped,
         ignored_fields: cached.ignored_fields,
@@ -329,8 +323,69 @@ pub async fn enable_live_cached(
     }
 }
 
-/// The built-in data, embedded at compile time.
-const BUILTIN_JSON: &str = include_str!("prices.json");
+/// The bundled-price API was removed without deprecated shims (a no-op
+/// `enable_bundled` that priced nothing would be worse than a compile
+/// error). These doctests keep it removed: each block must fail to compile.
+///
+/// ```compile_fail,E0425
+/// yoagent::provider::prices::enable_bundled();
+/// ```
+/// ```compile_fail,E0599
+/// let _ = yoagent::provider::PriceTable::builtin();
+/// ```
+/// ```compile_fail,E0425
+/// yoagent::provider::prices::global::clear_bundled();
+/// ```
+/// ```compile_fail,E0425
+/// let _ = yoagent::provider::prices::global::is_bundled_enabled();
+/// ```
+/// ```compile_fail,E0599
+/// let _ = yoagent::provider::PriceSource::YoagentMain;
+/// ```
+/// ```compile_fail,E0599
+/// let _ = |origin: yoagent::provider::PriceOrigin| origin.is_builtin();
+/// ```
+/// ```compile_fail,E0599
+/// let _ = |live: yoagent::provider::LivePrices| live.fell_back();
+/// ```
+///
+/// Positive control: the same shapes with what replaced them compile.
+///
+/// ```
+/// use yoagent::provider::{prices::global, ModelLimits, PriceOrigin, PriceSource, PriceTable};
+/// let _ = global::install_override;
+/// let _ = PriceTable::new();
+/// let _ = global::clear_fetched;
+/// let _ = global::pricing_enabled();
+/// let _ = PriceSource::ModelsDev;
+/// let _ = |origin: PriceOrigin| origin.is_unavailable();
+/// let _ = ModelLimits::of;
+/// # #[cfg(feature = "native")]
+/// let _ = |live: yoagent::provider::LivePrices| live.is_unavailable();
+/// ```
+#[cfg(doctest)]
+#[allow(dead_code)]
+struct RemovedBundledPriceApi;
+
+/// Install the test fixture `tests/fixtures/prices.json` as the fetched
+/// layer, once per process: what this crate's unit tests call when they
+/// need a priced config. Never cleared — the unit-test binary is shared, so
+/// no test may remove a global layer.
+#[cfg(test)]
+pub(crate) fn enable_test_prices() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = global::install_fetched(test_prices());
+    });
+}
+
+/// The test fixture `tests/fixtures/prices.json`, parsed: plausible rates
+/// for tests, not maintained and not shipped as data.
+#[cfg(test)]
+pub(crate) fn test_prices() -> PriceTable {
+    PriceTable::from_json_str(include_str!("../../tests/fixtures/prices.json"))
+        .expect("tests/fixtures/prices.json parses")
+}
 
 /// Why price data was rejected, or could not be fetched.
 ///
@@ -456,8 +511,8 @@ pub struct PriceEntry {
     pub cost: CostConfig,
     /// The vendor charges nothing extra for cache writes and the entry
     /// states `cache_write` explicitly as the input rate. Validated: every
-    /// band's `cache_write` must equal its `input`. The price audit uses it to
-    /// accept an entry whose `cache_write` models.dev does not list.
+    /// band's `cache_write` must equal its `input`. Metadata for whoever
+    /// audits the table against a source that does not list `cache_write`.
     pub cache_write_at_input: bool,
     /// A caveat — a rate the vendor page does not itself state, a tier that is
     /// deliberately not modelled.
@@ -469,12 +524,13 @@ pub struct PriceEntry {
     /// against `source`.
     pub verified: Option<String>,
     /// Set only when models.dev genuinely lacks this model: why, and the date
-    /// that was checked. The price audit otherwise treats absence as drift.
+    /// that was checked. Metadata for whoever audits the table.
     pub absent_upstream: Option<String>,
     /// The model's context window in tokens, when the entry states it.
     /// First-party constructors apply it (a named
-    /// [preset](crate::provider::ModelConfig::preset) then sets its own); the
-    /// bundled snapshot's limits apply whether or not pricing is enabled.
+    /// [preset](crate::provider::ModelConfig::preset) then sets its own); see
+    /// [`ModelLimits::of`](crate::provider::ModelLimits::of) for the order
+    /// when this crate's bundled limits also list the model.
     /// Always set together with [`max_output`](Self::max_output).
     pub context_window: Option<u32>,
     /// The most output tokens the model writes in one response, when the
@@ -661,8 +717,8 @@ fn is_iso_date(s: &str) -> bool {
 /// Prices keyed by provider, then model id.
 ///
 /// Parse one with [`from_json_str`](Self::from_json_str) or
-/// [`from_path`](Self::from_path), start from [`builtin`](Self::builtin), and
-/// combine with [`layered`](Self::layered). Every way in goes through
+/// [`from_path`](Self::from_path), build one with [`new`](Self::new) and
+/// [`insert`](Self::insert), and combine with [`layered`](Self::layered). Every way in goes through
 /// [`insert`](Self::insert), which calls [`PriceEntry::validate`]; `schema`
 /// must be [`PRICE_SCHEMA_VERSION`]. [`from_json_str`](Self::from_json_str)
 /// and [`from_path`](Self::from_path) reject unknown fields as
@@ -681,13 +737,6 @@ impl PriceTable {
     /// An empty table.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// The bundled snapshot compiled into this release
-    /// (`src/provider/prices.json`), as a value. Reading it installs
-    /// nothing: [`enable_bundled`] does.
-    pub fn builtin() -> PriceTable {
-        builtin_ref().clone()
     }
 
     /// Parse and validate a table in this crate's JSON format, **strictly**:
@@ -1005,16 +1054,6 @@ fn effective(c: &CostConfig) -> CostConfig {
     e
 }
 
-/// The parsed built-in table. The data is checked by this crate's tests, so
-/// a parse failure is a build defect, not a runtime condition.
-fn builtin_ref() -> &'static PriceTable {
-    static BUILTIN: OnceLock<PriceTable> = OnceLock::new();
-    BUILTIN.get_or_init(|| {
-        PriceTable::from_json_str(BUILTIN_JSON)
-            .unwrap_or_else(|e| panic!("yoagent's built-in prices.json is invalid: {e}"))
-    })
-}
-
 // ---- wire format ---------------------------------------------------------
 
 fn is_zero(v: &f64) -> bool {
@@ -1030,8 +1069,10 @@ fn is_false(v: &bool) -> bool {
 pub(crate) enum Strictness {
     /// [`PriceError::UnknownField`]: input people maintain by hand.
     Strict,
-    /// Ignored, logged and returned: this crate's published file and caches
-    /// of it, which a newer release may have written.
+    /// Ignored, logged and returned: cache files, which a newer release may
+    /// have written. Only the native cache reader (and tests) parse this
+    /// way.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     Lenient,
 }
 
@@ -1268,10 +1309,11 @@ mod tests {
         PriceTable::parse(json, Strictness::Lenient, None)
     }
 
+    /// A real-sized table (the test fixture) parses and round-trips.
     #[test]
-    fn builtin_parses_and_round_trips() {
-        let t = PriceTable::builtin();
-        assert!(t.len() >= 13, "built-in table has {} entries", t.len());
+    fn a_full_table_parses_and_round_trips() {
+        let t = test_prices();
+        assert!(t.len() >= 13, "the fixture has {} entries", t.len());
         let back = PriceTable::from_json_str(&t.to_json()).unwrap();
         assert_eq!(back, t);
     }
@@ -1427,7 +1469,7 @@ mod tests {
     /// a decision, and this test forces it: add the new set under a new
     /// version (billing field — also bump `PRICE_SCHEMA_VERSION`), or extend
     /// the current version's set (metadata only — older releases ignore it
-    /// in this crate's published file).
+    /// in a cache file).
     #[test]
     fn wire_fields_are_pinned_to_the_schema_version() {
         type Fields = (
@@ -1547,7 +1589,7 @@ mod tests {
 
     #[test]
     fn layered_replaces_per_model_and_keeps_the_rest() {
-        let base = PriceTable::builtin();
+        let base = test_prices();
         let over = PriceTable::from_json_str(
             r#"{"schema": 1, "providers": {
                 "anthropic": {"claude-sonnet-5": {"input": 1.8, "output": 9}},

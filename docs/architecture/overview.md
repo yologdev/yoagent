@@ -117,7 +117,8 @@ yoagent/
 │   │   ├── turn_hook.rs        # TurnHookProvider
 │   │   ├── tool_args.rs        # Tool-argument parsing
 │   │   ├── prices.rs           # PriceTable (+ prices/global.rs, prices/fetch.rs)
-│   │   ├── prices.json         # Bundled price snapshot (applied only on opt-in)
+│   │   ├── limits.rs           # ModelLimits + the bundled limits
+│   │   ├── limits.json         # Bundled model limits (no prices)
 │   │   ├── mock.rs             # Mock provider for testing
 │   │   └── sse.rs              # SSE utilities (crate-private)
 │   ├── tools/

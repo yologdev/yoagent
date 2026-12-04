@@ -23,7 +23,7 @@ Book: https://yologdev.github.io/yoagent/ · API: https://docs.rs/yoagent · Sou
 - [Prompt caching](docs/concepts/prompt-caching.md)
 - [Retry](docs/concepts/retry.md): backoff, ProviderRetry, retry_safe_events
 - [Structured outputs](docs/concepts/structured-outputs.md)
-- [Pricing](docs/concepts/pricing.md): opt-in prices, cost buckets
+- [Pricing](docs/concepts/pricing.md): no bundled prices (live or your own table), bundled model limits, cost buckets
 - [Skills](docs/concepts/skills.md): AgentSkills SKILL.md loading
 - [Session trees](docs/concepts/session-trees.md)
 - [Persistence](docs/concepts/persistence.md) · [GASP](docs/concepts/gasp.md) · [Telemetry](docs/concepts/telemetry.md)

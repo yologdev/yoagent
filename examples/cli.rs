@@ -86,10 +86,15 @@ fn print_stats(stats: &SessionStats) {
 
 #[tokio::main]
 async fn main() {
-    // Costs are unpriced unless the process opts in. The bundled snapshot is
-    // offline and reproducible; `prices::enable_live(&PriceSource::ModelsDev)`
-    // fetches current prices instead.
-    yoagent::provider::prices::enable_bundled();
+    // yoagent bundles no prices. Fetch models.dev's now (one request); a
+    // failed fetch installs nothing, and costs are then left out. For rates
+    // of your own, install a table with `prices::global::install_override`
+    // or point `YOAGENT_PRICES` at a file.
+    let live =
+        yoagent::provider::prices::enable_live(&yoagent::provider::PriceSource::ModelsDev).await;
+    if let Some(e) = live.origin.fetch_error().filter(|_| live.is_unavailable()) {
+        eprintln!("note: no prices ({e}); costs will not be shown");
+    }
     let args: Vec<String> = std::env::args().collect();
 
     let api_url = args

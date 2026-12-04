@@ -15,6 +15,22 @@ use wasm_bindgen_test::wasm_bindgen_test;
 use yoagent::decision::{DecisionError, DecisionModel, Question};
 use yoagent_workers::ai::{self, AiBackend, CLEF};
 
+/// Install this test's own price table, once (a second install would log
+/// a warning about the one it replaces): yoagent bundles no prices, so Clef
+/// is priced only by a table that lists `cloudflare/<id>`.
+fn install_clef_prices() {
+    if yoagent::provider::prices::global::pricing_enabled() {
+        return;
+    }
+    let table = yoagent::provider::PriceTable::from_json_str(
+        r#"{"schema": 1, "providers": {"cloudflare": {
+            "clef": {"input": 0.24, "output": 0.0},
+            "clef-flash": {"input": 0.09, "output": 0.0}}}}"#,
+    )
+    .unwrap();
+    let _ = yoagent::provider::prices::global::install_override(table);
+}
+
 /// A fake binding whose `run` executes `body` (JavaScript, with `model` and
 /// `input` in scope) after recording its arguments in `this.calls`.
 fn fake_ai(body: &str) -> Object {
@@ -61,8 +77,8 @@ fn clef_output() -> Value {
 
 #[wasm_bindgen_test]
 async fn clef_runs_through_the_binding_and_is_priced() {
-    // Nothing is priced until the process opts in (idempotent).
-    yoagent::provider::prices::enable_bundled();
+    // Nothing is priced until the Worker installs a table.
+    install_clef_prices();
     let binding = answering(&clef_output());
     let clef = ai::clef(JsValue::from(binding.clone()));
     let eval = clef
@@ -107,7 +123,7 @@ async fn clef_runs_through_the_binding_and_is_priced() {
 
 #[wasm_bindgen_test]
 async fn clef_flash_asks_for_its_own_model() {
-    yoagent::provider::prices::enable_bundled();
+    install_clef_prices();
     let binding = answering(&json!({
         "model": "clef-flash",
         "answers": {"q": {"type": "noul", "noul": 0.2}},

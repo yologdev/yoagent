@@ -53,6 +53,17 @@ Only do what the user asks. If a tool call is denied, say so plainly.";
 const GATE_UNAVAILABLE: &str =
     "Tool call denied: Tool gate: the decision model could not be consulted";
 
+/// This Worker's own price table for the gate models, USD per million
+/// tokens: `cloudflare/clef` (Workers AI lists a rate for input tokens
+/// only) and `typesafe/<the id Jev reports>`. yoagent bundles no prices.
+/// These were read on 2026-10-03 (Clef) and 2026-09-26 (Jev); they are
+/// yours to check and keep current:
+/// <https://developers.cloudflare.com/workers-ai/models/clef/>,
+/// <https://docs.typesafe.ai/models>.
+const GATE_PRICES: &str = r#"{"schema": 1, "providers": {
+    "cloudflare": {"clef": {"input": 0.24, "output": 0.0}},
+    "typesafe": {"jev-1.13.0": {"input": 0.042, "output": 0.0}}}}"#;
+
 struct ListNotes;
 
 #[async_trait::async_trait(?Send)]
@@ -204,9 +215,16 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     // `?gate=jev`), with a timer around each call and the preset's price.
     let started = yoagent::rt::Instant::now();
     let gate_ms = Rc::new(RefCell::new(Vec::new()));
-    // Nothing is priced by default: opt in to the bundled snapshot
-    // (offline, idempotent) so the gate's spend is reported.
-    yoagent::provider::prices::enable_bundled();
+    // yoagent bundles no prices, and a Worker fetches none: install this
+    // Worker's own table so the gate's spend is reported. Once per isolate:
+    // installing over an earlier table logs a warning, and a warm isolate
+    // serves many requests.
+    if !yoagent::provider::prices::global::pricing_enabled() {
+        let _ = yoagent::provider::prices::global::install_override(
+            yoagent::provider::PriceTable::from_json_str(GATE_PRICES)
+                .map_err(|e| worker::Error::RustError(e.to_string()))?,
+        );
+    }
     let prices = yoagent::provider::prices::global::resolved();
     let (backend, model_id, cost): (Box<dyn DecisionBackend>, &str, _) = if use_jev {
         let key = match required_secret(&env, "TYPESAFE_API_KEY") {

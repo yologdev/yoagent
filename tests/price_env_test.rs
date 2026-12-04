@@ -1,5 +1,5 @@
 //! `YOAGENT_PRICES` names a partial override file, read once on first use.
-//! On its own it is an opt-in for exactly the models it lists.
+//! On its own it prices exactly the models it lists.
 //!
 //! Its own test binary with a single test: the variable is read when the
 //! process-wide table is first touched, so nothing may touch it earlier.
@@ -15,7 +15,8 @@ fn env_var_file_overrides_what_it_lists_and_is_read_once() {
         &path,
         r#"{"schema": 1, "providers": {
             "anthropic": {"claude-haiku-4-5": {"input": 0.8, "output": 4.0}},
-            "xai": {"grok-4.6": {"input": 3.0, "output": 15.0, "cache_read": 0.75}}}}"#,
+            "xai": {"grok-4.6": {"input": 3.0, "output": 15.0, "cache_read": 0.75}},
+            "acme": {"rocket-1": {"input": 1.0, "output": 2.0}}}}"#,
     )
     .unwrap();
     std::env::set_var("YOAGENT_PRICES", &path);
@@ -31,13 +32,14 @@ fn env_var_file_overrides_what_it_lists_and_is_read_once() {
             .output_per_million,
         15.0
     );
-    // Unlisted: unpriced — the file alone opts in only what it lists...
+    // Unlisted: unpriced — the file alone prices only what it lists...
     assert!(ModelConfig::claude_opus_5().cost.is_none());
-    // ...until the bundled snapshot is enabled under it.
-    yoagent::provider::prices::enable_bundled();
+    // ...until a fetched table is installed under it.
+    let fetched = PriceTable::from_json_str(include_str!("fixtures/prices.json")).unwrap();
+    let _ = global::install_fetched(fetched.clone());
     assert_eq!(
         ModelConfig::claude_opus_5().cost,
-        PriceTable::builtin().cost("anthropic", "claude-opus-5")
+        fetched.cost("anthropic", "claude-opus-5")
     );
     assert_eq!(
         ModelConfig::claude_haiku_4_5()
@@ -47,8 +49,10 @@ fn env_var_file_overrides_what_it_lists_and_is_read_once() {
         0.8
     );
 
-    // The outcome is visible to the host, with the same warnings
-    // install_override would report: haiku's entry drops two cache rates.
+    // The outcome is visible to the host, with the warnings
+    // install_override would report for a first table: nothing reads the
+    // `acme` entry. (Nothing was below the file when it loaded, so there is
+    // no replaced entry to compare cache rates with.)
     match global::env_override_status() {
         EnvOverride::Loaded {
             path: loaded,
@@ -57,11 +61,13 @@ fn env_var_file_overrides_what_it_lists_and_is_read_once() {
             ..
         } => {
             assert_eq!(loaded, path);
-            assert_eq!(entries, 2);
-            assert_eq!(warnings.len(), 2, "{warnings:?}");
-            assert!(warnings
-                .iter()
-                .all(|w| w.starts_with("anthropic/claude-haiku-4-5 leaves cache_")));
+            assert_eq!(entries, 3);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("acme/rocket-1")
+                    && warnings[0].contains("no constructor looks up"),
+                "{warnings:?}"
+            );
         }
         other => panic!("expected Loaded, got {other:?}"),
     }
@@ -100,12 +106,17 @@ fn env_var_file_overrides_what_it_lists_and_is_read_once() {
         .map(|c| format!("{}/{}:{}", c.provider, c.model, c.after.is_some()))
         .collect();
     reverted.sort();
+    // Haiku reverts to the fetched price; the other two become unpriced.
     assert_eq!(
         reverted,
-        ["anthropic/claude-haiku-4-5:true", "xai/grok-4.6:false"]
+        [
+            "acme/rocket-1:false",
+            "anthropic/claude-haiku-4-5:true",
+            "xai/grok-4.6:false"
+        ]
     );
     assert_eq!(
         ModelConfig::claude_haiku_4_5().cost,
-        PriceTable::builtin().cost("anthropic", "claude-haiku-4-5")
+        fetched.cost("anthropic", "claude-haiku-4-5")
     );
 }

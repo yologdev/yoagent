@@ -5,7 +5,8 @@
 //! so answers are validated and spend is recorded as for the REST preset
 //! ([`DecisionModel::clef`]). [`clef`] and [`clef_flash`] are the ready-made
 //! models; they are priced at the rate the price table holds when they are
-//! built.
+//! built. yoagent bundles no prices, so that is a rate the Worker installed
+//! itself — its own numbers, to keep current.
 
 use async_trait::async_trait;
 use js_sys::{Function, Promise, Reflect, JSON};
@@ -22,7 +23,7 @@ pub const CLEF: &str = "@cf/cloudflare/clef";
 /// Clef Flash (9B, faster) in the Workers AI catalog.
 pub const CLEF_FLASH: &str = "@cf/cloudflare/clef-flash";
 
-/// The `prices.json` provider key for Workers AI's models.
+/// The price-table provider key for Workers AI's models.
 const PRICE_PROVIDER: &str = "cloudflare";
 
 /// Workers AI's error codes, as documented for its REST API
@@ -151,19 +152,32 @@ impl DecisionBackend for AiBackend {
 
 /// Clef through the Worker's AI binding: model `clef`, priced at the
 /// `cloudflare/clef` rate yoagent's process-wide price table holds when this
-/// is called — **unpriced unless the Worker opted in to prices first**
-/// ([`enable_bundled`](yoagent::provider::prices::enable_bundled): $0.24 per
-/// million input tokens). A later opt-in or
-/// [`install_override`](yoagent::provider::prices::global::install_override)
-/// does not reprice the returned model; with prices enabled but no rate in
-/// the table it is unpriced (logged).
+/// is called — **unpriced unless the Worker installed that rate first**.
+/// yoagent bundles no prices, and on wasm32 nothing fetches them, so the
+/// Worker installs its own table once, before building the model:
+///
+/// ```ignore
+/// use yoagent::provider::{prices::global, PriceTable};
+/// // Your numbers, USD per million tokens: check Cloudflare's model page
+/// // and keep them current.
+/// let _ = global::install_override(PriceTable::from_json_str(
+///     r#"{"schema": 1, "providers": {"cloudflare": {
+///         "clef": {"input": 0.24, "output": 0.0},
+///         "clef-flash": {"input": 0.09, "output": 0.0}}}}"#,
+/// )?);
+/// let clef = yoagent_workers::ai::clef(env.ai("AI")?);
+/// ```
+///
+/// A table installed later does not reprice the returned model; with some
+/// prices installed but no `cloudflare/clef` rate among them it is unpriced
+/// (logged).
 pub fn clef(ai: impl Into<JsValue>) -> DecisionModel {
     model(ai, CLEF, "clef")
 }
 
 /// Clef Flash through the Worker's AI binding: model `clef-flash`, priced
-/// like [`clef`] at the `cloudflare/clef-flash` rate ($0.09 per million input
-/// tokens in the bundled snapshot; unpriced without an opt-in).
+/// like [`clef`] at the `cloudflare/clef-flash` rate of the table the
+/// Worker installed (unpriced without one).
 pub fn clef_flash(ai: impl Into<JsValue>) -> DecisionModel {
     model(ai, CLEF_FLASH, "clef-flash")
 }
@@ -172,7 +186,7 @@ fn model(ai: impl Into<JsValue>, path: &str, id: &str) -> DecisionModel {
     use yoagent::provider::prices::global;
     let cost = global::resolved().cost(PRICE_PROVIDER, id);
     // Unpriced is yoagent's default; a missing rate is news only once the
-    // Worker opted in to prices.
+    // Worker installed prices.
     if cost.is_none() && global::pricing_enabled() {
         tracing::warn!("no price for {PRICE_PROVIDER}/{id} in the price table; {id} is unpriced");
     }
