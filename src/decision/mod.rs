@@ -132,13 +132,13 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The `prices.json` provider key for TypeSafe's models.
+/// The price-table provider key for TypeSafe's models.
 pub(crate) const TYPESAFE_PRICE_PROVIDER: &str = "typesafe";
 
-/// The `prices.json` provider key for Cloudflare Workers AI's models.
+/// The price-table provider key for Cloudflare Workers AI's models.
 pub(crate) const CLOUDFLARE_PRICE_PROVIDER: &str = "cloudflare";
 
-/// The `prices.json` provider key for OpenAI's Decisions API models — not
+/// The price-table provider key for OpenAI's Decisions API models — not
 /// `openai`: a decision is billed at its own rate, not the chat model's.
 pub(crate) const OPENAI_DECISIONS_PRICE_PROVIDER: &str = "openai-decisions";
 
@@ -246,10 +246,11 @@ impl DecisionModel {
     /// URL from `TYPESAFE_BASE_URL` (default `https://api.typesafe.ai`), both
     /// read at call time. Priced from the process-wide price table by the
     /// versioned id the API reports — while the base URL is TypeSafe's host;
-    /// pointed elsewhere it is unpriced. **Unpriced until the process opts
-    /// in** ([`prices::enable_bundled`](crate::provider::prices::enable_bundled)
-    /// or a user layer; the bundled snapshot has $0.042 per million input
-    /// tokens for `jev-1.13.0`, output free).
+    /// pointed elsewhere it is unpriced. **Unpriced unless your price table
+    /// lists it**: yoagent bundles no prices and models.dev does not list
+    /// Jev, so add a `typesafe` entry for the reported id (`jev-1.13.0`, …)
+    /// with [`install_override`](crate::provider::prices::global::install_override)
+    /// or `YOAGENT_PRICES`, or set [`with_cost`](Self::with_cost).
     pub fn jev() -> Self {
         Self {
             backend: Slot::SystemOne(SystemOneBackend::typesafe()),
@@ -290,10 +291,13 @@ impl DecisionModel {
     /// `CLOUDFLARE_API_TOKEN`, then `CLOUDFLARE_AUTH_TOKEN`, or set with
     /// [`with_api_key`](Self::with_api_key) — on wasm32 there is no process
     /// environment. Priced from the process-wide price table by the model id
-    /// the response reports — **unpriced until the process opts in**
-    /// ([`prices::enable_bundled`](crate::provider::prices::enable_bundled):
-    /// $0.24 per million input tokens). That is the list price, while
-    /// Cloudflare bills in neurons with a daily free allocation.
+    /// the response reports — **unpriced unless your price table lists it**:
+    /// yoagent bundles no prices and models.dev does not list Clef, so add a
+    /// `cloudflare` entry for `clef` (and `clef-flash`) with
+    /// [`install_override`](crate::provider::prices::global::install_override)
+    /// or `YOAGENT_PRICES`, or set [`with_cost`](Self::with_cost). A rate
+    /// per token is the list price, while Cloudflare bills in neurons with a
+    /// daily free allocation.
     ///
     /// Keep the preset's model id: Clef's input schema accepts only `clef`
     /// and `clef-flash`, each at its own URL, and
@@ -341,9 +345,11 @@ impl DecisionModel {
     /// so the tool gate and the input guard fail closed — and a fallback
     /// chain ([`or`](Self::or)) stops there rather than ask another model. Priced from the process-wide price table by
     /// the model id the response reports, while requests go to
-    /// `api.openai.com` — **unpriced until the process opts in**
-    /// ([`prices::enable_bundled`](crate::provider::prices::enable_bundled):
-    /// $0.10 per million input tokens, output and caching free; OpenAI's
+    /// `api.openai.com` — **unpriced unless your price table lists it**:
+    /// yoagent bundles no prices and models.dev lists only the chat rate, so
+    /// add an `openai-decisions` entry for `gpt-6-luna` with
+    /// [`install_override`](crate::provider::prices::global::install_override)
+    /// or `YOAGENT_PRICES`, or set [`with_cost`](Self::with_cost) (OpenAI's
     /// regional-processing and long-context multipliers are not modelled).
     ///
     /// Another model id: [`with_model`](Self::with_model) (same endpoint).
@@ -368,7 +374,8 @@ impl DecisionModel {
     /// (base URL, key, retry, `safety_identifier`), asking for `model`.
     /// Keeps the preset conveniences: [`with_api_key`](Self::with_api_key)
     /// and [`with_retry`](Self::with_retry) apply, and the list price
-    /// applies while the host is `api.openai.com` (once pricing is enabled).
+    /// applies while the host is `api.openai.com` (when your price table
+    /// lists the `openai-decisions` id).
     pub fn from_openai_backend(backend: OpenAiDecisionBackend, model: impl Into<String>) -> Self {
         Self {
             backend: Slot::OpenAi(backend),
@@ -681,7 +688,7 @@ impl DecisionModel {
                 let cost =
                     crate::provider::prices::global::resolved_cost(CLOUDFLARE_PRICE_PROVIDER, id);
                 // Unpriced is the default; an unlisted id is news only once
-                // the process opted in to prices.
+                // the process installed prices.
                 if cost.is_none()
                     && crate::provider::prices::global::pricing_enabled()
                     && warn_once(format!("unlisted:{CLOUDFLARE_PRICE_PROVIDER}/{id}"))
@@ -1235,7 +1242,7 @@ mod pricing_tests {
 
     #[test]
     fn clef_prices_by_model_only_on_cloudflare() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let usage = DecisionUsage::new(2_000_000, 500);
         let clef = DecisionModel::clef("acct");
         let cost = clef.cost_usd("clef", &usage).unwrap();
@@ -1261,7 +1268,7 @@ mod pricing_tests {
 
     #[test]
     fn gpt_6_luna_prices_by_reported_model_only_on_openai() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let usage = DecisionUsage::new(2_000_000, 500);
         let luna = DecisionModel::gpt_6_luna();
         let cost = luna.cost_usd("gpt-6-luna", &usage).unwrap();
@@ -1285,7 +1292,7 @@ mod pricing_tests {
 
     #[test]
     fn jev_prices_by_reported_version_only_on_typesafe() {
-        crate::provider::prices::enable_bundled();
+        crate::provider::prices::enable_test_prices();
         let usage = DecisionUsage::new(2_000_000, 500);
         let jev = DecisionModel {
             backend: Slot::SystemOne(

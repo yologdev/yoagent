@@ -1,5 +1,5 @@
 //! A bad `YOAGENT_PRICES` file must not panic: it is logged and ignored, and
-//! every constructor keeps the built-in prices.
+//! no user layer is installed from it.
 //!
 //! Its own test binary with a single test, because the variable is read
 //! once, on first use of the process-wide table.
@@ -47,7 +47,7 @@ fn a_bad_env_file_is_logged_and_ignored() {
         tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
 
     // First use reads the variable. No panic, and no user layer: nothing
-    // is priced (no other opt-in).
+    // is priced (no other table is installed).
     let opus = ModelConfig::claude_opus_5();
     assert!(opus.cost.is_none());
     assert!(global::resolved().is_empty());

@@ -532,11 +532,16 @@ fn the_preset_asks_for_gpt_6_luna_on_openai() {
     );
 }
 
-/// Off `api.openai.com` the bundled price never applies, even once
-/// enabled: a proxy's bill is not OpenAI's list price.
+/// Off `api.openai.com` a table's `openai-decisions` price never applies:
+/// a proxy's bill is not OpenAI's list price.
 #[tokio::test]
-async fn bundled_pricing_applies_only_on_openais_host() {
-    yoagent::provider::prices::enable_bundled();
+async fn table_pricing_applies_only_on_openais_host() {
+    let _ = yoagent::provider::prices::global::install_fetched(
+        yoagent::provider::PriceTable::from_json_str(include_str!("fixtures/prices.json")).unwrap(),
+    );
+    assert!(yoagent::provider::prices::global::resolved()
+        .cost("openai-decisions", "gpt-6-luna")
+        .is_some());
     let server = serve(three_answers()).await;
     let eval = ask_three(&model(&server)).await.unwrap();
     assert_eq!(eval.cost_usd(), None);

@@ -4,6 +4,7 @@ pub mod bedrock;
 mod eventstream;
 pub mod google;
 pub mod google_vertex;
+mod limits;
 pub mod mock;
 pub mod model;
 pub mod openai_compat;
@@ -23,6 +24,7 @@ pub use azure_openai::AzureOpenAiProvider;
 pub use bedrock::BedrockProvider;
 pub use google::GoogleProvider;
 pub use google_vertex::GoogleVertexProvider;
+pub use limits::ModelLimits;
 pub use mock::MockProvider;
 pub use model::{
     AnthropicCompat, ApiProtocol, ContextTier, CostConfig, GoogleCompat, ModelConfig, OpenAiCompat,

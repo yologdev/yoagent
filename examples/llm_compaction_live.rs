@@ -86,7 +86,7 @@ impl StreamProvider for BulkProvider {
 /// Resolve a model id to its named preset where one exists.
 ///
 /// Prices alone would not need this: the generic constructors look a listed
-/// id up in the bundled `prices.json` (enabled in `main`) too. The presets
+/// id up in the price tables `main` installs too. The presets
 /// matter for everything else they set — the 1M context window this harness measures compaction against, the
 /// max output, and for GPT-6 the Responses API. Ids the price table does not
 /// list come back unpriced, which blanks the cost column — the one number
@@ -108,8 +108,8 @@ fn priced(id: &str) -> ModelConfig {
         // maps `prompt_cache_hit_tokens` onto `Usage::cache_read`. So a hit
         // rate here measures *their* caching, not yoagent's placement.
         //
-        // Priced from the bundled snapshot (`prices::enable_bundled()` in
-        // `main`) at DeepSeek's **peak** rate: off-peak is exactly half, and a
+        // Priced from `OWN_PRICES` (installed in `main`; models.dev's
+        // DeepSeek rows are skipped) at DeepSeek's **peak** rate: off-peak is exactly half, and a
         // `CostConfig` has no time of day, so the cost column over-reports
         // rather than under-reports off-peak runs. DeepSeek has no cache-write
         // category: populating its cache is free (a miss is plain input), which
@@ -129,9 +129,7 @@ fn noting_unpriced(config: ModelConfig) -> ModelConfig {
 }
 
 fn note_unpriced(model: &str) {
-    eprintln!(
-        "note: the bundled prices.json does not list '{model}' — the cost column will be blank"
-    );
+    eprintln!("note: no installed price table lists '{model}' — the cost column will be blank");
 }
 
 fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
@@ -331,11 +329,32 @@ fn briefings(messages: &[AgentMessage]) -> Vec<String> {
         .collect()
 }
 
+/// This example's own price table, installed over the fetched one: the
+/// models.dev mapping skips DeepSeek (it bills by time of day, and a flat
+/// rate cannot say which), and yoagent bundles no prices. These are
+/// DeepSeek's **peak** rates in USD per million tokens as read on
+/// 2026-10-16 — an upper bound off-peak. They are this example's numbers
+/// to keep current: check
+/// <https://api-docs.deepseek.com/quick_start/pricing> before trusting a
+/// cost it prints.
+const OWN_PRICES: &str = r#"{"schema": 1, "providers": {"deepseek": {
+    "deepseek-flash": {"input": 0.3, "output": 1.2, "cache_read": 0.006}}}}"#;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // The cost column needs prices: opt in to the bundled snapshot before any
-    // config is built (nothing is priced by default).
-    yoagent::provider::prices::enable_bundled();
+    // The cost column needs prices, installed before any config is built.
+    // yoagent bundles no prices. Fetch models.dev's now (one request, native
+    // only); a failed fetch installs nothing, and the cost column is then blank unless OWN_PRICES lists the model.
+    #[cfg(feature = "native")]
+    {
+        use yoagent::provider::{prices, PriceSource};
+        let live = prices::enable_live(&PriceSource::ModelsDev).await;
+        if let Some(e) = live.origin.fetch_error().filter(|_| live.is_unavailable()) {
+            eprintln!("note: no prices ({e}); the cost column is then blank unless OWN_PRICES lists the model");
+        }
+    }
+    let own = yoagent::provider::PriceTable::from_json_str(OWN_PRICES).expect("OWN_PRICES parses");
+    let _ = yoagent::provider::prices::global::install_override(own);
     // INFO surfaces the strategy's own per-compaction line, which reports the
     // cost even when no event sender is wired. `env-filter` is not among the
     // crate's tracing-subscriber features, so this is level-based rather than

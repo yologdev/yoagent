@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "comment": "yoagent's bundled model limits, in tokens, keyed by ModelConfig::provider then ModelConfig::id: the context window and the most output tokens in one response. Limits only: this crate carries no prices. Each row was checked against 'source' on its 'verified' date; tests/limits_audit.rs compares every row with models.dev. See docs/concepts/pricing.md#limits.",
+  "providers": {
+    "anthropic": {
+      "claude-fable-5": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-fable-5-1": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-fable-5-2": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-haiku-4-5": {
+        "context_window": 200000,
+        "max_output": 64000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-opus-4-5": {
+        "context_window": 200000,
+        "max_output": 64000,
+        "source": "https://platform.claude.com/docs/en/models/opus-4-5/overview",
+        "verified": "2026-11-06",
+        "note": "Legacy, still available (snapshot claude-opus-4-5-20251101). Limits from its model page (raw markup)."
+      },
+      "claude-opus-4-6": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/models/opus-4-6/overview",
+        "verified": "2026-11-06",
+        "note": "Legacy, still available. Limits from its model page (raw markup)."
+      },
+      "claude-opus-4-7": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/models/opus-4-7/overview",
+        "verified": "2026-11-06",
+        "note": "Legacy, still available. Limits from its model page (raw markup)."
+      },
+      "claude-opus-4-8": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-opus-5": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-opus-5-5": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-sonnet-5": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-sonnet-4-6": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-sonnet-5-5": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      },
+      "claude-haiku-5-5": {
+        "context_window": 1000000,
+        "max_output": 128000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-12-04"
+      }
+    }
+  }
+}

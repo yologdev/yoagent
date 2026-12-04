@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use yoagent::context::ContextConfig;
 use yoagent::provider::mock::*;
-use yoagent::provider::prices::{self, global};
+use yoagent::provider::prices::global;
 use yoagent::provider::{
     CostConfig, MockProvider, ModelConfig, PriceTable, ProviderError, StreamConfig, StreamEvent,
     StreamProvider,
@@ -136,19 +136,19 @@ async fn run(agent: &mut Agent) -> SessionStats {
 async fn agent_reprice_reaches_the_summarizer() {
     global::clear_override();
     global::clear_fetched();
-    global::clear_bundled();
 
-    // Both built before the opt-in: the summarizer is unpriced.
+    // Both built before any price is installed: the summarizer is unpriced.
     let mut repriced = compacting_agent();
     let mut left = compacting_agent();
-    let _ = prices::enable_bundled();
+    let table = PriceTable::from_json_str(include_str!("fixtures/prices.json")).unwrap();
+    let _ = global::install_fetched(table.clone());
     repriced.reprice();
 
     let stats = run(&mut repriced).await;
     assert!(stats.compaction.requests >= 1, "the test must summarize");
-    let rate = PriceTable::builtin()
+    let rate = table
         .cost("anthropic", "claude-sonnet-5")
-        .expect("bundled");
+        .expect("in the fixture");
     let expected = f64::from(stats.compaction.requests) * rate.cost_usd(&SUMMARY_USAGE);
     let got = stats.compaction.cost_usd.expect("repriced summarizer");
     assert!((got - expected).abs() < 1e-12, "{got} != {expected}");
@@ -158,5 +158,5 @@ async fn agent_reprice_reaches_the_summarizer() {
     assert!(stats.compaction.requests >= 1, "the test must summarize");
     assert!(stats.compaction.is_unpriced(), "{:?}", stats.compaction);
 
-    global::clear_bundled();
+    global::clear_fetched();
 }

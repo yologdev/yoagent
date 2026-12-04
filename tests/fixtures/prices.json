@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "comment": "yoagent's built-in model prices, USD per million tokens, keyed by ModelConfig::provider then ModelConfig::id (decision models: by their price provider key, e.g. 'typesafe', then the model id the API reports). A cache rate of 0 (or omitted) bills at the band's input rate. Rates are a snapshot checked against each 'source' on its 'verified' date, not an authority; tests/price_audit.rs diffs every entry against models.dev. See docs/concepts/pricing.md.",
+  "comment": "A TEST FIXTURE, not shipped as an authority and not maintained: plausible model rates in yoagent's price-table format (USD per million tokens, keyed by ModelConfig::provider then ModelConfig::id; decision models by their price key, e.g. 'typesafe', then the model id the API reports), for tests that need a table. yoagent bundles no prices. This was the crate's bundled snapshot until it was dropped; do not copy rates from it.",
   "providers": {
     "anthropic": {
       "claude-fable-5": {

@@ -1,16 +1,16 @@
-//! Opt-in live price sources: models.dev, this crate's own checked file on
-//! GitHub, or any URL serving the `prices.json` format.
+//! Opt-in live price sources: models.dev, or any URL serving this crate's
+//! price-table format.
 //!
 //! Nothing here runs unless the caller asks, and nothing here installs a
 //! table: [`enable_live`](super::enable_live) /
-//! [`enable_live_cached`](super::enable_live_cached) fetch and install over
-//! the bundled snapshot in one call; or pass a fetched table to
+//! [`enable_live_cached`](super::enable_live_cached) fetch and install in
+//! one call; or pass a fetched table to
 //! [`global::install_fetched`](super::global::install_fetched)
-//! (process-wide, above the bundled snapshot and below any user override) or
+//! (process-wide, below any user override) or
 //! [`ModelConfig::with_prices`](crate::provider::ModelConfig::with_prices)
 //! (one config).
 
-use super::{builtin_ref, PriceEntry, PriceError, PriceTable, Strictness};
+use super::{PriceEntry, PriceError, PriceTable, Strictness};
 use crate::provider::model::{ContextTier, CostConfig};
 use serde_json::{Map, Value};
 #[cfg(feature = "native")]
@@ -25,8 +25,6 @@ use std::time::SystemTime;
 pub const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MODELS_DEV_URL: &str = "https://models.dev/api.json";
-const YOAGENT_MAIN_URL: &str =
-    "https://raw.githubusercontent.com/yologdev/yoagent/main/src/provider/prices.json";
 
 /// Marks a file written by [`PriceTable::fetch_cached`], and its version.
 #[cfg(feature = "native")]
@@ -36,19 +34,17 @@ const CACHE_MARKER: &str = "yoagent_price_cache";
 ///
 /// # Trust
 ///
-/// A table installed with the default policy overrides the bundled snapshot for
-/// every model it lists, so pick a source you trust for the models you use:
+/// An installed table is what every cost figure is computed from, and this
+/// crate has no table of its own to check it against, so pick a source you
+/// trust for the models you use:
 ///
-/// - [`YoagentMain`](Self::YoagentMain) is this crate's own `prices.json` on
-///   the `main` branch: the same format, the same review and the same price
-///   audit as a release, without waiting for one.
 /// - [`ModelsDev`](Self::ModelsDev) is [models.dev](https://models.dev), a
-///   community-maintained database covering far more models. It is **not
+///   community-maintained database covering many models. It is **not
 ///   authoritative** and has been provably wrong before (Claude context-tier
-///   data, DeepSeek V4 Pro's price). Installing it logs the snapshot models
-///   where it disagrees (the first few, and a count) and returns them all;
-///   the fetched rates win unless you install with
-///   [`InstallPolicy::AddOnly`](super::global::InstallPolicy::AddOnly).
+///   data, DeepSeek V4 Pro's price). Where a rate matters, put the rate you
+///   pay in your own table
+///   ([`install_override`](super::global::install_override) or
+///   `YOAGENT_PRICES`): it wins over the fetched one.
 /// - [`Url`](Self::Url) is yours: typically a hand-maintained file, so it is
 ///   parsed **strictly** — an unknown field is [`PriceError::UnknownField`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,14 +55,8 @@ pub enum PriceSource {
     /// A models.dev-format document at another URL (a mirror, a pinned
     /// snapshot, a test server).
     ModelsDevAt(String),
-    /// This crate's checked `src/provider/prices.json` on GitHub `main`, so
-    /// a price fix merged to `main` reaches you without a release. Parsed
-    /// leniently: a metadata field a newer release added is ignored, logged
-    /// and returned in [`FetchReport::ignored_fields`]. If `main` moves to a
-    /// newer schema — a field that changes billing was added — the fetch
-    /// fails with [`PriceError::UnsupportedSchema`] and nothing changes.
-    YoagentMain,
-    /// Any URL serving this crate's `prices.json` format, parsed strictly.
+    /// Any URL serving this crate's price-table format (see
+    /// [`prices`](super)), parsed strictly.
     Url(String),
 }
 
@@ -76,7 +66,6 @@ impl PriceSource {
         match self {
             Self::ModelsDev => MODELS_DEV_URL,
             Self::ModelsDevAt(url) | Self::Url(url) => url,
-            Self::YoagentMain => YOAGENT_MAIN_URL,
         }
     }
 }
@@ -119,9 +108,10 @@ pub struct FetchReport {
     /// Models a models.dev source listed but could not be mapped, and why
     /// (always empty for this crate's format).
     pub skipped: Vec<SkippedModel>,
-    /// Dotted paths of fields a lenient parse ignored
-    /// ([`PriceSource::YoagentMain`], or a cache file); always empty for
-    /// strict and models.dev sources.
+    /// Dotted paths of fields a lenient parse ignored. Always empty today:
+    /// a [`PriceSource::Url`] is parsed strictly and models.dev data is
+    /// mapped (only a cache file is parsed leniently — see
+    /// [`CachedPrices::ignored_fields`]).
     pub ignored_fields: Vec<String>,
 }
 
@@ -144,8 +134,8 @@ pub struct CacheOptions {
     /// A cache younger than this is used without a request. Default: one
     /// day.
     pub max_age: Duration,
-    /// When the fetch fails, an expired cache no older than this is used
-    /// instead of the bundled snapshot. Default: seven days. `Duration::MAX`
+    /// When the fetch fails, an expired cache no older than this is still
+    /// used. Default: seven days. `Duration::MAX`
     /// accepts a cache of any age, including one whose age is unknown.
     pub max_stale: Duration,
     /// The fetch timeout. Default [`DEFAULT_FETCH_TIMEOUT`].
@@ -211,25 +201,25 @@ pub enum PriceOrigin {
         age: Option<Duration>,
         fetch_error: PriceError,
     },
-    /// The fetch failed and there was no usable cache: the bundled snapshot
-    /// ([`PriceTable::builtin`]).
+    /// The fetch failed and there was no usable cache: there are no prices.
+    /// The table is **empty** — this crate has none of its own to fall back
+    /// to.
     #[non_exhaustive]
-    Builtin { fetch_error: PriceError },
+    Unavailable { fetch_error: PriceError },
 }
 
 impl PriceOrigin {
-    /// Whether this is [`PriceOrigin::Builtin`]: the table is the bundled
-    /// snapshot, which [`enable_bundled`](super::enable_bundled) installs
-    /// as such — installing it as a fetched layer would only duplicate it.
-    pub fn is_builtin(&self) -> bool {
-        matches!(self, Self::Builtin { .. })
+    /// Whether this is [`PriceOrigin::Unavailable`]: the fetch failed, no
+    /// usable cache existed, and the table is empty.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable { .. })
     }
 
-    /// The fetch error behind a [`StaleCache`](Self::StaleCache) or
-    /// [`Builtin`](Self::Builtin) fallback.
+    /// The fetch error behind a [`StaleCache`](Self::StaleCache) fallback
+    /// or an [`Unavailable`](Self::Unavailable) result.
     pub fn fetch_error(&self) -> Option<&PriceError> {
         match self {
-            Self::StaleCache { fetch_error, .. } | Self::Builtin { fetch_error } => {
+            Self::StaleCache { fetch_error, .. } | Self::Unavailable { fetch_error } => {
                 Some(fetch_error)
             }
             _ => None,
@@ -261,8 +251,8 @@ pub enum CacheProblem {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct CachedPrices {
-    /// The table to use. Built-in data when
-    /// [`origin`](Self::origin) is [`PriceOrigin::Builtin`].
+    /// The table to use. Empty when [`origin`](Self::origin) is
+    /// [`PriceOrigin::Unavailable`].
     pub table: PriceTable,
     pub origin: PriceOrigin,
     /// Models the fetch skipped (models.dev sources, [`PriceOrigin::Fetched`]
@@ -331,13 +321,8 @@ impl PriceTable {
                     serde_json::from_str(&body).map_err(|e| PriceError::json(Some(&url), e))?;
                 Self::from_models_dev_value(&value, &url)
             }
-            PriceSource::YoagentMain | PriceSource::Url(_) => {
-                let strictness = if matches!(source, PriceSource::Url(_)) {
-                    Strictness::Strict
-                } else {
-                    Strictness::Lenient
-                };
-                let (table, ignored_fields) = Self::parse(&body, strictness, Some(&url))?;
+            PriceSource::Url(_) => {
+                let (table, ignored_fields) = Self::parse(&body, Strictness::Strict, Some(&url))?;
                 Ok(FetchReport {
                     table,
                     skipped: Vec::new(),
@@ -362,9 +347,9 @@ impl PriceTable {
     /// non-zero `reasoning` rate different from `output`, a non-context
     /// tier, or rates that fail validation. Audio rates (`input_audio`,
     /// `output_audio`) are ignored — this crate sends text. A skipped model
-    /// that the bundled snapshot lists is named in a `warn` log. A document from
-    /// which no model maps is an error, so a changed envelope cannot install
-    /// an empty table.
+    /// this crate has a named preset or bundled limits for is named in a
+    /// `warn` log. A document from which no model maps is an error, so a
+    /// changed envelope cannot install an empty table.
     pub fn from_models_dev_json(json: &str) -> Result<PriceTable, PriceError> {
         Self::from_models_dev_json_report(json).map(|report| report.table)
     }
@@ -432,19 +417,24 @@ impl PriceTable {
                 }
             }
         }
-        let builtin = builtin_ref();
-        // Skipped by design (time-of-day pricing) is not news; unmappable data is.
+        // Skipped by design (time-of-day pricing) is not news; unmappable
+        // data is, for a model this crate knows by name: one with a named
+        // preset or bundled limits. (`skipped` holds them all.)
+        let limits = crate::provider::limits::bundled();
         let dropped: Vec<String> = skipped
             .iter()
             .filter(|s| !TIME_OF_DAY_PRICED.contains(&s.provider.as_str()))
-            .filter(|s| builtin.entry(&s.provider, &s.model).is_some())
+            .filter(|s| {
+                crate::provider::ModelConfig::has_named_preset(&s.provider, &s.model)
+                    || limits.get(&s.provider, &s.model).is_some()
+            })
             .map(|s| format!("{}/{} ({})", s.provider, s.model, s.reason))
             .collect();
         if !dropped.is_empty() {
             tracing::warn!(
-                "yoagent prices: models.dev data for snapshot model(s) could not be mapped \
-                 and was skipped; they keep the bundled snapshot's price when it is \
-                 enabled: {}",
+                "yoagent prices: models.dev data for model(s) with a preset could not be \
+                 mapped and was skipped; they are unpriced unless your own table lists \
+                 them: {}",
                 dropped.join("; ")
             );
         }
@@ -477,9 +467,9 @@ impl PriceTable {
     ///    A failed cache write is logged and reported in the origin; the
     ///    fetched table is still returned.
     /// 3. If the fetch fails, an expired cache no older than `max_stale` is
-    ///    used — [`PriceOrigin::StaleCache`] — and failing that the bundled
-    ///    snapshot — [`PriceOrigin::Builtin`]. The fetch error is logged and in
-    ///    the origin.
+    ///    used — [`PriceOrigin::StaleCache`] — and failing that there are no
+    ///    prices: an **empty** table, [`PriceOrigin::Unavailable`]. The fetch
+    ///    error is logged and in the origin.
     ///
     /// A cache whose age is unknown (modification time in the future, or
     /// none on this platform) is never fresh, and a stale fallback only when
@@ -499,7 +489,7 @@ impl PriceTable {
     /// # use yoagent::provider::prices::global;
     /// # async fn run() {
     /// let prices = PriceTable::fetch_cached(
-    ///     &PriceSource::YoagentMain,
+    ///     &PriceSource::ModelsDev,
     ///     "/var/cache/myapp/yoagent-prices.json",
     ///     CacheOptions::new(), // refetch daily; offline, accept a week-old cache
     /// )
@@ -507,10 +497,10 @@ impl PriceTable {
     /// if let Some(e) = prices.origin.fetch_error() {
     ///     eprintln!("price refresh failed ({e}); using {:?}", prices.origin);
     /// }
-    /// if prices.origin.is_builtin() {
-    ///     yoagent::provider::prices::enable_bundled();
+    /// if prices.origin.is_unavailable() {
+    ///     eprintln!("no prices: costs will read as unpriced");
     /// } else {
-    ///     // Alone, a fetched layer prices exactly the models it lists.
+    ///     // A fetched layer prices exactly the models it lists.
     ///     let changes = global::install_fetched(prices.table);
     ///     eprintln!("{} model prices changed", changes.len());
     /// }
@@ -578,8 +568,8 @@ impl PriceTable {
                 tracing::warn!(
                     url,
                     error = %fetch_error,
-                    "yoagent prices: fetch failed; falling back to {}",
-                    if usable.is_some() { "the expired cache" } else { "the bundled snapshot" }
+                    "yoagent prices: fetch failed; {}",
+                    if usable.is_some() { "falling back to the expired cache" } else { "no usable cache, so there are no prices" }
                 );
                 match usable {
                     Some(c) => CachedPrices {
@@ -593,8 +583,8 @@ impl PriceTable {
                         cache_problem,
                     },
                     None => CachedPrices {
-                        table: PriceTable::builtin(),
-                        origin: PriceOrigin::Builtin { fetch_error },
+                        table: PriceTable::new(),
+                        origin: PriceOrigin::Unavailable { fetch_error },
                         skipped: Vec::new(),
                         ignored_fields: Vec::new(),
                         cache_problem,
@@ -738,13 +728,14 @@ async fn write_cache(path: &Path, url: &str, table: &PriceTable) -> Result<(), P
 
 /// Providers whose rates depend on the time of day (DeepSeek: half price
 /// off-peak). models.dev lists one of the two rates and a flat `CostConfig`
-/// cannot express both, so their models are skipped: the bundled snapshot
-/// carries the peak rate (an upper bound), and a fetched off-peak rate must
-/// not silently replace it.
+/// cannot express both, so their models are skipped rather than billed at
+/// whichever rate upstream lists (the off-peak one under-states the bill):
+/// they stay unpriced until the caller's own table states the rate to use.
 const TIME_OF_DAY_PRICED: &[&str] = &["deepseek"];
 
 const TIME_OF_DAY_REASON: &str = "priced by time of day (peak and off-peak): a flat \
-     CostConfig cannot express it; the bundled snapshot carries the peak rate";
+     CostConfig cannot express it; state the rate to bill at (the peak rate is the upper \
+     bound) in your own table";
 
 /// One models.dev `cost` object as a [`CostConfig`], or why it cannot be
 /// expressed as one.

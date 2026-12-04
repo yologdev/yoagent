@@ -222,11 +222,34 @@ fn model() -> ModelConfig {
     }
 }
 
+/// This example's own price table, installed over the fetched one: the
+/// models.dev mapping skips DeepSeek (it bills by time of day, and a flat
+/// rate cannot say which), and yoagent bundles no prices. These are
+/// DeepSeek's **peak** rates in USD per million tokens as read on
+/// 2026-10-16 — an upper bound off-peak. They are this example's numbers
+/// to keep current: check
+/// <https://api-docs.deepseek.com/quick_start/pricing> before trusting a
+/// cost it prints.
+const OWN_PRICES: &str = r#"{"schema": 1, "providers": {"deepseek": {
+    "deepseek-flash": {"input": 0.3, "output": 1.2, "cache_read": 0.006}}}}"#;
+
 #[tokio::main]
 async fn main() {
-    // Check 3 compares costs against the bundled snapshot: opt in before
-    // building the config (nothing is priced by default).
-    yoagent::provider::prices::enable_bundled();
+    // Check 3 needs a priced config: install prices before building it.
+    // yoagent bundles no prices. Fetch models.dev's now (one request, native
+    // only); a failed fetch installs nothing, and check 3 is then n/a unless OWN_PRICES lists the model.
+    #[cfg(feature = "native")]
+    {
+        use yoagent::provider::{prices, PriceSource};
+        let live = prices::enable_live(&PriceSource::ModelsDev).await;
+        if let Some(e) = live.origin.fetch_error().filter(|_| live.is_unavailable()) {
+            eprintln!(
+                "note: no prices ({e}); check 3 is then n/a unless OWN_PRICES lists the model"
+            );
+        }
+    }
+    let own = yoagent::provider::PriceTable::from_json_str(OWN_PRICES).expect("OWN_PRICES parses");
+    let _ = yoagent::provider::prices::global::install_override(own);
     let cfg = model();
     println!("\nyoagent release smoke — live provider: {}\n", cfg.name);
 
@@ -345,8 +368,8 @@ async fn main() {
         agent.finish().await;
 
         let cost = agent.session_cost_usd();
-        // Only models `prices.json` lists carry rates. Any other id — say a
-        // `ModelConfig::deepseek(id, name)` the table does not know — carries
+        // Only models an installed price table lists carry rates. Any other
+        // id — or every id, when the fetch in `main` failed — carries
         // `cost: None` by design (unknown, not free), so failing here would
         // be testing the harness's choice of model, not the library.
         if cfg.cost.is_some() {

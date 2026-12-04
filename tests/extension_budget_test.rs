@@ -179,8 +179,12 @@ fn spent_usd_is_the_across_runs_total() {
 #[test]
 fn an_unpriced_model_gets_no_budget() {
     assert!(Budget::for_model(1.0, &ModelConfig::mock()).is_none());
-    // Presets are priced once the process opts in.
-    yoagent::provider::prices::enable_bundled();
+    // A preset is priced once the process installs a table that lists it.
+    yoagent::provider::prices::global::clear_override();
+    assert!(Budget::for_model(1.0, &ModelConfig::claude_sonnet_5()).is_none());
+    let _ = yoagent::provider::prices::global::install_fetched(
+        yoagent::provider::PriceTable::from_json_str(include_str!("fixtures/prices.json")).unwrap(),
+    );
     let priced = ModelConfig::claude_sonnet_5();
     assert!(Budget::for_model(1.0, &priced).is_some());
 }

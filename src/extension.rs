@@ -1317,8 +1317,14 @@ pub(crate) fn tool_definitions(tools: &[Box<dyn AgentTool>]) -> Vec<ToolDefiniti
 /// ```
 /// # use yoagent::extension::Budget;
 /// # use yoagent::provider::ModelConfig;
-/// // Nothing is priced until the process opts in.
-/// yoagent::provider::prices::enable_bundled();
+/// use yoagent::provider::{prices::global, PriceTable};
+/// # global::clear_override(); // ignore a developer's YOAGENT_PRICES
+/// // yoagent bundles no prices: install the rates you pay (or, natively,
+/// // fetch them with `prices::enable_live`) before building the config.
+/// let _ = global::install_override(PriceTable::from_json_str(
+///     r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5":
+///         {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 2.5}}}}"#,
+/// ).unwrap());
 /// let model = ModelConfig::claude_sonnet_5();
 /// // `None` when the model has no price: an unpriced budget would be no limit.
 /// let budget = Budget::for_model(2.0, &model).expect("a priced model");
