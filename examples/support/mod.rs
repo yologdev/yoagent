@@ -27,11 +27,8 @@ use yoagent::*;
 /// (no `--live`) it does nothing: the scripted model's cost is set by the
 /// example itself.
 pub async fn install_prices() {
-    if !std::env::args().any(|a| a == "--live") {
-        return;
-    }
     #[cfg(feature = "native")]
-    {
+    if std::env::args().any(|a| a == "--live") {
         use yoagent::provider::{prices, PriceSource};
         let live = prices::enable_live(&PriceSource::ModelsDev).await;
         if let Some(e) = live.origin.fetch_error().filter(|_| live.is_unavailable()) {
