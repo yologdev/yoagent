@@ -86,8 +86,9 @@ pub enum EnvOverride {
     Loaded {
         path: PathBuf,
         entries: usize,
-        /// The same warnings [`install_override`] reports (entries no
-        /// constructor reads, dropped tiers, newly unset cache rates).
+        /// Warnings about the file. Nothing is under it when it loads, so
+        /// of the warnings [`install_override`] reports only the one for
+        /// entries no constructor reads can appear here.
         warnings: Vec<String>,
     },
     /// The file was rejected: logged at `warn` and ignored, so no user layer

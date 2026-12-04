@@ -216,11 +216,15 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let started = yoagent::rt::Instant::now();
     let gate_ms = Rc::new(RefCell::new(Vec::new()));
     // yoagent bundles no prices, and a Worker fetches none: install this
-    // Worker's own table (idempotent) so the gate's spend is reported.
-    let _ = yoagent::provider::prices::global::install_override(
-        yoagent::provider::PriceTable::from_json_str(GATE_PRICES)
-            .map_err(|e| worker::Error::RustError(e.to_string()))?,
-    );
+    // Worker's own table so the gate's spend is reported. Once per isolate:
+    // installing over an earlier table logs a warning, and a warm isolate
+    // serves many requests.
+    if !yoagent::provider::prices::global::pricing_enabled() {
+        let _ = yoagent::provider::prices::global::install_override(
+            yoagent::provider::PriceTable::from_json_str(GATE_PRICES)
+                .map_err(|e| worker::Error::RustError(e.to_string()))?,
+        );
+    }
     let prices = yoagent::provider::prices::global::resolved();
     let (backend, model_id, cost): (Box<dyn DecisionBackend>, &str, _) = if use_jev {
         let key = match required_secret(&env, "TYPESAFE_API_KEY") {

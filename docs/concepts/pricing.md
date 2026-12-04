@@ -432,8 +432,9 @@ returns a snapshot of what a constructor would use now.
 - The outcome is visible to the host, not just in the log:
   `global::env_override_status()` returns an `EnvOverride`:
   - `Unset`: the variable was unset or empty;
-  - `Loaded { path, entries, warnings }`: the file loaded, with the same
-    warnings `install_override` reports;
+  - `Loaded { path, entries, warnings }`: the file loaded. Nothing is
+    under it when it loads, so the only warning it can carry is the one
+    for entries no constructor reads;
   - `Rejected { path, error }`: the file was ignored.
 
   A host that would rather fail than run on prices it did not ask for can

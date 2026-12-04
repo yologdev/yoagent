@@ -432,7 +432,7 @@ impl PriceTable {
             .collect();
         if !dropped.is_empty() {
             tracing::warn!(
-                "yoagent prices: models.dev data for model(s) with a preset could not be \
+                "yoagent prices: models.dev data for model(s) with a preset or bundled limits could not be \
                  mapped and was skipped; they are unpriced unless your own table lists \
                  them: {}",
                 dropped.join("; ")

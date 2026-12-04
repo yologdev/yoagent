@@ -15,9 +15,13 @@ use wasm_bindgen_test::wasm_bindgen_test;
 use yoagent::decision::{DecisionError, DecisionModel, Question};
 use yoagent_workers::ai::{self, AiBackend, CLEF};
 
-/// Install this test's own price table (idempotent): yoagent bundles no
-/// prices, so Clef is priced only by a table that lists `cloudflare/<id>`.
+/// Install this test's own price table, once (a second install would log
+/// a warning about the one it replaces): yoagent bundles no prices, so Clef
+/// is priced only by a table that lists `cloudflare/<id>`.
 fn install_clef_prices() {
+    if yoagent::provider::prices::global::pricing_enabled() {
+        return;
+    }
     let table = yoagent::provider::PriceTable::from_json_str(
         r#"{"schema": 1, "providers": {"cloudflare": {
             "clef": {"input": 0.24, "output": 0.0},

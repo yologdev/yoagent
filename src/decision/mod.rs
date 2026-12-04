@@ -685,44 +685,19 @@ impl DecisionModel {
                 }
                 // The model may report itself by its catalog path.
                 let id = model.strip_prefix("@cf/cloudflare/").unwrap_or(model);
-                let cost =
-                    crate::provider::prices::global::resolved_cost(CLOUDFLARE_PRICE_PROVIDER, id);
-                // Unpriced is the default; an unlisted id is news only once
-                // the process installed prices.
-                if cost.is_none()
-                    && crate::provider::prices::global::pricing_enabled()
-                    && warn_once(format!("unlisted:{CLOUDFLARE_PRICE_PROVIDER}/{id}"))
-                {
-                    tracing::warn!(
-                        model = %id,
-                        "no price for {CLOUDFLARE_PRICE_PROVIDER}/{id} in the price table; \
-                         its evaluations are unpriced"
-                    );
-                }
-                cost?
+                // Unpriced is the default. Once the process installed prices,
+                // an unlisted id is warned about once, by `resolved_cost`.
+                crate::provider::prices::global::resolved_cost(CLOUDFLARE_PRICE_PROVIDER, id)?
             }
             Pricing::OpenAiDecisionsList => {
                 let on_openai = matches!(&self.backend, Slot::OpenAi(b) if b.is_openai_host());
                 if !on_openai {
                     return None;
                 }
-                let cost = crate::provider::prices::global::resolved_cost(
+                crate::provider::prices::global::resolved_cost(
                     OPENAI_DECISIONS_PRICE_PROVIDER,
                     model,
-                );
-                if cost.is_none()
-                    && crate::provider::prices::global::pricing_enabled()
-                    && warn_once(format!(
-                        "unlisted:{OPENAI_DECISIONS_PRICE_PROVIDER}/{model}"
-                    ))
-                {
-                    tracing::warn!(
-                        model = %model,
-                        "no price for {OPENAI_DECISIONS_PRICE_PROVIDER}/{model} in the price \
-                         table; its evaluations are unpriced"
-                    );
-                }
-                cost?
+                )?
             }
             Pricing::Fixed(c) => c.clone(),
             Pricing::Unpriced => return None,
@@ -1133,7 +1108,7 @@ fn is_free(c: &CostConfig) -> bool {
 }
 
 /// Whether `key` is new to this process: each warning that would repeat on
-/// every evaluation (no usage, an unlisted price) is logged once per model,
+/// every evaluation (no usage) is logged once per model,
 /// and each deprecated use (`deprecated:` keys) once per process.
 pub(crate) fn warn_once(key: String) -> bool {
     static WARNED: std::sync::Mutex<std::collections::BTreeSet<String>> =

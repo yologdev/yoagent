@@ -327,25 +327,25 @@ pub async fn enable_live_cached(
 /// `enable_bundled` that priced nothing would be worse than a compile
 /// error). These doctests keep it removed: each block must fail to compile.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0425
 /// yoagent::provider::prices::enable_bundled();
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// let _ = yoagent::provider::PriceTable::builtin();
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0425
 /// yoagent::provider::prices::global::clear_bundled();
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0425
 /// let _ = yoagent::provider::prices::global::is_bundled_enabled();
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// let _ = yoagent::provider::PriceSource::YoagentMain;
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// let _ = |origin: yoagent::provider::PriceOrigin| origin.is_builtin();
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// let _ = |live: yoagent::provider::LivePrices| live.fell_back();
 /// ```
 ///
