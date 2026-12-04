@@ -112,6 +112,16 @@ pub enum StopReason {
 }
 ```
 
+A turn that ends `Error` or `Aborted` keeps the text its last attempt had
+already streamed: the message's `content` holds one `Text` block per text
+block streamed, and so do `MessageEnd`, `AgentEnd` and the history, so the
+next request still carries what the user read. The last attempt is the one
+that failed for good, was cancelled mid-stream, or whose retry was cancelled
+during the backoff; the text of an attempt that was retried is discarded.
+Only text is kept (thinking streamed so far has no signature, and a tool call
+cut short cannot run). With no text streamed the message holds one empty
+`Text` block, as before; providers leave that block out of a request.
+
 ## Usage
 
 Token usage from the provider:
