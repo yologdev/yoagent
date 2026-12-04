@@ -72,7 +72,7 @@ cargo run --example cli -- --api-url http://localhost:1234/v1 --model my-model  
 
 ```toml
 [dependencies]
-yoagent = "0.27"
+yoagent = "0.28"
 tokio = { version = "1", features = ["full"] }
 ```
 

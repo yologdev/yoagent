@@ -3,11 +3,11 @@
 Run [yoagent](https://crates.io/crates/yoagent) on Cloudflare Workers through
 the Worker's own bindings.
 
-yoagent-workers 0.4 requires yoagent 0.27, and 0.3 requires yoagent 0.26
-(requirement bumps, no code change). 0.2 requires yoagent 0.25 (it reads
-`prices::global::pricing_enabled`; nothing is priced by default from yoagent
-0.25). yoagent no longer bundles prices: to price Clef, install your own
-table (see below).
+yoagent-workers 0.5 requires yoagent 0.28, which bundles no prices: to price
+Clef, install your own table (see below). 0.4 requires yoagent 0.27, and 0.3
+requires yoagent 0.26 (requirement bumps, no code change). 0.2 requires
+yoagent 0.25 (it reads `prices::global::pricing_enabled`; nothing is priced
+by default from yoagent 0.25).
 yoagent-workers 0.1 works with yoagent 0.24.
 
 yoagent itself builds for `wasm32-unknown-unknown` (`default-features = false`)
@@ -33,8 +33,8 @@ binding = "AI"
 ```toml
 # Cargo.toml
 [dependencies]
-yoagent = { version = "0.27", default-features = false, features = ["decision"] }
-yoagent-workers = "0.4"
+yoagent = { version = "0.28", default-features = false, features = ["decision"] }
+yoagent-workers = "0.5"
 ```
 
 Take both from the same source: crates.io for both as above, or git for both.
