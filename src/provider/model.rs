@@ -2095,9 +2095,9 @@ impl ModelConfig {
         }
     }
 
-    /// Gemini 4 Neon (stable), the faster Gemini 4 model. 1,048,576-token
-    /// context, shared by input, thinking and output; 65,536 max output per
-    /// request (long decode is not used).
+    /// Gemini 4 Neon (stable), which Google suggests over Carbon for faster
+    /// responses. 1,048,576-token context, shared by input, thinking and
+    /// output; 65,536 max output per request (long decode is not used).
     ///
     /// Thinking is always on: `thinkingLevel` `low`/`medium`/`high`
     /// (default)/`xhigh`; `minimal` is an error, which this crate never
@@ -2120,7 +2120,7 @@ impl ModelConfig {
         }
     }
 
-    /// Gemini 4 Hydrogen (stable), the low-cost Gemini 4 model.
+    /// Gemini 4 Hydrogen (stable), the lowest-priced Gemini 4 model.
     /// 1,048,576-token context, shared by input, thinking and output; 65,536
     /// max output per request (long decode is not used).
     ///
