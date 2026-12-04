@@ -69,7 +69,7 @@ All return `Self` for chaining (unless noted as `Result`).
 | `with_api_key(key) -> Self` | Override the env-resolved API key |
 | `with_thinking(level: ThinkingLevel) -> Self` | Set thinking level (`Off`, `Minimal`, `Low`, `Medium`, `High`, `XHigh`, `Max`) |
 | `with_max_tokens(max: u32) -> Self` | Set max output tokens |
-| `with_temperature(t: f32) -> Self` | Set the sampling temperature (not sent when the model's `ModelConfig::accepts_sampling_params` is off — Claude 4.7 and later, GPT-6) |
+| `with_temperature(t: f32) -> Self` | Set the sampling temperature (not sent when the model's `ModelConfig::accepts_sampling_params` is off — Claude 4.7 and later, GPT-6, Gemini 3.6 and later) |
 
 **Tools & Integrations**
 
@@ -194,7 +194,7 @@ All return `Self` for chaining (unless noted as `Result`).
 
 | Method | Description |
 |--------|-------------|
-| `abort()` | Cancel the current run via `CancellationToken`. During an LLM call (or a retry's backoff) the turn ends with `StopReason::Aborted`; while tools run or between turns, the run ends with a `[Agent stopped: cancelled]` user message |
+| `abort()` | Cancel the current run via `CancellationToken`. During an LLM call (or a retry's backoff) the turn ends with `StopReason::Aborted`, its message keeping the text streamed so far; while tools run or between turns, the run ends with a `[Agent stopped: cancelled]` user message |
 | `async reset()` | Cancel any pending loop, recover tools, clear all state (messages, queues, streaming flag) |
 
 ## SubAgentTool

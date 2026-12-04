@@ -42,16 +42,21 @@ let agent = Agent::from_config(config);
   `eu.`, `apac.`, `jp.`, `au.`, `ca.` or `in.` profile prefix, for the Claude
   presets as AWS's model cards spell them (Haiku 4.5 is
   `anthropic.claude-haiku-4-5-20251001-v1:0`; the others are the Anthropic id,
-  for example `anthropic.claude-opus-5-5`). Which profiles exist differs per
-  model and Region — check the model's card in AWS's "models at a glance".
+  for example `anthropic.claude-opus-5-5`), and for the Claude models whose
+  limits the price table states without a preset: `anthropic.claude-opus-4-7`,
+  `anthropic.claude-opus-4-6-v1` and `anthropic.claude-opus-4-5-20251101-v1:0`.
+  Which profiles exist differs per model and Region — check the model's card
+  in AWS's "models at a glance" (Fable 5.2 has only `global.` and `us.`).
 - Not accepted (`None`): ARNs, other vendors' models (`amazon.`, `meta.`, …),
-  Claude models without a preset, and any other spelling.
+  Claude models not listed above (limits a user or fetched price table adds
+  for another model do not make its Bedrock id readable), and any other
+  spelling.
 - **Unpriced** (`cost: None`). Bedrock bills its own rates, and regional and
   geographic profiles (`us.`, `eu.`, …) and in-Region calls carry a 10% premium
   over `global.` ones; set `config.cost` yourself if you want cost reporting.
   `ModelConfig::bedrock_anthropic_id(id)` gives the Anthropic id behind a Bedrock
   id (`"us.anthropic.claude-sonnet-4-6"` → `"claude-sonnet-4-6"`, by the
-  preset's own rules; only Claude models with a preset are mapped), so you can
+  preset's own rules; only the Claude models above are mapped), so you can
   look Anthropic's rates up and apply your Bedrock rule:
 
   ```rust

@@ -190,11 +190,25 @@ An entry may also state the model's limits, as a pair:
 }
 ```
 
-A first-party constructor uses them for a model with **no named preset**:
+A first-party constructor uses them:
 the context window, and `max_tokens` as half of `max_output`, at most 64,000
 (the presets' rule), but never below the provider's own default unless that
-exceeds `max_output`. So a model gets its real limits from one data row
-instead of a new constructor and a release.
+exceeds `max_output`. So a model with no named preset gets its real limits
+from one data row instead of a new constructor and a release.
+
+Every Claude row states them, the named presets' included, so a model's most
+output is readable as data — to warn before a `max_tokens` the API would
+reject, for example:
+
+```rust
+let most = PriceTable::builtin()
+    .entry("anthropic", "claude-haiku-4-5")
+    .and_then(|e| e.max_output); // Some(64_000)
+```
+
+(For a preset's row the derived limits equal the preset's own, so
+`ModelConfig::anthropic("claude-sonnet-5", ..)` and `claude_sonnet_5()` now
+agree on them.)
 
 - **The bundled snapshot's limits always apply**, whether or not pricing is
   enabled: a wrong limit costs no more than the generic guess it replaces.
@@ -224,7 +238,7 @@ Constructors look `(provider, id)` up in the process-wide table **when the
 config is built**. Until the process opts in (above) the table is empty and
 every lookup is `None`. Once it has:
 
-- **Named presets** (`claude_fable_5`, `claude_fable_5_1`, `claude_opus_5_5`,
+- **Named presets** (`claude_fable_5`, `claude_fable_5_1`, `claude_fable_5_2`, `claude_opus_5_5`,
   `claude_opus_5`, `claude_opus_4_8`, `claude_sonnet_5`, `claude_sonnet_5_5`,
   `claude_sonnet_4_6`, `claude_haiku_5_5`, `claude_haiku_4_5`, `gpt_5_5`,
   `gpt_6_astra`, `gpt_6_sol`, `gpt_6_1_sol`, `gpt_6_1_terra`, `gpt_6_luna`,

@@ -388,7 +388,8 @@ impl SubAgentTool {
     /// Set the sampling temperature for the sub-agent. It is not sent to a
     /// model whose [`ModelConfig::accepts_sampling_params`] is off — a
     /// Claude model from 4.7 on (Fable, Opus 4.7+, Sonnet 5, Haiku 5.5, …)
-    /// or a GPT-6 model rejects it with a 400. The flag is read from the
+    /// or a GPT-6 model rejects it with a 400, and Gemini 3.6 and later
+    /// ignore it. The flag is read from the
     /// sub-agent's `ModelConfig`; with none (`SubAgentTool::new` without
     /// `with_model_config`), the temperature is sent as given.
     pub fn with_temperature(mut self, temperature: f32) -> Self {
@@ -852,8 +853,9 @@ fn extract_error(messages: &[AgentMessage]) -> Option<String> {
             ..
         }) = msg
         {
-            // A cancelled run ends as `Aborted`. Its message is empty, so
-            // falling through would hand back an earlier turn's text as if
+            // A cancelled run ends as `Aborted`. Its message holds at most
+            // the text streamed before the cancel, so falling through would
+            // hand back a cut-off answer, or an earlier turn's text, as if
             // the delegation had finished.
             if *stop_reason == StopReason::Error || *stop_reason == StopReason::Aborted {
                 return Some(error_message.clone().unwrap_or_else(|| {

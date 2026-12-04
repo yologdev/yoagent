@@ -223,7 +223,9 @@ The backoff races cancellation, so an abort that lands during it ends the
 turn at once and no retry request is sent. The turn's message (in `AgentEnd`
 and in history) carries `StopReason::Aborted`. No attempt streamed it, so it
 arrives on its own after the `ProviderRetry`, as a `MessageStart` and an
-`Aborted` `MessageEnd` with no text. That holds when the consumer reacts within
+`Aborted` `MessageEnd` with no deltas. Its `content` holds the text the failed
+attempt had streamed (what was on screen when the user aborted), so the
+history keeps it. That holds when the consumer reacts within
 the backoff, which by default is about a second. A very short backoff (a small
 `Retry-After`, or a tiny `initial_delay_ms`) can let the retry start first;
 the abort then cancels it in flight (possibly after the provider began
