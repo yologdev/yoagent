@@ -189,6 +189,9 @@ pub struct StdioTransport {
 #[non_exhaustive]
 pub struct StdioOptions {
     own_process_group: bool,
+    /// Linux: the kernel kills the server when the host goes.
+    #[cfg(target_os = "linux")]
+    die_with_parent: bool,
     /// Inherited variables the server does not get.
     env_remove: Vec<std::ffi::OsString>,
     /// Inherit nothing but `env_keep`.
@@ -230,6 +233,42 @@ impl StdioOptions {
     ///   reaped unseen, and its group is left alone.
     pub fn own_process_group(mut self, yes: bool) -> Self {
         self.own_process_group = yes;
+        self
+    }
+
+    /// Linux only: have the kernel kill the server (`SIGKILL`) when the host
+    /// process dies, however it dies — killed with `SIGKILL`, by the OOM
+    /// killer, a `panic = "abort"`, `std::process::exit` without dropping the
+    /// client. Without it the server keeps running after such an exit,
+    /// adopted by init, since nothing in the host ran to kill it.
+    ///
+    /// It sets `PR_SET_PDEATHSIG` in the child before the command runs, then
+    /// checks that the host is still its parent; if the host died in between,
+    /// the command is not run.
+    ///
+    /// Linux ties the signal to the **thread** that started the server, not
+    /// the process, and a Tokio runtime retires its threads (an idle blocking
+    /// thread, a worker that handed its work over in `block_in_place`). So
+    /// these servers are started from one thread of yoagent's own, made the
+    /// first time the option is used and kept for the life of the process:
+    /// the signal comes only when the host process ends, wherever you
+    /// connect from.
+    ///
+    /// What it does not do: it reaches the command only. A launcher (`npx` →
+    /// `node`, `uvx` → `python`) is killed, and what it started lives on
+    /// unless that exits when its input closes (most MCP servers do), or the
+    /// server is started directly.
+    /// [`own_process_group`](Self::own_process_group) does not cover this
+    /// case either: its group is killed by the host, which is gone.
+    ///
+    /// Not available on other systems: macOS and the BSDs have no such
+    /// setting. Under a supervisor it may not be needed: a container whose
+    /// first process is the host ends everything when the host ends, and
+    /// systemd stops a unit's whole cgroup by default. Off by default.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(docsrs, doc(cfg(target_os = "linux")))]
+    pub fn die_with_parent(mut self, yes: bool) -> Self {
+        self.die_with_parent = yes;
         self
     }
 
@@ -311,6 +350,74 @@ impl StdioOptions {
             cmd.env(k, v);
         }
     }
+}
+
+/// Make the kernel send `SIGKILL` to the child when the thread that spawns it
+/// exits, and refuse to run the command if `parent` is no longer its parent
+/// by then (the host died between the fork and the `prctl`: the signal would
+/// never come). See [`StdioOptions::die_with_parent`].
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn arm_death_signal(cmd: &mut std::process::Command, parent: libc::pid_t) {
+    // SAFETY: the closure runs in the child between fork and exec, so it may
+    // only make async-signal-safe calls: `prctl` and `getppid` are, and the
+    // errors are built from an errno with no allocation.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(cmd, move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
+/// A spawn to run on [`lasting_spawner`]'s thread.
+#[cfg(all(feature = "native", target_os = "linux"))]
+type SpawnJob = Box<dyn FnOnce() + Send>;
+
+/// The thread `die_with_parent` servers are started from: made on first use
+/// and never ended, so the death signal, which Linux ties to the starting
+/// thread, comes only when the process ends. `None` if it could not be made.
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn lasting_spawner() -> Option<&'static std::sync::mpsc::Sender<SpawnJob>> {
+    static SPAWNER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<SpawnJob>>> =
+        std::sync::OnceLock::new();
+    SPAWNER
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<SpawnJob>();
+            std::thread::Builder::new()
+                .name("yoagent-mcp-spawner".into())
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// Spawn `cmd` on [`lasting_spawner`]'s thread, inside the caller's runtime
+/// (the child is reaped by it, as any other).
+#[cfg(all(feature = "native", target_os = "linux"))]
+async fn spawn_on_lasting_thread(mut cmd: Command) -> std::io::Result<tokio::process::Child> {
+    let spawner = lasting_spawner()
+        .ok_or_else(|| std::io::Error::other("could not start the server-spawning thread"))?;
+    let runtime = tokio::runtime::Handle::current();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let job: SpawnJob = Box::new(move || {
+        let _in_runtime = runtime.enter();
+        let _ = tx.send(cmd.spawn());
+    });
+    spawner
+        .send(job)
+        .map_err(|_| std::io::Error::other("the server-spawning thread is gone"))?;
+    rx.await
+        .map_err(|_| std::io::Error::other("the server-spawning thread dropped the request"))?
 }
 
 /// How a stdio server's end shows, besides its process exiting.
@@ -395,6 +502,11 @@ impl StdioTransport {
         if options.own_process_group {
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         }
+        #[cfg(target_os = "linux")]
+        if options.die_with_parent {
+            // `std::process::id` always fits a `pid_t` on Linux.
+            arm_death_signal(&mut cmd, std::process::id() as libc::pid_t);
+        }
         let mut cmd = Command::from(cmd);
         cmd.args(args)
             .stdin(std::process::Stdio::piped())
@@ -405,8 +517,15 @@ impl StdioTransport {
 
         options.apply_env(&mut cmd, env);
 
-        let mut child = cmd
-            .spawn()
+        #[cfg(target_os = "linux")]
+        let spawned = if options.die_with_parent {
+            spawn_on_lasting_thread(cmd).await
+        } else {
+            cmd.spawn()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let spawned = cmd.spawn();
+        let mut child = spawned
             .map_err(|e| McpError::Transport(format!("Failed to spawn '{}': {}", command, e)))?;
         // The group's id is the leader's pid.
         let group = if cfg!(unix) && options.own_process_group {
@@ -2248,6 +2367,24 @@ impl McpTransport for HttpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The race guard: a command whose parent is not the pid it was armed
+    /// with (here, any pid but ours) is not run, and the spawn says why. With
+    /// our own pid it runs.
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn the_death_signal_refuses_to_run_when_the_host_is_no_longer_the_parent() {
+        let ours = std::process::id() as libc::pid_t;
+
+        let mut cmd = std::process::Command::new("true");
+        arm_death_signal(&mut cmd, ours + 1);
+        let err = cmd.spawn().expect_err("ran under the wrong parent");
+        assert_eq!(err.raw_os_error(), Some(libc::ESRCH), "{err}");
+
+        let mut cmd = std::process::Command::new("true");
+        arm_death_signal(&mut cmd, ours);
+        assert!(cmd.status().unwrap().success());
+    }
 
     /// A 404 ends only the session the request carried: a newer one stays,
     /// and a request sent without one clears nothing.
