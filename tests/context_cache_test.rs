@@ -371,8 +371,13 @@ fn compaction_preserves_the_prefix_cache_across_a_long_session() {
     let result = replay(300, &session_config());
     result.report("defaults");
 
+    // 95.69% before #394, 95.44% since: level 2 now keeps history up to the
+    // target instead of summarizing every old turn, so a compaction comes a
+    // little sooner and rewrites more of what it keeps. The trade is
+    // measured in docs/evals/compaction-defaults.md ("Level 2 stops at the
+    // target"); a lower `compact_target_ratio` buys the cache back.
     assert!(
-        result.hit_rate() > 0.955,
+        result.hit_rate() > 0.953,
         "prefix-cache hit rate regressed to {:.2}%",
         result.hit_rate() * 100.0
     );
@@ -630,18 +635,25 @@ fn headroom_policy_holds_the_compaction_interval_across_session_lengths() {
         dynamic_intervals.push(d);
     }
 
-    // The fixed ratio degrades markedly from the shortest to the longest run.
-    let fixed_drop = fixed_intervals[0] - fixed_intervals[2];
+    // Before #394 the fixed ratio degraded markedly with session length
+    // (36 -> 23 turns between compactions from 300 to 2400 turns): level 2
+    // summarized every old turn whatever the target, and the summaries piled
+    // up below it. Level 2 now stops at the target, so the fixed ratio holds
+    // too (17 -> 15) — but at a short interval, because it cannot know how
+    // fast the session grows. The headroom policy must stay flat and far
+    // longer.
     let dynamic_drop = dynamic_intervals[0] - dynamic_intervals[2];
     assert!(
-        fixed_drop > 8.0,
-        "expected the fixed ratio to degrade, got {fixed_intervals:?}"
+        dynamic_drop < 2.0,
+        "headroom policy should hold the interval flat: {dynamic_intervals:?}"
     );
-    assert!(
-        dynamic_drop < fixed_drop / 2.0,
-        "headroom policy should hold the interval far better: fixed {fixed_intervals:?} \
-         vs headroom {dynamic_intervals:?}"
-    );
+    for (d, f) in dynamic_intervals.iter().zip(&fixed_intervals) {
+        assert!(
+            d > &(f * 1.5),
+            "headroom interval should beat the fixed ratio's at every length: \
+             fixed {fixed_intervals:?} vs headroom {dynamic_intervals:?}"
+        );
+    }
     // And it must compact less often at the long horizon.
     assert!(
         dynamic_intervals[2] > fixed_intervals[2] * 1.2,
