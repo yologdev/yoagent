@@ -137,7 +137,9 @@ With a `ReadLog` shared with `read_file` (`with_read_log(log)` on both; `default
 this), `write_file` refuses to overwrite an existing file that this agent has read only in part,
 naming the lines it read and the file's length, so the model reads the rest or uses `edit_file`.
 A full read of the current version (in one call or in pages; later pages of that version keep
-it), the agent's own successful write, or never having read the file lets the write through; a
+it), the agent's own successful write, or never having read the file lets the write through
+(`ReadLog::new().require_read(true)` refuses that last case too: an existing file with no
+recorded read; off by default); a
 file changed on disk since the partial read stays refused until read again, and a read showing
 no lines records nothing. Without a log (the field's default) it overwrites as before. See
 [Tools: `write_file` after a partial read](../concepts/tools.md#write_file-after-a-partial-read).
