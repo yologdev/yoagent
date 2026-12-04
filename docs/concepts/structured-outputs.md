@@ -73,8 +73,8 @@ passed through as given.
   unwrap of the synthetic call runs only on the tool-forcing path, so on the
   native path a tool of yours that happens to share the schema's name is
   executed normally.
-- **Claude Fable 5.1 and Opus 5.5 reject forced `tool_choice`** (`any`/`tool`)
-  with a 400. Their presets (`claude_fable_5_1()`, `claude_opus_5_5()`) set
+- **Claude Fable 5.1, Fable 5.2 and Opus 5.5 reject forced `tool_choice`** (`any`/`tool`)
+  with a 400. Their presets (`claude_fable_5_1()`, `claude_fable_5_2()`, `claude_opus_5_5()`) set
   `AnthropicCompat::native_structured_output`, so `prompt_structured` works on
   them, and so does a bare `ModelConfig::anthropic("claude-opus-5-5", ..)`,
   which infers the flag from the id. If you set `config.anthropic` yourself,

@@ -2183,8 +2183,8 @@ async fn stream_assistant_response(
                 model = %mc.id,
                 temperature = ?config.temperature,
                 "temperature not sent: ModelConfig::accepts_sampling_params is off for this \
-                 model (Claude 4.7+ rejects it); if the model takes one, use \
-                 with_accepts_sampling_params(true)"
+                 model (Claude 4.7+ and GPT-6 reject it, Gemini 3.6+ ignores it); if the \
+                 model takes one, use with_accepts_sampling_params(true)"
             );
         } else {
             tracing::debug!(model = %mc.id, "temperature not sent: accepts_sampling_params is off");

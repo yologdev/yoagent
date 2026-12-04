@@ -340,6 +340,7 @@ fn every_priced_preset_is_an_audited_entry() {
     for config in [
         ModelConfig::claude_fable_5(),
         ModelConfig::claude_fable_5_1(),
+        ModelConfig::claude_fable_5_2(),
         ModelConfig::claude_opus_5_5(),
         ModelConfig::claude_opus_5(),
         ModelConfig::claude_opus_4_8(),

@@ -1,5 +1,6 @@
 //! `ModelConfig::accepts_sampling_params`: a model that rejects sampling parameters
-//! (a Claude model from 4.7 on) is sent no temperature (yoyo-evolve#1146).
+//! (a Claude model from 4.7 on), or ignores them (Gemini from 3.6 on), is sent
+//! no temperature (yoyo-evolve#1146).
 
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -57,6 +58,30 @@ async fn a_gpt_6_model_is_sent_no_temperature() {
     // leaves that default in place.
     assert_eq!(sent_temperature(ModelConfig::gpt_6_luna()).await, None);
     assert_eq!(sent_temperature(ModelConfig::gpt_6_1_sol()).await, None);
+}
+
+/// Gemini 3.6 and later ignore a temperature without saying so (Google's
+/// API reference); it is dropped here, where the drop is logged (#457).
+#[tokio::test]
+async fn a_gemini_model_from_3_6_is_sent_no_temperature() {
+    assert_eq!(
+        sent_temperature(ModelConfig::gemini_3_6_flash()).await,
+        None
+    );
+    assert_eq!(sent_temperature(ModelConfig::gemini_4_argon()).await, None);
+    assert_eq!(
+        sent_temperature(ModelConfig::google("gemini-3.5-flash-lite", "Flash-Lite")).await,
+        None
+    );
+    // An earlier model still gets it, and so does one switched back on.
+    assert_eq!(
+        sent_temperature(ModelConfig::gemini_3_1_pro_preview()).await,
+        Some(0.2)
+    );
+    assert_eq!(
+        sent_temperature(ModelConfig::gemini_3_6_flash().with_accepts_sampling_params(true)).await,
+        Some(0.2)
+    );
 }
 
 #[tokio::test]

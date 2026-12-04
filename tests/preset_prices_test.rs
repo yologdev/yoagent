@@ -35,6 +35,11 @@ fn pinned() -> Vec<(&'static str, ModelConfig, CostConfig)> {
             flat(10.0, 50.0, 0.25, 12.5),
         ),
         (
+            "claude_fable_5_2",
+            ModelConfig::claude_fable_5_2(),
+            flat(8.0, 40.0, 0.2, 10.0),
+        ),
+        (
             "claude_opus_5_5",
             ModelConfig::claude_opus_5_5(),
             flat(4.0, 20.0, 0.2, 5.0),
@@ -221,9 +226,9 @@ fn every_preset_cost_config_is_pinned() {
 
 fn expected_max_tokens(name: &str) -> u32 {
     match name {
-        "claude_fable_5" | "claude_fable_5_1" | "claude_opus_5_5" | "claude_opus_5"
-        | "claude_opus_4_8" | "claude_sonnet_5" | "gpt_5_5" | "gpt_6_astra" | "gpt_6_sol"
-        | "gpt_6_luna" => 64_000,
+        "claude_fable_5" | "claude_fable_5_1" | "claude_fable_5_2" | "claude_opus_5_5"
+        | "claude_opus_5" | "claude_opus_4_8" | "claude_sonnet_5" | "gpt_5_5" | "gpt_6_astra"
+        | "gpt_6_sol" | "gpt_6_luna" => 64_000,
         "claude_haiku_4_5" => 32_000,
         "meta(muse-spark-1.1)"
         | "meta(muse-spark-1.2)"
@@ -268,6 +273,7 @@ fn expected_context_window(name: &str) -> u32 {
         "grok_4_7" => 500_000,
         "claude_fable_5"
         | "claude_fable_5_1"
+        | "claude_fable_5_2"
         | "claude_opus_5_5"
         | "claude_opus_5"
         | "claude_opus_4_8"
@@ -340,9 +346,17 @@ fn the_pin_detects_a_one_ulp_change() {
     let mut nudged = config.cost.unwrap();
     nudged.input_per_million = f64::from_bits(nudged.input_per_million.to_bits() + 1);
     assert_ne!(nudged, expected);
-    let mut detiered = pinned().remove(7).1.cost.unwrap();
+    // A tiered preset, found by name so that a new row cannot move it.
+    let tiered = || {
+        let (_, config, _) = pinned()
+            .into_iter()
+            .find(|(name, ..)| *name == "gpt_5_5")
+            .unwrap();
+        config.cost.unwrap()
+    };
+    let mut detiered = tiered();
     detiered.context_tiers[0].cache_read_per_million = 0.5;
-    assert_ne!(Some(detiered), pinned().remove(7).1.cost);
+    assert_ne!(detiered, tiered());
 }
 
 /// `ModelConfig::presets()` lists exactly the presets pinned here (by
