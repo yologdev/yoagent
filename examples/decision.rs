@@ -16,26 +16,15 @@
 //! Worker, see `integrations/yoagent-workers/examples/clef-worker`.
 
 use yoagent::decision::DecisionModel;
-use yoagent::provider::prices::global;
-use yoagent::provider::{ModelConfig, PriceTable};
+use yoagent::provider::ModelConfig;
 use yoagent::Agent;
-
-/// This example's own price table. yoagent bundles no prices, and
-/// models.dev lists neither model, so a decision model is priced only by a
-/// table that names its key: `typesafe/<the id the API reports>`,
-/// `cloudflare/clef`. USD per million tokens, as read on 2026-09-26 (Jev)
-/// and 2026-10-03 (Clef) — example numbers to keep current yourself:
-/// <https://docs.typesafe.ai/models>,
-/// <https://developers.cloudflare.com/workers-ai/models/clef/>.
-const OWN_PRICES: &str = r#"{"schema": 1, "providers": {
-    "typesafe": {"jev-1.13.0": {"input": 0.042, "output": 0.0}},
-    "cloudflare": {"clef": {"input": 0.24, "output": 0.0}}}}"#;
 
 #[tokio::main]
 async fn main() {
-    // 0. Evaluations are unpriced unless a price table lists the model
-    //    (another reported id prints "unpriced" below).
-    let _ = global::install_override(PriceTable::from_json_str(OWN_PRICES).expect("parses"));
+    // 0. Evaluations are unpriced unless a price table lists the model, and
+    //    models.dev lists neither: to see a cost, point `YOAGENT_PRICES` at a
+    //    file with `typesafe/<the id the API reports>` or `cloudflare/clef`
+    //    (see docs/concepts/decision-models.md). Otherwise "unpriced" below.
     // 1. Choose a model. Nothing is sent until you ask it something.
     let model = match std::env::var("CLOUDFLARE_ACCOUNT_ID") {
         Ok(account) if !account.trim().is_empty() => {

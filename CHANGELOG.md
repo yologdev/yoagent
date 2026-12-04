@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **The examples carry no vendor prices.** In 0.28.0 the live examples (`release_smoke`, `long_horizon`, `llm_compaction_live`, `decision`, and the extension examples' `--live` mode) each carried a small hardcoded table of DeepSeek, TypeSafe or Cloudflare rates, which would go stale the same way the bundled prices did. They now use models.dev (`enable_live`) and whatever your own `YOAGENT_PRICES` file lists, and print "unpriced" otherwise. `release_smoke`'s cost check bills a model nobody priced (DeepSeek) at a nominal USD 1 per million tokens, labelled as such: it tests the cost arithmetic, not a price.
+
 ## yoagent-rutis 0.14.0 and yoagent-workers 0.5.0 (2026-12-04)
 
 Requirement bumps to yoagent 0.28. yoagent-rutis has no code change (rutis 0.20, Rust 1.88, as before). yoagent-workers no longer calls `prices::enable_bundled()` in its docs, tests and example: a Worker that wants Clef's spend reported installs its own price table (see its README).

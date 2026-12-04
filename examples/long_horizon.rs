@@ -278,32 +278,20 @@ fn model() -> ModelConfig {
     }
 }
 
-/// This example's own price table, installed over the fetched one: the
-/// models.dev mapping skips DeepSeek (it bills by time of day, and a flat
-/// rate cannot say which), and yoagent bundles no prices. These are
-/// DeepSeek's **peak** rates in USD per million tokens as read on
-/// 2026-10-16 — an upper bound off-peak. They are this example's numbers
-/// to keep current: check
-/// <https://api-docs.deepseek.com/quick_start/pricing> before trusting a
-/// cost it prints.
-const OWN_PRICES: &str = r#"{"schema": 1, "providers": {"deepseek": {
-    "deepseek-flash": {"input": 0.3, "output": 1.2, "cache_read": 0.006}}}}"#;
-
 #[tokio::main]
 async fn main() {
     // The cost check needs prices, installed before any config is built.
     // yoagent bundles no prices. Fetch models.dev's now (one request, native
-    // only); a failed fetch installs nothing, and the cost check is then skipped unless OWN_PRICES lists the model.
+    // only); a failed fetch installs nothing. models.dev does not price DeepSeek: set
+    // `YOAGENT_PRICES` to your own table for it, or the cost check is then skipped.
     #[cfg(feature = "native")]
     {
         use yoagent::provider::{prices, PriceSource};
         let live = prices::enable_live(&PriceSource::ModelsDev).await;
         if let Some(e) = live.origin.fetch_error().filter(|_| live.is_unavailable()) {
-            eprintln!("note: no prices ({e}); the cost check is then skipped unless OWN_PRICES lists the model");
+            eprintln!("note: no prices ({e}); the cost check is then skipped unless YOAGENT_PRICES lists the model");
         }
     }
-    let own = yoagent::provider::PriceTable::from_json_str(OWN_PRICES).expect("OWN_PRICES parses");
-    let _ = yoagent::provider::prices::global::install_override(own);
     // Compaction decisions are only visible through tracing. `YO_LOG=debug`
     // shows which path each compaction took and why summarization did or did
     // not arm; without a subscriber the diagnosis is guesswork.
