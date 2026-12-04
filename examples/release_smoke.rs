@@ -222,34 +222,26 @@ fn model() -> ModelConfig {
     }
 }
 
-/// This example's own price table, installed over the fetched one: the
-/// models.dev mapping skips DeepSeek (it bills by time of day, and a flat
-/// rate cannot say which), and yoagent bundles no prices. These are
-/// DeepSeek's **peak** rates in USD per million tokens as read on
-/// 2026-10-16 — an upper bound off-peak. They are this example's numbers
-/// to keep current: check
-/// <https://api-docs.deepseek.com/quick_start/pricing> before trusting a
-/// cost it prints.
-const OWN_PRICES: &str = r#"{"schema": 1, "providers": {"deepseek": {
-    "deepseek-flash": {"input": 0.3, "output": 1.2, "cache_read": 0.006}}}}"#;
+/// The rate check 3 bills an unpriced model at: USD 1 per million tokens in
+/// and out. It is not any vendor's price — it only lets the check exercise
+/// the cost arithmetic on a model models.dev does not price (DeepSeek), so
+/// it cannot go stale.
+const NOMINAL_RATE: f64 = 1.0;
 
 #[tokio::main]
 async fn main() {
-    // Check 3 needs a priced config: install prices before building it.
-    // yoagent bundles no prices. Fetch models.dev's now (one request, native
-    // only); a failed fetch installs nothing, and check 3 is then n/a unless OWN_PRICES lists the model.
+    // Check 3 bills real usage. Fetch models.dev's prices before building a
+    // config (one request, native only). A model they do not price —
+    // DeepSeek, or any model when the fetch failed — is billed at
+    // `NOMINAL_RATE` for that check alone, unless `YOAGENT_PRICES` lists it.
     #[cfg(feature = "native")]
     {
         use yoagent::provider::{prices, PriceSource};
         let live = prices::enable_live(&PriceSource::ModelsDev).await;
         if let Some(e) = live.origin.fetch_error().filter(|_| live.is_unavailable()) {
-            eprintln!(
-                "note: no prices ({e}); check 3 is then n/a unless OWN_PRICES lists the model"
-            );
+            eprintln!("note: no prices ({e}); check 3 bills at a nominal rate");
         }
     }
-    let own = yoagent::provider::PriceTable::from_json_str(OWN_PRICES).expect("OWN_PRICES parses");
-    let _ = yoagent::provider::prices::global::install_override(own);
     let cfg = model();
     println!("\nyoagent release smoke — live provider: {}\n", cfg.name);
 
@@ -362,34 +354,37 @@ async fn main() {
     // -----------------------------------------------------------------
     println!("\n[3/4] cost and usage accounting");
     {
-        let mut agent = Agent::from_config(cfg.clone()).with_system_prompt("Be concise.");
+        // The model's own price when a table lists it; otherwise the nominal
+        // rate, which tests the arithmetic and claims nothing about the
+        // model's real price.
+        let mut priced = cfg.clone();
+        let nominal = priced.cost.is_none();
+        if nominal {
+            priced.cost = Some(yoagent::provider::CostConfig::new(
+                NOMINAL_RATE,
+                NOMINAL_RATE,
+            ));
+        }
+        let mut agent = Agent::from_config(priced).with_system_prompt("Be concise.");
         let mut rx = agent.prompt("Name three primary colours.").await;
         let (_t, err) = drain(&mut rx).await;
         agent.finish().await;
 
         let cost = agent.session_cost_usd();
-        // Only models an installed price table lists carry rates. Any other
-        // id — or every id, when the fetch in `main` failed — carries
-        // `cost: None` by design (unknown, not free), so failing here would
-        // be testing the harness's choice of model, not the library.
-        if cfg.cost.is_some() {
-            let ok = err.is_none() && cost.map(|c| c > 0.0).unwrap_or(false);
-            report.record(
-                "session cost is computed from real usage",
-                ok,
-                match cost {
-                    Some(c) => format!("session_cost_usd = ${c:.6}"),
-                    None => "priced preset returned None — cost and \
-                             session_cost_usd disagree"
-                        .to_string(),
-                },
-            );
-        } else {
-            println!(
-                "  n/a  session cost — {} is an unpriced config, nothing to check",
-                cfg.name
-            );
-        }
+        let ok = err.is_none() && cost.map(|c| c > 0.0).unwrap_or(false);
+        report.record(
+            "session cost is computed from real usage",
+            ok,
+            match cost {
+                Some(c) if nominal => {
+                    format!("session_cost_usd = ${c:.6} (nominal rate: the model is unpriced)")
+                }
+                Some(c) => format!("session_cost_usd = ${c:.6}"),
+                None => "a priced config returned None — cost and \
+                         session_cost_usd disagree"
+                    .to_string(),
+            },
+        );
     }
 
     // -----------------------------------------------------------------
