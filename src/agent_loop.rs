@@ -2259,6 +2259,10 @@ async fn stream_assistant_response(
         let forward_handle = crate::rt::spawn(async move {
             let mut partial_message: Option<AgentMessage> = None;
             let mut ended = false;
+            // The text this attempt streamed, by content block: kept on the
+            // turn's message when the attempt fails for good (see
+            // `failed_message`).
+            let mut text: std::collections::BTreeMap<usize, String> = Default::default();
             while let Some(event) = stream_rx.recv().await {
                 match &event {
                     StreamEvent::Start => {
@@ -2278,7 +2282,11 @@ async fn stream_assistant_response(
                             })
                             .ok();
                     }
-                    StreamEvent::TextDelta { delta, .. } => {
+                    StreamEvent::TextDelta {
+                        content_index,
+                        delta,
+                    } => {
+                        text.entry(*content_index).or_default().push_str(delta);
                         if let Some(ref msg) = partial_message {
                             event_tx
                                 .send(AgentEvent::MessageUpdate {
@@ -2348,6 +2356,7 @@ async fn stream_assistant_response(
             AttemptEvents {
                 started: partial_message.is_some(),
                 ended,
+                text: text.into_values().collect(),
             }
         });
 
@@ -2426,7 +2435,15 @@ async fn stream_assistant_response(
                 if let futures::future::Either::Right(_) =
                     futures::future::select(backoff, cancelled).await
                 {
-                    break (Err(ProviderError::Cancelled), AttemptEvents::default());
+                    // No attempt streams the aborted message, so it is
+                    // announced on its own. It keeps the text of the attempt
+                    // whose retry was cancelled: that is the turn's last
+                    // attempt, and what the user read before aborting.
+                    let unanswered = AttemptEvents {
+                        text: attempt_events.text,
+                        ..AttemptEvents::default()
+                    };
+                    break (Err(ProviderError::Cancelled), unanswered);
                 }
                 continue;
             }
@@ -2476,7 +2493,7 @@ async fn stream_assistant_response(
         }
         Err(e) => {
             warn!("Provider error: {}", e);
-            let mut failed = error_message(&config.model, e.to_string());
+            let mut failed = failed_message(&config.model, e.to_string(), &attempt_events.text);
             // A cancelled run is aborted, not failed: it does not reach
             // `on_error`, and consumers can tell the two apart.
             if matches!(e, ProviderError::Cancelled) || cancel.is_cancelled() {
@@ -2515,32 +2532,64 @@ fn announce(tx: &mpsc::UnboundedSender<AgentEvent>, message: &Message) {
 }
 
 /// What one provider attempt's forwarder emitted.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct AttemptEvents {
     /// A `MessageStart` was sent for this attempt.
     started: bool,
     /// Its `MessageEnd` was sent too.
     ended: bool,
+    /// The text it streamed (`TextDelta`s), one entry per content block in
+    /// block order.
+    text: Vec<String>,
 }
 
 impl AttemptEvents {
     /// The attempt opened a message that nothing closed.
-    fn needs_end(self) -> bool {
+    fn needs_end(&self) -> bool {
         self.started && !self.ended
     }
 
     /// The attempt sent no message event at all.
-    fn is_silent(self) -> bool {
+    fn is_silent(&self) -> bool {
         !self.started && !self.ended
     }
 }
 
 /// The assistant message for a provider failure.
 fn error_message(model: &str, error: String) -> Message {
-    Message::Assistant {
-        content: vec![Content::Text {
+    failed_message(model, error, &[])
+}
+
+/// The assistant message for a turn that failed or was cancelled for good
+/// after its last attempt streamed `text` (one entry per text block).
+///
+/// That is the attempt that failed last, or was cancelled mid-stream, or
+/// whose retry was cancelled during the backoff. The text of an attempt that
+/// was retried is not kept.
+///
+/// The text is kept: consumers already showed it from the deltas, and a
+/// message that closed with nothing dropped it from `MessageEnd`, `AgentEnd`
+/// and the history, so the next request no longer held what the user had
+/// read. Only text is kept. Streamed thinking has no signature yet, and a
+/// tool call cut short cannot run; neither can be sent back. A block of
+/// whitespace alone is left out too (Anthropic rejects one). With nothing to
+/// keep the message holds one empty text block, as it always did, which
+/// every provider drops from a request.
+fn failed_message(model: &str, error: String, text: &[String]) -> Message {
+    let mut content: Vec<Content> = text
+        .iter()
+        .filter(|block| !block.trim().is_empty())
+        .map(|block| Content::Text {
+            text: block.clone(),
+        })
+        .collect();
+    if content.is_empty() {
+        content.push(Content::Text {
             text: String::new(),
-        }],
+        });
+    }
+    Message::Assistant {
+        content,
         stop_reason: StopReason::Error,
         model: model.to_string(),
         provider: "unknown".into(),
