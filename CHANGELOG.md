@@ -4,7 +4,13 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## yoagent-rutis 0.14.0 and yoagent-workers 0.5.0 (2026-12-04)
+
+Requirement bumps to yoagent 0.28. yoagent-rutis has no code change (rutis 0.20, Rust 1.88, as before). yoagent-workers no longer calls `prices::enable_bundled()` in its docs, tests and example: a Worker that wants Clef's spend reported installs its own price table (see its README).
+
+## 0.28.0 (2026-12-04)
+
+**Breaking: yoagent no longer bundles prices.** `prices::enable_bundled()`, `PriceTable::builtin()` and `PriceSource::YoagentMain` are removed; costs come from a live table (`prices::enable_live`) or one you install. Model limits stay bundled and are unchanged. **Behaviour changes to know:** a cancelled or failed turn keeps the text it had streamed, and that message is sent back on the next request; `ModelConfig::anthropic("<a preset's id>", ..)` builds the preset's limits instead of 200K / 16,000; Gemini 3.6 and later (Gemini 4 included) are sent no temperature. Also in this release: a fix for an Anthropic 400 that broke a session after a thinking-only message, presets for Claude Fable 5.2 and Gemini 4 Carbon, Neon and Hydrogen, and an opt-in `ReadLog::require_read`. Ships with yoagent-rutis 0.14.0 and yoagent-workers 0.5.0.
 
 - **Breaking: yoagent no longer bundles prices.** The price snapshot compiled into the crate (`src/provider/prices.json`) is gone. A compiled-in rate goes stale when a vendor reprices and nothing in the crate can notice, so it could not be trusted. Costs now come only from data you install: a live table, or your own. Nothing else changes in how costs are computed, and the table format (`PriceTable`, schema 1) is the same. **Limits are unaffected:** the context window and most output of the models yoagent knows are still bundled (`src/provider/limits.json`, limits only) and apply with or without prices. What to change:
   - `prices::enable_bundled()` → `prices::enable_live(&PriceSource::ModelsDev).await` (native; fetches models.dev), or your own table with `prices::global::install_override(table)` or the `YOAGENT_PRICES` file (every target, offline; the only route on wasm32 besides fetching one yourself with `PriceTable::fetch` and `global::install_fetched`).

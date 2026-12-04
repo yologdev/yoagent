@@ -5,7 +5,7 @@ description: Use when building, extending or upgrading an agent on the yoagent R
 
 # yoagent: which feature for which job
 
-Written for **yoagent 0.27.9** (and yoagent-rutis 0.13.0); the recipes
+Written for **yoagent 0.28.0** (and yoagent-rutis 0.14.0); the recipes
 below are compiled by `tests/skill_test.rs`, line for line. Check what you
 build against: `cargo tree -p yoagent` or `Cargo.lock`. If you are on an
 older version, read [What changed](#what-changed) first.
@@ -300,7 +300,7 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
-- **Unreleased — breaking: no bundled prices.** The price snapshot compiled
+- **0.28.0** — breaking: no bundled prices. The price snapshot compiled
   into the crate is gone (it went stale between releases), and with it
   `prices::enable_bundled()`, `PriceTable::builtin()`,
   `global::clear_bundled()` / `is_bundled_enabled()` and
@@ -313,7 +313,18 @@ Newest first; the full list is `CHANGELOG.md`.
   Limits are unaffected — still bundled — and
   `PriceTable::builtin().entry(p, id)` for a model's limits becomes
   `ModelLimits::of(p, id)`. The decision presets and DeepSeek are priced
-  only by your own table.
+  only by your own table. Fixes: an Anthropic cache breakpoint no longer
+  lands on a thinking block (a 400 that broke the rest of the session); a
+  cancelled or failed turn keeps the text it had streamed (in `MessageEnd`,
+  `AgentEnd` and the history). Models: presets `claude_fable_5_2()`,
+  `gemini_4_carbon()`, `gemini_4_neon()`, `gemini_4_hydrogen()` (Gemini 4
+  Argon is deprecated by Google); `preset("bedrock", ..)` reads the Opus
+  4.7, 4.6 and 4.5 ids; `ModelConfig::anthropic(id, ..)` builds the bundled
+  limits for every listed Claude id; Gemini 3.6 and later are sent no
+  temperature (`accepts_sampling_params` is off). Tools: opt-in
+  `ReadLog::new().require_read(true)` refuses a `write_file` over an
+  existing file the agent never read. With yoagent-rutis 0.14.0 and
+  yoagent-workers 0.5.0 (requirement bumps).
 
 - **0.27.9** — Bedrock with thinking on always sends `maxTokens` above the
   budget: the request's `max_tokens`, else the model config's, else 8,192,

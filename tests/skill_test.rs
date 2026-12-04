@@ -373,6 +373,13 @@ fn prose_names() {
     let _ = |c: ModelConfig| c.with_accepts_sampling_params(false);
     let _ = |e: yoagent::provider::prices::PriceEntry| e.with_limits(1, 1);
     let _ = yoagent::provider::ModelLimits::of;
+    let _ = ModelConfig::claude_fable_5_2;
+    let _ = ModelConfig::gemini_4_carbon;
+    let _ = ModelConfig::gemini_4_neon;
+    let _ = ModelConfig::gemini_4_hydrogen;
+    let _ = |c: ModelConfig| c.accepts_sampling_params;
+    #[cfg(feature = "native")]
+    let _ = yoagent::tools::ReadLog::new().require_read(true);
     let _ = yoagent::provider::prices::global::install_override;
     let _ = yoagent::provider::PriceTable::from_json_str;
     let _ = |a: &mut Agent| a.reprice();
