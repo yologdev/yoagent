@@ -5,7 +5,7 @@ description: Use when building, extending or upgrading an agent on the yoagent R
 
 # yoagent: which feature for which job
 
-Written for **yoagent 0.28.0** (and yoagent-rutis 0.14.0); the recipes
+Written for **yoagent 0.28.1** (and yoagent-rutis 0.14.0); the recipes
 below are compiled by `tests/skill_test.rs`, line for line. Check what you
 build against: `cargo tree -p yoagent` or `Cargo.lock`. If you are on an
 older version, read [What changed](#what-changed) first.
@@ -300,6 +300,14 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
+- **0.28.1** — compaction level 2 summarizes only as many old turns as the
+  target needs (oldest first), instead of every turn before `keep_recent`:
+  more history survives a compaction, so compactions come sooner; lower
+  `compact_target_ratio` to keep less. Linux: opt-in
+  `StdioOptions::die_with_parent(true)` kills an MCP stdio server when its
+  host dies (the method exists only on Linux). `ThinkingLevel::XHigh` /
+  `Max` send `XHIGH` to Gemini 4 Neon and Hydrogen. The examples carry no
+  hardcoded vendor rates.
 - **0.28.0** — breaking: no bundled prices. The price snapshot compiled
   into the crate is gone (it went stale between releases), and with it
   `prices::enable_bundled()`, `PriceTable::builtin()`,
