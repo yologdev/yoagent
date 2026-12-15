@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`ModelConfig::takes_sampling_params(id)` is public.** It is the rule the first-party constructors use to set `accepts_sampling_params`: `false` for a Claude id from 4.7 on, a GPT-6 id, and a Gemini id from 3.6 on. The gateway constructors (`openai_compat`, `local`, `ollama`, `custom`) do not apply it, because what a gateway does with a temperature is its own business, so a config for such a model behind a custom base URL still sent `temperature`, and a host could only copy the rule. Now it can write `.with_accepts_sampling_params(ModelConfig::takes_sampling_params(id))`. Those constructors are unchanged. The rule now also reads a Claude id after a prefix (`anthropic/claude-opus-5.5`, `us.anthropic.claude-opus-5-5-v1:0`), which it used to take for a model with no Claude version (#476).
+
 ## 0.28.1 (2026-12-05)
 
 Compaction keeps more of the history, an opt-in Linux guard ends MCP stdio servers when their host dies, and Gemini 4 Neon and Hydrogen reach `xhigh` thinking. No breaking change; the one behaviour change is compaction's: it keeps more, so it runs sooner.

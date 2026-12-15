@@ -1091,7 +1091,8 @@ fn accepts_sampling_params_default() -> bool {
 /// `top_k`) as this crate calls it. `false` for:
 /// - a Claude id from 4.7 on, which rejects them with a 400 ("Sampling
 ///   parameters removed" in Anthropic's Opus 5.5 migration guide, for code
-///   coming from Opus 4.6 and earlier);
+///   coming from Opus 4.6 and earlier) — read from where `claude-` starts,
+///   so after a `vendor/` prefix or Bedrock's `us.anthropic.`;
 /// - a GPT-6 id (`gpt-6…`, after any `vendor/` prefix): OpenAI's
 ///   latest-model guide says "When reasoning effort is not `none`, remove
 ///   `temperature`, `top_p`, and `top_logprobs`", no GPT-6 model defaults to
@@ -1111,8 +1112,11 @@ fn accepts_sampling_params_default() -> bool {
 /// earlier Gemini models (Google only advises leaving their defaults).
 pub(crate) fn takes_sampling_params(id: &str) -> bool {
     let model = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    // The Claude name wherever it starts: after `vendor/`, or after
+    // Bedrock's `us.anthropic.` (a gateway passes such ids through).
+    let claude = model.find("claude-").map(|at| &model[at..]);
     !(model.starts_with("gpt-6")
-        || matches!(claude_version(id), Some(v) if v >= (4, 7))
+        || matches!(claude.and_then(claude_version), Some(v) if v >= (4, 7))
         || gemini_ignores_sampling_params(&model))
 }
 
@@ -1433,6 +1437,38 @@ impl ModelConfig {
     pub fn with_accepts_sampling_params(mut self, on: bool) -> Self {
         self.accepts_sampling_params = on;
         self
+    }
+
+    /// Whether the model `id` takes sampling parameters (`temperature`,
+    /// `top_p`, `top_k`), by the rule the first-party constructors use for
+    /// [`accepts_sampling_params`](Self::accepts_sampling_params): `false`
+    /// for a Claude id from 4.7 on and a GPT-6 id (both reject them), and for
+    /// a Gemini id from 3.6 on and `gemini-3.5-flash-lite` (which ignore
+    /// them); `true` for anything else, including an id it does not
+    /// recognise. A `vendor/` prefix is skipped, and so is what comes before
+    /// `claude-` (`us.anthropic.claude-opus-5-5-v1:0`).
+    ///
+    /// [`openai_compat`](Self::openai_compat), [`local`](Self::local),
+    /// [`ollama`](Self::ollama) and [`custom`](Self::custom) never apply it:
+    /// what a gateway does with a temperature is its own business (some drop
+    /// it, some translate it). When yours passes it through to such a model,
+    /// apply the rule yourself:
+    ///
+    /// ```
+    /// # use yoagent::provider::{ModelConfig, OpenAiCompat};
+    /// let id = "anthropic/claude-opus-5-5";
+    /// let config = ModelConfig::openai_compat(
+    ///     "https://gateway.example/v1",
+    ///     id,
+    ///     "my-gateway",
+    ///     OpenAiCompat::default(),
+    /// )
+    /// .with_accepts_sampling_params(ModelConfig::takes_sampling_params(id));
+    /// assert!(!config.accepts_sampling_params);
+    /// assert!(ModelConfig::takes_sampling_params("claude-haiku-4-5"));
+    /// ```
+    pub fn takes_sampling_params(id: &str) -> bool {
+        takes_sampling_params(id)
     }
 
     /// Turn [`OpenAiCompat::encrypted_reasoning`] on or off (OpenAI
@@ -4470,9 +4506,15 @@ mod tests {
             ("claude-3-5-sonnet-20241022", true),
             // A date is not a minor version: 4.0.
             ("claude-sonnet-4-20250514", true),
-            // No Claude version: today's behaviour.
+            // No Claude version.
             ("MiniMax-M2", true),
-            ("anthropic.claude-opus-4-7", true),
+            // The Claude name is read wherever it starts (#476): after a
+            // `vendor/` prefix, or Bedrock's `anthropic.`.
+            ("anthropic.claude-opus-4-7", false),
+            ("anthropic/claude-opus-5.5", false),
+            ("us.anthropic.claude-opus-5-5-v1:0", false),
+            ("anthropic/claude-sonnet-4.6", true),
+            ("us.anthropic.claude-opus-4-6-v1:0", true),
             // GPT-6: no model defaults to effort `none`, which a temperature
             // needs, and this crate never sends `none`.
             ("gpt-6-luna", false),
