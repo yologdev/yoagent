@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`ModelConfig::preset("openrouter", "deepseek/…")` finds DeepSeek's models.** OpenRouter's `deepseek/deepseek-v4.1-flash`, `deepseek/deepseek-v4-flash` and `deepseek/deepseek-v4-pro` had no preset, so they ran on the generic guess of a 128K context and 4,096 output tokens. `deepseek` is now one of the routed vendors, and the bundled limits (`limits.json`) gained `deepseek-flash` and `deepseek-v4-pro` at what DeepSeek's `/models` endpoint reports: a 1,048,576-token context and 393,216 output tokens. The first two OpenRouter ids are its names for `deepseek-flash`. As a side effect `ModelConfig::deepseek("deepseek-flash" | "deepseek-v4-pro", ..)` now has a 1,048,576 context window instead of the rounded 1,000,000; `max_tokens` stays 384,000 (#478).
+
 ## 0.28.1 (2026-12-05)
 
 Compaction keeps more of the history, an opt-in Linux guard ends MCP stdio servers when their host dies, and Gemini 4 Neon and Hydrogen reach `xhigh` thinking. No breaking change; the one behaviour change is compaction's: it keeps more, so it runs sooner.

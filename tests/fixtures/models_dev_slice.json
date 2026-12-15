@@ -275,7 +275,7 @@
     "reasoning": true,
     "tool_call": true,
     "limit": {
-     "context": 1000000,
+     "context": 1048576,
      "output": 393216
     },
     "cost": {
@@ -291,7 +291,7 @@
     "reasoning": true,
     "tool_call": true,
     "limit": {
-     "context": 1000000,
+     "context": 1048576,
      "output": 393216
     },
     "cost": {
@@ -307,7 +307,7 @@
     "reasoning": true,
     "tool_call": true,
     "limit": {
-     "context": 1000000,
+     "context": 1048576,
      "output": 393216
     },
     "cost": {

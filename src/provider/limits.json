@@ -90,6 +90,20 @@
         "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
         "verified": "2026-12-04"
       }
+    },
+    "deepseek": {
+      "deepseek-flash": {
+        "context_window": 1048576,
+        "max_output": 393216,
+        "source": "https://api.deepseek.com/models",
+        "verified": "2026-12-15"
+      },
+      "deepseek-v4-pro": {
+        "context_window": 1048576,
+        "max_output": 393216,
+        "source": "https://api.deepseek.com/models",
+        "verified": "2026-12-15"
+      }
     }
   }
 }

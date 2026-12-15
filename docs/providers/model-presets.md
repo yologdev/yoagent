@@ -107,12 +107,16 @@ flag):
 - `ModelConfig::preset("openrouter", "vendor/model")` — a vendor preset
   behind OpenRouter (`https://openrouter.ai/api/v1`, Chat Completions,
   `OpenAiCompat::openrouter()`, key from `OPENROUTER_API_KEY`), for the
-  vendors `anthropic`, `openai`, `google`, `x-ai`, `z-ai` and `qwen`, with
+  vendors `anthropic`, `openai`, `google`, `x-ai`, `z-ai`, `qwen` and `deepseek`, with
   the vendor preset's limits and `cost: None` (a gateway). The model is the
   vendor's id as OpenRouter lists it, which for Claude writes the version
   with a dot: `anthropic/claude-sonnet-4.6`, `anthropic/claude-opus-5`,
   `openai/gpt-6-sol`, `x-ai/grok-4.7`. A vendor model with no preset whose
   limits yoagent knows (`ModelLimits::of`) is found too (`anthropic/claude-opus-4.6`).
+  DeepSeek's models are found this way, under OpenRouter's names:
+  `deepseek/deepseek-v4-pro`, and `deepseek/deepseek-v4.1-flash` or
+  `deepseek/deepseek-v4-flash` for DeepSeek's `deepseek-flash` (1,048,576
+  context each).
   The dashed Anthropic spelling and variants such as `:batch` find nothing.
 - `ModelConfig::generic(provider, id)` — the provider's generic constructor
   (`anthropic`, `openai`, `google`, `xai`, `groq`, `deepseek`, `mistral`,
