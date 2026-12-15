@@ -1111,13 +1111,14 @@ fn accepts_sampling_params_default() -> bool {
 /// `true` for anything else, including an id with no Claude version, and the
 /// earlier Gemini models (Google only advises leaving their defaults).
 pub(crate) fn takes_sampling_params(id: &str) -> bool {
-    let model = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
-    // The Claude name wherever it starts: after `vendor/`, or after
-    // Bedrock's `us.anthropic.` (a gateway passes such ids through).
-    let claude = model.find("claude-").map(|at| &model[at..]);
+    let whole = id.to_ascii_lowercase();
+    let model = whole.rsplit('/').next().unwrap_or(&whole);
+    // The Claude name wherever it starts in the id: after `vendor/`, or
+    // after Bedrock's `us.anthropic.` (a gateway passes such ids through).
+    let claude = whole.find("claude-").map(|at| &whole[at..]);
     !(model.starts_with("gpt-6")
         || matches!(claude.and_then(claude_version), Some(v) if v >= (4, 7))
-        || gemini_ignores_sampling_params(&model))
+        || gemini_ignores_sampling_params(model))
 }
 
 /// Whether the lower-case Gemini model id `model` is one Google documents as
@@ -1255,8 +1256,9 @@ pub struct ModelConfig {
     /// and Gemini 3.5 Flash-Lite, so the dropped value is reported instead of
     /// sent to no effect. So do the presets built on them, including those
     /// [`preset`](Self::preset) builds for `"bedrock"` and `"openrouter"`.
-    /// Any other gateway or `custom` config keeps `true` — set it yourself —
-    /// as do OpenAI's other reasoning models, whose default effort may be
+    /// Any other gateway or `custom` config keeps `true` — set it yourself,
+    /// with [`takes_sampling_params`](Self::takes_sampling_params) for the
+    /// same rule — as do OpenAI's other reasoning models, whose default effort may be
     /// `none`.
     /// It is set from the id when the config is built, not recomputed when
     /// `id` is changed afterwards, and a config persisted before this field
@@ -1446,7 +1448,9 @@ impl ModelConfig {
     /// a Gemini id from 3.6 on and `gemini-3.5-flash-lite` (which ignore
     /// them); `true` for anything else, including an id it does not
     /// recognise. A `vendor/` prefix is skipped, and so is what comes before
-    /// `claude-` (`us.anthropic.claude-opus-5-5-v1:0`).
+    /// `claude-` (`us.anthropic.claude-opus-5-5-v1:0`). It reads names, not
+    /// a model list: an alias with a number after `claude-`
+    /// (`my-claude-proxy-8`) is taken for that Claude version.
     ///
     /// [`openai_compat`](Self::openai_compat), [`local`](Self::local),
     /// [`ollama`](Self::ollama) and [`custom`](Self::custom) never apply it:
@@ -4515,6 +4519,19 @@ mod tests {
             ("us.anthropic.claude-opus-5-5-v1:0", false),
             ("anthropic/claude-sonnet-4.6", true),
             ("us.anthropic.claude-opus-4-6-v1:0", true),
+            ("anthropic.claude-3-5-sonnet-20241022-v2:0", true),
+            ("anthropic.claude-v2:1", true),
+            ("anthropic/claude-sonnet-4.5:beta", true),
+            ("vertex_ai/claude-opus-5-5@20260101", false),
+            ("anthropic/claude-opus-4.7:thinking", false),
+            ("publishers/anthropic/models/claude-opus-4-7", false),
+            // A `/` after the name does not hide it.
+            ("claude-opus-5-5/thinking", false),
+            // A name that only contains `claude-` is read the same way: no
+            // version, no change; a number from 5 on reads as a version.
+            ("my-claude-router", true),
+            ("team-claude-3-5-sonnet", true),
+            ("my-claude-proxy-8", false),
             // GPT-6: no model defaults to effort `none`, which a temperature
             // needs, and this crate never sends `none`.
             ("gpt-6-luna", false),
