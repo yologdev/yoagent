@@ -250,11 +250,20 @@ impl AgentTool for SearchTool {
         });
 
         if lines.is_empty() {
+            // What the engine said still goes with it: GNU grep exits 1 with
+            // "stray \ before 'd'" for `\d`, which it reads as a plain `d`
+            // — without that line "No matches" reads as absence (#477).
+            let mut text = format!("No matches found for '{}'", pattern);
+            if let Some(w) = &warnings {
+                text.push_str(&format!("\nWarnings:\n{w}"));
+            }
             return Ok(ToolResult {
-                content: vec![Content::Text {
-                    text: format!("No matches found for '{}'", pattern),
-                }],
-                details: serde_json::json!({ "matches": 0, "engine": cmd_name }),
+                content: vec![Content::Text { text }],
+                details: serde_json::json!({
+                    "matches": 0,
+                    "warnings": warnings,
+                    "engine": cmd_name,
+                }),
             });
         }
 

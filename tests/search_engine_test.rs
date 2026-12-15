@@ -143,6 +143,62 @@ async fn the_grep_fallback_reads_the_pattern_as_extended_regex() {
     }
 }
 
+/// An invalid pattern on the fallback is an error, as under ripgrep, never
+/// "No matches": `foo(` was a literal as basic regex.
+#[tokio::test]
+async fn an_invalid_pattern_on_the_grep_fallback_is_an_error() {
+    let _lock = PATH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("a.txt"), "foo(bar)\n").unwrap();
+    let path = bin(&root, &[("grep", Tool::Link(system_grep()))]);
+    // SAFETY: PATH_LOCK is held.
+    unsafe { std::env::set_var("PATH", &path) };
+    let result = SearchTool::new()
+        .with_root(root.to_str().unwrap())
+        .execute(serde_json::json!({ "pattern": "foo(" }), ctx())
+        .await;
+    let error = result.expect_err("an unbalanced parenthesis").to_string();
+    assert!(error.contains("Search error"), "{error}");
+}
+
+/// A search that matched nothing still passes on what the engine said: GNU
+/// grep exits 1 and warns about `\d` (which it reads as a plain `d`), and
+/// "No matches" alone would read as absence.
+#[tokio::test]
+async fn no_matches_come_with_the_engines_warnings() {
+    let _lock = PATH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let ok = fixture(&root);
+    let path = bin(
+        &root,
+        &[(
+            "grep",
+            Tool::Script("echo \"grep: warning: stray \\\\ before 'd'\" >&2; exit 1"),
+        )],
+    );
+    let result = search(&path, &ok).await.unwrap();
+    let found = text(&result);
+    assert!(found.starts_with("No matches found"), "{found}");
+    assert!(found.contains("Warnings:\ngrep: warning: stray"), "{found}");
+    assert_eq!(result.details["matches"], 0);
+    assert!(
+        result.details["warnings"]
+            .as_str()
+            .unwrap()
+            .contains("stray"),
+        "{}",
+        result.details
+    );
+
+    // Nothing said: no warnings line, and a null in the details.
+    let quiet = bin(&root, &[("grep", Tool::Script("exit 1"))]);
+    let result = search(&quiet, &ok).await.unwrap();
+    assert_eq!(text(&result), "No matches found for 'TOKEN'");
+    assert!(result.details["warnings"].is_null());
+}
+
 #[tokio::test]
 async fn rg_is_found_without_which() {
     let _lock = PATH_LOCK.lock().await;

@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
-- **`search` reads a pattern the same way with or without ripgrep.** Where no `rg` is installed the tool falls back to `grep`, which it ran in basic-regex mode: `+ ? | ( ) { }` were literal characters there. A pattern written in the usual regex syntax, which ripgrep reads and the tool's description promises, matched under `rg` and found nothing under `grep`, and the model took "no matches" as absence. The fallback now runs `grep -E` (#477).
+- **`search`'s `grep` fallback reads `+ ? | ( ) { }` as operators, like ripgrep.** Where no `rg` is installed the tool falls back to `grep`, which it ran in basic-regex mode: those characters were literal there. A pattern in the usual regex syntax, which ripgrep reads and the tool's description promises, matched under `rg` and found nothing under `grep`, and the model took "no matches" as absence. The fallback now runs `grep -E`. The two engines still differ on Perl-style syntax: GNU grep does not know `\d`, `(?i)` or `(?:…)` (BSD grep, on macOS, takes them). For that case a "No matches found" result now carries whatever the engine wrote to stderr, under `Warnings:` and in `details.warnings`, so GNU grep's "stray \\ before 'd'" reaches the model instead of being dropped (#477).
 
 ## 0.28.1 (2026-12-05)
 
