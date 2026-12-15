@@ -214,7 +214,7 @@ matches found elsewhere are still returned, followed by the tool's stderr under 
 that found nothing and hit an error fails.
 
 The tool uses ripgrep when an `rg` is on `PATH` (looked up directly, no `which` needed) and
-`grep -r` otherwise; `details.engine` says which ran. Your own options never reach it: `rg` runs
+`grep -r -E` otherwise (extended regex, so `+ ? | ( ) { }` are operators under both); `details.engine` says which ran. Your own options never reach it: `rg` runs
 with `--no-config`, and `RIPGREP_CONFIG_PATH` and `GREP_OPTIONS` are cleared, so neither can change
 the `path:line:text` output or follow a symlink out of `allowed_paths`. They still apply to `rg` or
 `grep` run through `bash`. A search that ends abnormally (killed by a signal, an unexpected exit

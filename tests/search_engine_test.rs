@@ -101,6 +101,48 @@ async fn the_grep_fallback_ignores_grep_options() {
     );
 }
 
+/// The fallback reads the pattern as ripgrep does: `+ ? | ( ) { }` are
+/// operators. As basic regex they were literal characters, so this pattern
+/// (one a model wrote, #477) found nothing on a machine without `rg`.
+#[tokio::test]
+async fn the_grep_fallback_reads_the_pattern_as_extended_regex() {
+    let _lock = PATH_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(
+        root.join("lib.rs"),
+        "pub(crate) async fn go() {}\npub fn plain() {}\nfn private() {}\naaa\n",
+    )
+    .unwrap();
+    let path = bin(&root, &[("grep", Tool::Link(system_grep()))]);
+    // SAFETY: PATH_LOCK is held.
+    unsafe { std::env::set_var("PATH", &path) };
+    let run = |pattern: &'static str| {
+        let root = root.clone();
+        async move {
+            SearchTool::new()
+                .with_root(root.to_str().unwrap())
+                .execute(serde_json::json!({ "pattern": pattern }), ctx())
+                .await
+        }
+    };
+
+    let result = run(r"^\s*pub(\([a-z]+\))?\s+(async\s+)?fn\s+\w+")
+        .await
+        .unwrap();
+    assert_eq!(result.details["engine"], "grep");
+    let found = text(&result);
+    assert!(found.contains(":1:pub(crate) async fn go()"), "{found}");
+    assert!(found.contains(":2:pub fn plain()"), "{found}");
+    assert!(!found.contains("fn private"), "{found}");
+
+    // Each operator on its own.
+    for (pattern, line) in [("a{3}", ":4:aaa"), ("go|nowhere", ":1:"), ("a+$", ":4:aaa")] {
+        let result = run(pattern).await.unwrap();
+        assert!(text(&result).contains(line), "{pattern}: {}", text(&result));
+    }
+}
+
 #[tokio::test]
 async fn rg_is_found_without_which() {
     let _lock = PATH_LOCK.lock().await;

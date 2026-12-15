@@ -345,7 +345,10 @@ fn build_grep_args(
     include: Option<&str>,
     case_sensitive: bool,
 ) -> (String, Vec<String>) {
-    let mut args = vec!["-r".into(), "-n".into()];
+    // `-E`: extended regex, the syntax ripgrep reads and a model writes.
+    // Without it grep takes `+ ? | ( ) { }` as literal characters, so a
+    // correct pattern found nothing wherever `rg` is missing (#477).
+    let mut args = vec!["-r".into(), "-n".into(), "-E".into()];
 
     if !case_sensitive {
         args.push("-i".into());
@@ -381,5 +384,7 @@ mod tests {
         let (_, grep) = build_grep_args("--pre=sh", "-x", Some("*.rs"), false);
         assert_eq!(grep[grep.len() - 4..], ["-e", "--pre=sh", "--", "-x"]);
         assert!(grep.contains(&"--include=*.rs".to_string()));
+        // Extended regex, like ripgrep (#477).
+        assert!(grep.contains(&"-E".to_string()));
     }
 }

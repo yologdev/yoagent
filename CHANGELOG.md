@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`search` reads a pattern the same way with or without ripgrep.** Where no `rg` is installed the tool falls back to `grep`, which it ran in basic-regex mode: `+ ? | ( ) { }` were literal characters there. A pattern written in the usual regex syntax, which ripgrep reads and the tool's description promises, matched under `rg` and found nothing under `grep`, and the model took "no matches" as absence. The fallback now runs `grep -E` (#477).
+
 ## 0.28.1 (2026-12-05)
 
 Compaction keeps more of the history, an opt-in Linux guard ends MCP stdio servers when their host dies, and Gemini 4 Neon and Hydrogen reach `xhigh` thinking. No breaking change; the one behaviour change is compaction's: it keeps more, so it runs sooner.
