@@ -115,8 +115,12 @@ flag):
   limits yoagent knows (`ModelLimits::of`) is found too (`anthropic/claude-opus-4.6`).
   DeepSeek's models are found this way, under OpenRouter's names:
   `deepseek/deepseek-v4-pro`, and `deepseek/deepseek-v4.1-flash` or
-  `deepseek/deepseek-v4-flash` for DeepSeek's `deepseek-flash` (1,048,576
-  context each).
+  `deepseek/deepseek-v4-flash`, which take `deepseek-flash`'s limits
+  (1,048,576 context each). A routed config for a model without a named
+  preset asks for at most 64,000 output tokens, whatever the vendor's own
+  default (DeepSeek's is 384,000), and is
+  OpenRouter's request shape, not the vendor's: `ThinkingLevel::Off` sends
+  no thinking field, so DeepSeek's models think at OpenRouter's default.
   The dashed Anthropic spelling and variants such as `:batch` find nothing.
 - `ModelConfig::generic(provider, id)` — the provider's generic constructor
   (`anthropic`, `openai`, `google`, `xai`, `groq`, `deepseek`, `mistral`,

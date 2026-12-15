@@ -969,11 +969,18 @@ const OPENROUTER_VENDORS: &[(&str, &str)] = &[
     ("deepseek", "deepseek"),
 ];
 
-/// OpenRouter ids that name a vendor's model by another id than the vendor
-/// does, as `(OpenRouter id, vendor's id)` (its `/api/v1/models` listing,
-/// checked 2026-12-15): DeepSeek calls V4.1 Flash `deepseek-flash`, and
-/// serves the older `deepseek-v4-flash` id with it. Same limits on both
-/// sides for each row.
+/// The most output tokens asked of OpenRouter for a vendor model that has
+/// limits but no named preset: the cap of the presets' own rule
+/// (`config_limits`). A named preset keeps its own figure.
+const OPENROUTER_MAX_TOKENS: u32 = 64_000;
+
+/// OpenRouter ids whose limits are a vendor model's under another id, as
+/// `(OpenRouter id, vendor's id)` (its `/api/v1/models` listing, checked
+/// 2026-12-15). DeepSeek calls V4.1 Flash `deepseek-flash`. OpenRouter's
+/// `deepseek/deepseek-v4-flash` is the older V4 Flash, a model of its own
+/// there with the same limits (DeepSeek itself lists no `deepseek-v4-flash`
+/// any more and answers that id with V4.1 Flash). Only the limits are
+/// taken: each row must have the same ones on both sides.
 const OPENROUTER_SPELLINGS: &[(&str, &str)] = &[
     ("deepseek/deepseek-v4.1-flash", "deepseek-flash"),
     ("deepseek/deepseek-v4-flash", "deepseek-flash"),
@@ -2517,8 +2524,16 @@ impl ModelConfig {
                 })
         } else {
             Self::named_preset(provider, model).or_else(|| {
+                // Not a preset: at most the presets' rule's 64K. A vendor's
+                // own default can be far higher (DeepSeek's constructor asks
+                // for 384,000), more than some of the hosts OpenRouter
+                // routes a model to will write.
                 super::prices::global::resolved_limits(provider, model)
                     .and_then(|_| Self::generic(provider, model))
+                    .map(|config| Self {
+                        max_tokens: config.max_tokens.min(OPENROUTER_MAX_TOKENS),
+                        ..config
+                    })
             })
         }?;
         Some(Self {
@@ -3324,9 +3339,11 @@ mod tests {
             assert_eq!(routed.provider, "openrouter");
             assert_eq!(routed.api, ApiProtocol::OpenAiCompletions);
             assert_eq!(routed.base_url, OPENROUTER_BASE_URL);
+            // DeepSeek's context window; the output asked for is capped at
+            // the presets' 64K, not DeepSeek's own 384,000 default.
             assert_eq!(
                 (routed.context_window, routed.max_tokens),
-                (1_048_576, 384_000),
+                (1_048_576, 64_000),
                 "{id}"
             );
             assert!(routed.cost.is_none() && !routed.list_priced, "{id}");
@@ -3338,6 +3355,10 @@ mod tests {
             "deepseek/deepseek-flash",
             "deepseek/deepseek-v3.2",
             "deepseek/deepseek-v4.1-flash:batch",
+            // Exact ids only: a dated snapshot or another case is not found.
+            "deepseek/deepseek-v4-pro-0813",
+            "deepseek/DeepSeek-V4-Pro",
+            "DeepSeek/deepseek-v4-pro",
         ] {
             assert!(ModelConfig::preset("openrouter", id).is_none(), "{id}");
         }
