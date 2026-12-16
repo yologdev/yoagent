@@ -93,6 +93,55 @@ async fn a_model_that_takes_sampling_params_is_sent_the_temperature() {
     assert_eq!(sent_temperature(ModelConfig::mock()).await, Some(0.2));
 }
 
+/// A gateway constructor never infers the flag, so a caller applies the
+/// public rule itself (#476); the loop then leaves the temperature out.
+#[tokio::test]
+async fn a_gateway_config_can_apply_the_rule_itself() {
+    use yoagent::provider::OpenAiCompat;
+    let gateway = |id: &str| {
+        ModelConfig::openai_compat(
+            "https://gateway.example/v1",
+            id,
+            "my-gateway",
+            OpenAiCompat::default(),
+        )
+    };
+    for id in [
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-opus-5.5",
+        "us.anthropic.claude-opus-5-5-v1:0",
+        "gpt-6-sol",
+        "google/gemini-4-neon",
+    ] {
+        assert!(!ModelConfig::takes_sampling_params(id), "{id}");
+        // Not inferred: the temperature is sent as given.
+        assert!(gateway(id).accepts_sampling_params, "{id}");
+        assert_eq!(sent_temperature(gateway(id)).await, Some(0.2), "{id}");
+        let inferred =
+            gateway(id).with_accepts_sampling_params(ModelConfig::takes_sampling_params(id));
+        assert_eq!(sent_temperature(inferred).await, None, "{id}");
+    }
+    for id in [
+        "claude-haiku-4-5",
+        "anthropic/claude-sonnet-4.6",
+        "us.anthropic.claude-opus-4-6-v1:0",
+        "gpt-4o",
+        "gemini-3.1-pro-preview",
+        "llama-3.3-70b",
+        "",
+    ] {
+        assert!(ModelConfig::takes_sampling_params(id), "{id}");
+    }
+    // The first-party constructors agree with it.
+    for id in ["claude-opus-5-5", "claude-haiku-4-5"] {
+        assert_eq!(
+            ModelConfig::anthropic(id, id).accepts_sampling_params,
+            ModelConfig::takes_sampling_params(id),
+            "{id}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_flag_can_be_turned_off_for_any_model() {
     assert_eq!(
