@@ -150,7 +150,8 @@ operating system's certificate store. Two kinds of host need more:
 - **A server signed by a private CA**, such as a corporate gateway.
 
 For both, hand yoagent the certificates once at startup, before building
-agents:
+decision models, MCP HTTP clients or OpenAPI tools (those keep the client they
+were built with; provider requests pick the certificates up at once):
 
 ```rust
 let pem = std::fs::read("/etc/my-app/roots.pem")?;
@@ -160,14 +161,17 @@ let added = yoagent::tls::add_root_certificates(&pem)?;
 `pem` is PEM text with one or more certificates (a `ca-certificates.crt`
 works as is). They are trusted **in addition to** the system's store, by every
 client built afterwards, for the life of the process; the call returns how
-many it read and logs one `info!` line. With certificates added, an empty
-system store is no longer an error. Text holding no certificate, or one that
-cannot be used as a root, is an error and adds nothing.
+many certificates `pem` holds and logs one `info!` line when they are new.
+With certificates added, an empty system store is no longer an error.
+
+Every certificate given becomes a trust anchor, CA or not, so pass only what
+you mean to trust. Text holding no certificate, a certificate that does not
+parse, or any other PEM block (a private key, OpenSSL's `TRUSTED
+CERTIFICATE`) is an error and adds nothing.
 
 yoagent ships no certificates of its own: which roots to trust is the host's
 choice. A program that wants Mozilla's list on machines without one can embed
-it (for example from the `webpki-root-certs` crate, or a `cacert.pem`) and
-pass it here. Without code, `SSL_CERT_FILE` / `SSL_CERT_DIR` name the store
+it as PEM (a `cacert.pem`) and pass it here. Without code, `SSL_CERT_FILE` / `SSL_CERT_DIR` name the store
 on Linux. Native builds only: on wasm32 the host's `fetch` does TLS.
 
 ## StreamProvider Trait

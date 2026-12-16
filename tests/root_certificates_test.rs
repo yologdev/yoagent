@@ -2,12 +2,16 @@
 //! builds also trusts the certificates a host adds (#475).
 //!
 //! An HTTPS server signed by a CA made here stands in for a server behind a
-//! private CA, and — with `SSL_CERT_FILE` naming an empty file — for any
-//! server reached from a machine whose own store is empty: on Linux no
-//! client can be built there at all, which is what stopped agents in slim
-//! container images. The server answers every request with a 401, so "the
+//! private CA, and — on Linux, where `SSL_CERT_FILE` naming an empty file
+//! empties the store — for any server reached from a machine without CA
+//! certificates: no client can be built there at all, which is what stopped
+//! agents in slim container images. The server answers every request with a 401, so "the
 //! TLS handshake passed" reads as an HTTP error and "it did not" as anything
 //! else.
+//!
+//! Covered: the providers, the price fetch, MCP, a decision model and the
+//! OpenAPI spec fetch (not an OpenAPI tool's own call client, built the same
+//! way).
 //!
 //! Its own binary with one test: the certificates and `SSL_CERT_FILE` are
 //! process-wide.
@@ -69,8 +73,19 @@ async fn https_server() -> (String, String) {
                 let Ok(mut stream) = acceptor.accept(socket).await else {
                     return;
                 };
-                let mut request = [0u8; 4096];
-                let _ = stream.read(&mut request).await;
+                // The whole request before answering: closing on unread
+                // bytes could reset the connection under the client.
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let Ok(n) = stream.read(&mut chunk).await else {
+                        return;
+                    };
+                    request.extend_from_slice(&chunk[..n]);
+                    if n == 0 || whole_request(&request) {
+                        break;
+                    }
+                }
                 let _ = stream
                     .write_all(
                         b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\n\
@@ -82,6 +97,20 @@ async fn https_server() -> (String, String) {
         }
     });
     (ca_pem, base)
+}
+
+/// Whether `request` holds its head and the body its `content-length` names.
+fn whole_request(request: &[u8]) -> bool {
+    let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+    let body = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    request.len() >= head_end + 4 + body
 }
 
 async fn send(provider: &dyn StreamProvider, mut config: ModelConfig, base: &str) -> ProviderError {
@@ -125,6 +154,8 @@ async fn added_root_certificates_are_trusted_by_every_client() {
         std::env::remove_var("SSL_CERT_DIR");
     }
     let (ca_pem, base) = https_server().await;
+    // A second server under another CA, which plays the system's store later.
+    let (system_pem, system_base) = https_server().await;
 
     // Before: the server's CA is unknown. On Linux, with the system's store
     // empty, the client cannot even be built, and the error names the fix.
@@ -155,6 +186,18 @@ async fn added_root_certificates_are_trusted_by_every_client() {
     // One bad block refuses the whole text, the good certificate included.
     let mixed = format!("{ca_pem}{}", String::from_utf8_lossy(junk));
     assert!(add_root_certificates(mixed.as_bytes()).is_err());
+    // So does a block that is not a plain certificate: the PEM reader would
+    // skip a private key or OpenSSL's trusted form without a word.
+    for label in ["PRIVATE KEY", "TRUSTED CERTIFICATE"] {
+        let with_other =
+            format!("{ca_pem}-----BEGIN {label}-----\nc2VjcmV0IGtleQ==\n-----END {label}-----\n");
+        let refused = add_root_certificates(with_other.as_bytes()).unwrap_err();
+        assert!(
+            refused.to_string().contains("other than `CERTIFICATE`"),
+            "{refused}"
+        );
+        assert!(!refused.to_string().contains("c2VjcmV0"), "{refused}");
+    }
     for err in provider_errors(&base).await {
         assert!(!matches!(&err, ProviderError::Auth(_)), "{err:?}");
     }
@@ -166,6 +209,25 @@ async fn added_root_certificates_are_trusted_by_every_client() {
     // After: the handshake passes, so each client gets the server's 401.
     for err in provider_errors(&base).await {
         assert!(matches!(&err, ProviderError::Auth(_)), "{err:?}");
+    }
+
+    // "In addition to" the system's store, not in its place: with the other
+    // CA as the store, both servers are reached. Linux only: elsewhere the
+    // store is the OS's own, which a test cannot add to.
+    if cfg!(target_os = "linux") {
+        for err in provider_errors(&system_base).await {
+            assert!(matches!(&err, ProviderError::Network(_)), "{err:?}");
+        }
+        let store = dir.path().join("system.pem");
+        std::fs::write(&store, &system_pem).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("SSL_CERT_FILE", &store) };
+        for base in [&system_base, &base] {
+            for err in provider_errors(base).await {
+                assert!(matches!(&err, ProviderError::Auth(_)), "{err:?}");
+            }
+        }
+        unsafe { std::env::set_var("SSL_CERT_FILE", &empty) };
     }
 
     let prices = PriceTable::fetch(&PriceSource::Url(format!("{base}/prices.json")))
@@ -210,7 +272,11 @@ async fn added_root_certificates_are_trusted_by_every_client() {
             panic!("`{{}}` is no spec");
         };
         assert!(
-            !matches!(&err, yoagent::openapi::OpenApiError::HttpError(_)),
+            !matches!(
+                &err,
+                yoagent::openapi::OpenApiError::HttpError(_)
+                    | yoagent::openapi::OpenApiError::IoError(_)
+            ),
             "{err:?}"
         );
     }

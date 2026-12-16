@@ -302,7 +302,14 @@ impl PriceTable {
         // fetch-based wasm32 client has only the former (an `AbortSignal`).
         let client = crate::tls::with_added_roots(reqwest::Client::builder())
             .build()
-            .map_err(request_error)?;
+            .map_err(|e| PriceError::Request {
+                url: url.clone(),
+                // Nothing was sent: say why no client could be built, with
+                // its causes (reqwest's own text is only "builder error").
+                source: Arc::new(std::io::Error::other(
+                    crate::provider::client_build_error_text(&e),
+                )),
+            })?;
         let resp = client
             .get(&url)
             .timeout(timeout)

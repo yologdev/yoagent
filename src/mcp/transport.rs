@@ -1604,7 +1604,7 @@ impl HttpTransport {
         let _ = redirects;
         builder
             .build()
-            .map_err(|e| McpError::Transport(format!("Failed to build HTTP client: {e}")))
+            .map_err(|e| McpError::Transport(crate::provider::client_build_error_text(&e)))
     }
 
     /// Which redirects to follow (native targets; on wasm32 the host's
