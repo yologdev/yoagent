@@ -23,7 +23,8 @@ const LIMITS_JSON: &str = include_str!("limits.json");
 /// These are the model's own limits, not a config's: a first-party
 /// constructor sets
 /// [`ModelConfig::max_tokens`](crate::provider::ModelConfig::max_tokens) to
-/// half of `max_output`, at most 64,000 (see
+/// half of `max_output`, at most 64,000 — or to the provider's own default
+/// when that is higher and fits (DeepSeek's 384,000) (see
 /// [`prices`](crate::provider::prices#limits)).
 ///
 /// ```
