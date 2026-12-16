@@ -238,7 +238,8 @@ yourself. `DecisionModel::with_cost` sets a rate on one handle instead.
 Limits, unlike prices, **are bundled**. yoagent carries the context window
 and the most output tokens of the models listed in
 [`src/provider/limits.json`](https://github.com/yologdev/yoagent/blob/main/src/provider/limits.json)
-(today the Claude models, the named presets' and Opus 4.5, 4.6 and 4.7).
+(today the Claude models — the named presets' and Opus 4.5, 4.6 and 4.7 —
+and DeepSeek's `deepseek-flash` and `deepseek-v4-pro`).
 They apply whether or not any price is installed: a wrong limit costs no
 more than the generic guess it replaces. The file holds limits only, no
 rates.

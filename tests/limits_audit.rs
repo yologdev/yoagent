@@ -40,7 +40,7 @@ const EXCEPTIONS: &[(&str, &str, &str)] = &[];
 
 /// The fewest rows `limits.json` may hold: a count derived from the file
 /// itself could not notice it shrinking.
-const MIN_ROWS: usize = 14;
+const MIN_ROWS: usize = 16;
 
 /// Every row of `limits.json` as `((provider, id), (context_window, max_output))`.
 fn rows() -> BTreeMap<(String, String), (u64, u64)> {
@@ -148,6 +148,8 @@ fn every_row_agrees_with_the_models_dev_slice() {
             "anthropic/claude-opus-5-5",
             "anthropic/claude-sonnet-4-6",
             "anthropic/claude-sonnet-5",
+            "deepseek/deepseek-flash",
+            "deepseek/deepseek-v4-pro",
         ],
         "the rows the slice lists limits for"
     );

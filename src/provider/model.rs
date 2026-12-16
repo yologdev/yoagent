@@ -966,13 +966,34 @@ const OPENROUTER_VENDORS: &[(&str, &str)] = &[
     ("x-ai", "xai"),
     ("z-ai", "zai"),
     ("qwen", "qwen"),
+    ("deepseek", "deepseek"),
+];
+
+/// The most output tokens asked of OpenRouter for a vendor model that has
+/// limits but no named preset: the cap of the presets' own rule
+/// (`config_limits`). A named preset keeps its own figure.
+const OPENROUTER_MAX_TOKENS: u32 = 64_000;
+
+/// OpenRouter ids whose limits are a vendor model's under another id, as
+/// `(OpenRouter id, vendor's id)` (its `/api/v1/models` listing, checked
+/// 2026-12-15). DeepSeek calls V4.1 Flash `deepseek-flash`. OpenRouter's
+/// `deepseek/deepseek-v4-flash` is the older V4 Flash, a model of its own
+/// there with the same limits (DeepSeek itself lists no `deepseek-v4-flash`
+/// any more and answers that id with V4.1 Flash). Only the limits are
+/// taken: each row must have the same ones on both sides.
+const OPENROUTER_SPELLINGS: &[(&str, &str)] = &[
+    ("deepseek/deepseek-v4.1-flash", "deepseek-flash"),
+    ("deepseek/deepseek-v4-flash", "deepseek-flash"),
 ];
 
 /// `vendor/id`s whose preset OpenRouter does not serve under that id (its
 /// `/api/v1/models` listing, checked 2026-11-03): OpenRouter lists Qwen3.8
 /// Max only as dated snapshots (`qwen/qwen3.8-max-0902`, `-20260902`) and
 /// `-prime`, so the bare id would build a config for a model it rejects.
-const OPENROUTER_UNLISTED: &[&str] = &["qwen/qwen3.8-max"];
+/// It lists DeepSeek's V4.1 Flash as `deepseek/deepseek-v4.1-flash`, never
+/// under DeepSeek's own id `deepseek-flash` (checked 2026-12-15; see
+/// `OPENROUTER_SPELLINGS`).
+const OPENROUTER_UNLISTED: &[&str] = &["qwen/qwen3.8-max", "deepseek/deepseek-flash"];
 
 /// A config's `(context_window, max_tokens)` from a model's
 /// `(context_window, max_output)` (the bundled limits, or a price table's):
@@ -2337,8 +2358,8 @@ impl ModelConfig {
     ///   adaptive-only Claude models (Sonnet 5.5, Opus 5.5, Haiku 5.5,
     ///   Fable 5.1) reject.
     /// - `"openrouter"`: an OpenRouter model id, `<vendor>/<model>`, for the
-    ///   vendors `anthropic`, `openai`, `google`, `x-ai` (xAI), `z-ai` (Z.ai)
-    ///   and `qwen` — OpenRouter's Chat Completions endpoint
+    ///   vendors `anthropic`, `openai`, `google`, `x-ai` (xAI), `z-ai` (Z.ai),
+    ///   `qwen` and `deepseek` — OpenRouter's Chat Completions endpoint
     ///   (`https://openrouter.ai/api/v1`, [`OpenAiCompat::openrouter`]). The
     ///   model is the vendor's id, except that OpenRouter writes a Claude
     ///   version with a dot (`anthropic/claude-sonnet-4.6` for
@@ -2346,7 +2367,9 @@ impl ModelConfig {
     ///   `:batch`, and vendors without presets find nothing. Besides the
     ///   vendor's named presets, a vendor model whose limits yoagent knows
     ///   ([`ModelLimits::of`](super::ModelLimits::of)) is found too, with
-    ///   those limits (`anthropic/claude-opus-4.6`).
+    ///   those limits (`anthropic/claude-opus-4.6`, `deepseek/deepseek-v4-pro`;
+    ///   `deepseek/deepseek-v4.1-flash` and `deepseek/deepseek-v4-flash` are
+    ///   OpenRouter's names for DeepSeek's `deepseek-flash`).
     ///
     /// From `provider/id` text, split at the first `/` (Groq's and
     /// OpenRouter's ids contain one), and fall back to
@@ -2482,6 +2505,10 @@ impl ModelConfig {
         }
         let (vendor, model) = id.split_once('/')?;
         let (_, provider) = OPENROUTER_VENDORS.iter().find(|(v, _)| *v == vendor)?;
+        let model = OPENROUTER_SPELLINGS
+            .iter()
+            .find(|(routed, _)| *routed == id)
+            .map_or(model, |(_, vendor_id)| vendor_id);
         // A named preset, else a vendor model whose limits `resolved_limits`
         // finds (built by the vendor's generic constructor, which reads them).
         let preset = if *provider == "anthropic" {
@@ -2497,8 +2524,16 @@ impl ModelConfig {
                 })
         } else {
             Self::named_preset(provider, model).or_else(|| {
+                // Not a preset: at most the presets' rule's 64K. A vendor's
+                // own default can be far higher (DeepSeek's constructor asks
+                // for 384,000), more than some of the hosts OpenRouter
+                // routes a model to will write.
                 super::prices::global::resolved_limits(provider, model)
                     .and_then(|_| Self::generic(provider, model))
+                    .map(|config| Self {
+                        max_tokens: config.max_tokens.min(OPENROUTER_MAX_TOKENS),
+                        ..config
+                    })
             })
         }?;
         Some(Self {
@@ -3139,7 +3174,9 @@ impl ModelConfig {
     /// Flash; prefer `deepseek-flash`.
     ///
     /// Limits: 1M context, 384K output tokens, for every id (DeepSeek has no
-    /// named preset).
+    /// named preset). `deepseek-flash` and `deepseek-v4-pro` get the exact
+    /// context window DeepSeek's `/models` reports, 1,048,576, from the
+    /// bundled limits.
     pub fn deepseek(id: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -3236,6 +3273,8 @@ mod tests {
         ("anthropic", "claude-opus-4-5"),
         ("anthropic", "claude-opus-4-6"),
         ("anthropic", "claude-opus-4-7"),
+        ("deepseek", "deepseek-flash"),
+        ("deepseek", "deepseek-v4-pro"),
     ];
 
     /// The presets' rule, at its edges: half the most output, at least 1,
@@ -3283,6 +3322,77 @@ mod tests {
             (1_000_000, 64_000)
         );
         assert!(legacy.cost.is_none(), "a gateway bills its own rates");
+    }
+
+    /// OpenRouter's DeepSeek ids resolve to DeepSeek's limits, under
+    /// OpenRouter's own spellings (#478): they ran on the generic 128K /
+    /// 4,096 guess while `deepseek` had no vendor row.
+    #[test]
+    fn openrouter_finds_deepseek_under_its_own_spellings() {
+        for id in [
+            "deepseek/deepseek-v4.1-flash",
+            "deepseek/deepseek-v4-flash",
+            "deepseek/deepseek-v4-pro",
+        ] {
+            let routed = ModelConfig::preset("openrouter", id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(routed.id, id, "the id sent is OpenRouter's");
+            assert_eq!(routed.provider, "openrouter");
+            assert_eq!(routed.api, ApiProtocol::OpenAiCompletions);
+            assert_eq!(routed.base_url, OPENROUTER_BASE_URL);
+            // DeepSeek's context window; the output asked for is capped at
+            // the presets' 64K, not DeepSeek's own 384,000 default.
+            assert_eq!(
+                (routed.context_window, routed.max_tokens),
+                (1_048_576, 64_000),
+                "{id}"
+            );
+            assert!(routed.cost.is_none() && !routed.list_priced, "{id}");
+            assert!(routed.compat.is_some(), "{id}");
+        }
+        // DeepSeek's own spelling of V4.1 Flash is not an OpenRouter id, and
+        // a model without limits is still not found.
+        for id in [
+            "deepseek/deepseek-flash",
+            "deepseek/deepseek-v3.2",
+            "deepseek/deepseek-v4.1-flash:batch",
+            // Exact ids only: a dated snapshot or another case is not found.
+            "deepseek/deepseek-v4-pro-0813",
+            "deepseek/DeepSeek-V4-Pro",
+            "DeepSeek/deepseek-v4-pro",
+        ] {
+            assert!(ModelConfig::preset("openrouter", id).is_none(), "{id}");
+        }
+        // Every spelling names a routed vendor and a model with limits.
+        for (routed, vendor_id) in OPENROUTER_SPELLINGS {
+            let (vendor, _) = routed.split_once('/').unwrap();
+            let (_, provider) = OPENROUTER_VENDORS
+                .iter()
+                .find(|(v, _)| *v == vendor)
+                .unwrap_or_else(|| panic!("{routed}: no vendor row"));
+            assert!(
+                crate::provider::ModelLimits::of(provider, vendor_id).is_some(),
+                "{routed} → {provider}/{vendor_id} has no limits"
+            );
+        }
+    }
+
+    /// DeepSeek's own ids take the bundled limits too.
+    #[test]
+    fn deepseek_ids_take_the_bundled_limits() {
+        for id in ["deepseek-flash", "deepseek-v4-pro"] {
+            let config = ModelConfig::deepseek(id, id);
+            assert_eq!(
+                (config.context_window, config.max_tokens),
+                (1_048_576, 384_000),
+                "{id}"
+            );
+        }
+        // An id without a row keeps the constructor's defaults.
+        let other = ModelConfig::deepseek("deepseek-v4-flash", "x");
+        assert_eq!(
+            (other.context_window, other.max_tokens),
+            (1_000_000, 384_000)
+        );
     }
 
     /// A model with no preset takes its limits from the bundled limits —
@@ -3347,7 +3457,7 @@ mod tests {
             assert_eq!(generic.context_window, limits.0, "{provider}/{id}");
             assert!(!generic.has_default_limits(), "{provider}/{id}");
         }
-        assert_eq!(seen, 14);
+        assert_eq!(seen, 16);
         for (provider, id) in LIMITS_WITHOUT_PRESET {
             assert!(
                 crate::provider::limits::bundled()
