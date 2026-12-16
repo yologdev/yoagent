@@ -105,6 +105,7 @@ pub mod session;
 pub mod shared_state;
 pub mod skills;
 pub mod sub_agent;
+pub mod tls;
 pub mod tool_source;
 pub mod tools;
 pub mod types;

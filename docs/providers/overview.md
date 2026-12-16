@@ -138,6 +138,38 @@ with them unset.
 the above is found. Pass every key with `with_api_key` (see
 [WebAssembly & Cloudflare Workers](../guides/wasm-workers.md)).
 
+## Root certificates
+
+yoagent builds its own HTTPS clients — for providers, decision backends, the
+MCP HTTP transport, OpenAPI tools and the price fetch — and each trusts the
+operating system's certificate store. Two kinds of host need more:
+
+- **A machine with an empty store**, such as a slim container image without
+  the `ca-certificates` package. On Linux no client can be built there, and
+  every request fails with "No CA certificates were loaded from the system".
+- **A server signed by a private CA**, such as a corporate gateway.
+
+For both, hand yoagent the certificates once at startup, before building
+agents:
+
+```rust
+let pem = std::fs::read("/etc/my-app/roots.pem")?;
+let added = yoagent::tls::add_root_certificates(&pem)?;
+```
+
+`pem` is PEM text with one or more certificates (a `ca-certificates.crt`
+works as is). They are trusted **in addition to** the system's store, by every
+client built afterwards, for the life of the process; the call returns how
+many it read and logs one `info!` line. With certificates added, an empty
+system store is no longer an error. Text holding no certificate, or one that
+cannot be used as a root, is an error and adds nothing.
+
+yoagent ships no certificates of its own: which roots to trust is the host's
+choice. A program that wants Mozilla's list on machines without one can embed
+it (for example from the `webpki-root-certs` crate, or a `cacert.pem`) and
+pass it here. Without code, `SSL_CERT_FILE` / `SSL_CERT_DIR` name the store
+on Linux. Native builds only: on wasm32 the host's `fetch` does TLS.
+
 ## StreamProvider Trait
 
 ```rust

@@ -47,7 +47,7 @@ impl OpenApiToolAdapter {
         config: OpenApiConfig,
         filter: &OperationFilter,
     ) -> Result<Vec<Self>, OpenApiError> {
-        let client = reqwest::Client::builder()
+        let client = crate::tls::with_added_roots(reqwest::Client::builder())
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
             .build()
             .map_err(OpenApiError::HttpError)?;
@@ -72,7 +72,7 @@ impl OpenApiToolAdapter {
             .ok_or(OpenApiError::NoBaseUrl)?;
 
         let client = Arc::new(
-            reqwest::Client::builder()
+            crate::tls::with_added_roots(reqwest::Client::builder())
                 .timeout(std::time::Duration::from_secs(config.timeout_secs))
                 .build()
                 .map_err(OpenApiError::HttpError)?,
