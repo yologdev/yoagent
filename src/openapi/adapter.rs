@@ -20,6 +20,15 @@ pub struct OpenApiToolAdapter {
     tool_name: String,
 }
 
+/// Why no HTTP client could be built, with its causes and the usual fix
+/// (reqwest's own text is only "builder error"). Carried as an I/O error:
+/// `OpenApiError` is exhaustive, so it cannot gain a variant.
+fn client_build_error(e: reqwest::Error) -> OpenApiError {
+    OpenApiError::IoError(std::io::Error::other(
+        crate::provider::client_build_error_text(&e),
+    ))
+}
+
 impl OpenApiToolAdapter {
     /// Parse an OpenAPI spec from a string (JSON or YAML) and create tool adapters.
     pub fn from_str(
@@ -47,10 +56,10 @@ impl OpenApiToolAdapter {
         config: OpenApiConfig,
         filter: &OperationFilter,
     ) -> Result<Vec<Self>, OpenApiError> {
-        let client = reqwest::Client::builder()
+        let client = crate::tls::with_added_roots(reqwest::Client::builder())
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
             .build()
-            .map_err(OpenApiError::HttpError)?;
+            .map_err(client_build_error)?;
         let resp = client.get(url).send().await?.text().await?;
         Self::from_str(&resp, config, filter)
     }
@@ -72,10 +81,10 @@ impl OpenApiToolAdapter {
             .ok_or(OpenApiError::NoBaseUrl)?;
 
         let client = Arc::new(
-            reqwest::Client::builder()
+            crate::tls::with_added_roots(reqwest::Client::builder())
                 .timeout(std::time::Duration::from_secs(config.timeout_secs))
                 .build()
-                .map_err(OpenApiError::HttpError)?,
+                .map_err(client_build_error)?,
         );
 
         let mut adapters = Vec::new();

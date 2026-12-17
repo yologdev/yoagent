@@ -1593,7 +1593,7 @@ impl HttpTransport {
     }
 
     fn client_for(redirects: Redirects) -> Result<reqwest::Client, McpError> {
-        let builder = reqwest::Client::builder();
+        let builder = crate::tls::with_added_roots(reqwest::Client::builder());
         // The fetch-based wasm client has no read timeout and no redirect
         // policy; the host's own request limits and `fetch` apply there.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1604,7 +1604,7 @@ impl HttpTransport {
         let _ = redirects;
         builder
             .build()
-            .map_err(|e| McpError::Transport(format!("Failed to build HTTP client: {e}")))
+            .map_err(|e| McpError::Transport(crate::provider::client_build_error_text(&e)))
     }
 
     /// Which redirects to follow (native targets; on wasm32 the host's
