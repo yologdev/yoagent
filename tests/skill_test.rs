@@ -373,6 +373,10 @@ fn prose_names() {
     let _ = |c: ModelConfig| c.with_accepts_sampling_params(false);
     let _ = |e: yoagent::provider::prices::PriceEntry| e.with_limits(1, 1);
     let _ = yoagent::provider::ModelLimits::of;
+    let _ =
+        |c: ModelConfig, t: &yoagent::provider::PriceTable| c.with_prices(t).with_limits_from(t);
+    #[cfg(feature = "native")]
+    let _ = yoagent::tls::add_root_certificates;
     let _ = ModelConfig::claude_fable_5_2;
     let _ = ModelConfig::gemini_4_carbon;
     let _ = ModelConfig::gemini_4_neon;
