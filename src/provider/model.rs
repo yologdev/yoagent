@@ -1541,6 +1541,47 @@ impl ModelConfig {
         self
     }
 
+    /// Take `context_window` and `max_tokens` from `table`'s entry for this
+    /// config's `(provider, id)`, when that entry states the model's limits.
+    ///
+    /// [`with_prices`](Self::with_prices) copies an entry's rates and leaves
+    /// the limits alone, and only the first-party constructors read a
+    /// table's limits on their own. This is the same step for any config,
+    /// **gateways and custom endpoints included** (looked up under their own
+    /// `provider`), so a gateway's table can carry its models' limits and no
+    /// caller sets them by hand.
+    ///
+    /// `context_window` becomes the entry's. `max_tokens` follows the
+    /// constructors' rule: half the model's most output, at most 64,000, but
+    /// never below the `max_tokens` the config has now, unless that exceeds
+    /// the model's most output. So call it before lowering `max_tokens`
+    /// yourself. A model the table does not list, or lists without limits,
+    /// leaves the config as it is. Like `with_prices`, it reads only the
+    /// table you pass.
+    ///
+    /// ```
+    /// # use yoagent::provider::{ModelConfig, OpenAiCompat, PriceTable};
+    /// let table = PriceTable::from_json_str(r#"{"schema": 1, "providers": {
+    ///     "my-gateway": {"big-model": {"input": 1.0, "output": 4.0,
+    ///         "context_window": 1000000, "max_output": 200000}}}}"#)?;
+    /// let config = ModelConfig::openai_compat(
+    ///     "https://gw.example/v1", "big-model", "my-gateway", OpenAiCompat::default())
+    ///     .with_prices(&table)
+    ///     .with_limits_from(&table);
+    /// assert_eq!(config.context_window, 1_000_000);
+    /// assert_eq!(config.max_tokens, 64_000);
+    /// # Ok::<(), yoagent::provider::PriceError>(())
+    /// ```
+    pub fn with_limits_from(mut self, table: &super::PriceTable) -> Self {
+        let limits = table
+            .entry(&self.provider, &self.id)
+            .and_then(|entry| entry.limits());
+        if let Some(limits) = limits {
+            (self.context_window, self.max_tokens) = config_limits(limits, self.max_tokens);
+        }
+        self
+    }
+
     /// Create a config for any protocol without a dedicated preset
     /// (Bedrock, Vertex, Azure, or future protocols).
     ///
@@ -5191,6 +5232,71 @@ mod tests {
         // Explicit, so it applies to a local endpoint too: free, not unknown.
         let local = ModelConfig::local("http://localhost:1234/v1", "qwen3").with_prices(&table);
         assert_eq!(local.cost, Some(CostConfig::new(0.0, 0.0)));
+    }
+
+    /// `with_limits_from` applies a listed model's limits to any config, by
+    /// the constructors' rule, and leaves the rest (#483).
+    #[test]
+    fn with_limits_from_applies_only_stated_limits() {
+        let table = crate::provider::PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {
+                "gw": {
+                    "big": {"input": 1, "output": 4, "context_window": 1000000, "max_output": 200000},
+                    "mid": {"input": 1, "output": 4, "context_window": 200000, "max_output": 40000},
+                    "small": {"input": 1, "output": 4, "context_window": 32000, "max_output": 8192},
+                    "bare": {"input": 1, "output": 4}}}}"#,
+        )
+        .unwrap();
+        let gateway = |id: &str| {
+            ModelConfig::openai_compat("https://gw.example/v1", id, "gw", OpenAiCompat::default())
+        };
+        let defaults = gateway("x");
+        let limits = |c: &ModelConfig| (c.context_window, c.max_tokens);
+
+        // Half the most output, capped at 64,000.
+        let big = gateway("big").with_limits_from(&table);
+        assert_eq!(limits(&big), (1_000_000, 64_000));
+        // Half (20,000) when that is above the config's own figure.
+        assert!(defaults.max_tokens < 20_000);
+        assert_eq!(
+            limits(&gateway("mid").with_limits_from(&table)),
+            (200_000, 20_000)
+        );
+        // Never below the config's own figure, nor above the model's most.
+        assert_eq!(
+            limits(&gateway("small").with_limits_from(&table)),
+            (32_000, 4_096)
+        );
+        let mut asks_more = gateway("small");
+        asks_more.max_tokens = 16_000;
+        assert_eq!(limits(&asks_more.with_limits_from(&table)), (32_000, 8_192));
+        // A max_tokens the caller raised first is kept when the model allows it.
+        let mut raised = gateway("big");
+        raised.max_tokens = 150_000;
+        assert_eq!(
+            limits(&raised.with_limits_from(&table)),
+            (1_000_000, 150_000)
+        );
+        // Twice is the same as once, and the cost is not touched.
+        let twice = big.clone().with_limits_from(&table);
+        assert_eq!(limits(&twice), limits(&big));
+        assert!(big.cost.is_none());
+        // No limits in the entry, no entry, another provider: unchanged.
+        assert_eq!(
+            limits(&gateway("bare").with_limits_from(&table)),
+            limits(&defaults)
+        );
+        assert_eq!(
+            limits(&gateway("x").with_limits_from(&table)),
+            limits(&defaults)
+        );
+        let other = ModelConfig::openai_compat(
+            "https://o.example/v1",
+            "big",
+            "other",
+            OpenAiCompat::default(),
+        );
+        assert_eq!(limits(&other.with_limits_from(&table)), limits(&defaults));
     }
 
     /// `reprice` repeats the constructor's lookup: a first-party config gets
