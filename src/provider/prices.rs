@@ -531,6 +531,8 @@ pub struct PriceEntry {
     /// [preset](crate::provider::ModelConfig::preset) then sets its own); see
     /// [`ModelLimits::of`](crate::provider::ModelLimits::of) for the order
     /// when this crate's bundled limits also list the model.
+    /// [`ModelConfig::with_limits_from`](crate::provider::ModelConfig::with_limits_from)
+    /// applies it to any other config, a gateway's included.
     /// Always set together with [`max_output`](Self::max_output).
     pub context_window: Option<u32>,
     /// The most output tokens the model writes in one response, when the

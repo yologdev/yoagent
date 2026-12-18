@@ -288,7 +288,7 @@ A price table entry may state limits too, as a pair:
   config is built; `reprice` leaves them alone.
 - Only the first-party constructors read limits on their own. For a gateway
   or custom endpoint, `config.with_limits_from(&table)` applies the entry's
-  limits to that one config (see
+  limits to that one config, a preset's included (see
   [Re-pricing a config](#re-pricing-a-config)).
 - Validation: both or neither, above 0, `max_output` no larger than
   `context_window`. They do not change what is billed, so they did not bump
@@ -660,9 +660,9 @@ them, or the table states them and you call this.
 
 - An entry that states `context_window` and `max_output` sets the config's
   `context_window`, and `max_tokens` by the constructors' rule: half the
-  model's most output, at most 64,000, never below the `max_tokens` the config
-  has now unless that exceeds the model's most output. Lower `max_tokens`
-  yourself after the call, not before.
+  model's most output, at most 64,000. A higher `max_tokens` already on the
+  config is kept, up to the model's most output. A lower one is raised, so
+  lower `max_tokens` yourself after the call, not before.
 - A model the table does not list, or lists without limits, leaves the config
   as it is.
 - Like `with_prices`, it reads only the table you pass and applies to any

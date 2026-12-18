@@ -1546,18 +1546,19 @@ impl ModelConfig {
     ///
     /// [`with_prices`](Self::with_prices) copies an entry's rates and leaves
     /// the limits alone, and only the first-party constructors read a
-    /// table's limits on their own. This is the same step for any config,
-    /// **gateways and custom endpoints included** (looked up under their own
-    /// `provider`), so a gateway's table can carry its models' limits and no
-    /// caller sets them by hand.
+    /// table's limits on their own. This applies the constructors' rule to
+    /// any config, **gateways and custom endpoints included** (looked up
+    /// under their own `provider`), from the table you pass alone: not the
+    /// process-wide table, nor this crate's bundled limits. So a gateway's
+    /// table can carry its models' limits and no caller sets them by hand.
     ///
-    /// `context_window` becomes the entry's. `max_tokens` follows the
-    /// constructors' rule: half the model's most output, at most 64,000, but
-    /// never below the `max_tokens` the config has now, unless that exceeds
-    /// the model's most output. So call it before lowering `max_tokens`
-    /// yourself. A model the table does not list, or lists without limits,
-    /// leaves the config as it is. Like `with_prices`, it reads only the
-    /// table you pass.
+    /// `context_window` becomes the entry's. `max_tokens` becomes half the
+    /// model's most output, at most 64,000 (the constructors' rule), or the
+    /// `max_tokens` the config has now when that is higher, cut to the
+    /// model's most output if it exceeds it. So a figure you raised is kept
+    /// as far as the model allows, and one you lowered is raised again:
+    /// lower `max_tokens` after this call, not before. A model the table
+    /// does not list, or lists without limits, leaves the config as it is.
     ///
     /// ```
     /// # use yoagent::provider::{ModelConfig, OpenAiCompat, PriceTable};
@@ -5243,7 +5244,7 @@ mod tests {
                 "gw": {
                     "big": {"input": 1, "output": 4, "context_window": 1000000, "max_output": 200000},
                     "mid": {"input": 1, "output": 4, "context_window": 200000, "max_output": 40000},
-                    "small": {"input": 1, "output": 4, "context_window": 32000, "max_output": 8192},
+                    "small": {"input": 1, "output": 4, "context_window": 32000, "max_output": 6000},
                     "bare": {"input": 1, "output": 4}}}}"#,
         )
         .unwrap();
@@ -5263,13 +5264,14 @@ mod tests {
             (200_000, 20_000)
         );
         // Never below the config's own figure, nor above the model's most.
+        assert!(defaults.max_tokens > 3_000);
         assert_eq!(
             limits(&gateway("small").with_limits_from(&table)),
-            (32_000, 4_096)
+            (32_000, defaults.max_tokens)
         );
         let mut asks_more = gateway("small");
         asks_more.max_tokens = 16_000;
-        assert_eq!(limits(&asks_more.with_limits_from(&table)), (32_000, 8_192));
+        assert_eq!(limits(&asks_more.with_limits_from(&table)), (32_000, 6_000));
         // A max_tokens the caller raised first is kept when the model allows it.
         let mut raised = gateway("big");
         raised.max_tokens = 150_000;
@@ -5284,8 +5286,10 @@ mod tests {
         assert!(big.cost.is_none());
         let mut costed = gateway("big");
         costed.cost = Some(CostConfig::new(9.0, 9.0));
-        let costed = costed.with_limits_from(&table);
-        assert_eq!(costed.cost, Some(CostConfig::new(9.0, 9.0)));
+        assert_eq!(
+            costed.with_limits_from(&table).cost,
+            Some(CostConfig::new(9.0, 9.0))
+        );
         // The usual pair, in either order: rates and limits both land.
         for both in [
             gateway("big").with_prices(&table).with_limits_from(&table),
@@ -5319,6 +5323,29 @@ mod tests {
             OpenAiCompat::default(),
         );
         assert_eq!(limits(&other.with_limits_from(&table)), limits(&defaults));
+        // Only the table passed is read: a model this crate has bundled
+        // limits for stays as it is when that table does not state them.
+        assert!(crate::provider::ModelLimits::of("anthropic", "claude-sonnet-5").is_some());
+        let proxied = || {
+            ModelConfig::openai_compat(
+                "https://p.example/v1",
+                "claude-sonnet-5",
+                "anthropic",
+                OpenAiCompat::default(),
+            )
+        };
+        let empty = crate::provider::PriceTable::from_json_str(r#"{"schema": 1, "providers": {}}"#)
+            .unwrap();
+        let rates_only = crate::provider::PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5": {"input": 1, "output": 4}}}}"#,
+        )
+        .unwrap();
+        for table in [&empty, &rates_only] {
+            assert_eq!(
+                limits(&proxied().with_limits_from(table)),
+                limits(&defaults)
+            );
+        }
     }
 
     /// `reprice` repeats the constructor's lookup: a first-party config gets
