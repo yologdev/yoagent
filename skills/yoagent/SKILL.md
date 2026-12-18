@@ -303,14 +303,18 @@ UI, model layer, agents) rather than add agent tools.
 Newest first; the full list is `CHANGELOG.md`.
 
 - **0.28.2** — `yoagent::tls::add_root_certificates(pem)` adds root
-  certificates to every HTTPS client the crate builds (providers, decision
-  models, MCP, price fetches, OpenAPI), beside the system's: the fix for
+  certificates to every HTTPS client the crate builds afterwards
+  (providers, decision models, MCP, price fetches, OpenAPI), beside the
+  system's; call it at startup. It is the fix for
   "No CA certificates were loaded" in slim Linux images, and for a private
   CA. `ModelConfig::with_limits_from(&table)` applies a table entry's
   limits to any config, gateways included (`with_prices` still copies only
   the rates). `search` without `rg` reads `+ ? | ( ) { }` as operators.
   `preset("openrouter", "deepseek/…")` finds DeepSeek's models.
-  `ModelConfig::takes_sampling_params(id)` is public.
+  `ModelConfig::takes_sampling_params(id)` is public, and now reads a
+  Claude id behind a prefix (`us.anthropic.claude-…`, `anthropic/claude-…`):
+  a first-party constructor given one from 4.7 on sends no temperature
+  (`with_accepts_sampling_params(true)` to undo).
 - **0.28.1** — compaction level 2 summarizes only as many old turns as the
   target needs (oldest first), instead of every turn before `keep_recent`:
   more history survives a compaction, so compactions come sooner; lower
