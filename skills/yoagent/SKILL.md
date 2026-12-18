@@ -5,7 +5,7 @@ description: Use when building, extending or upgrading an agent on the yoagent R
 
 # yoagent: which feature for which job
 
-Written for **yoagent 0.28.1** (and yoagent-rutis 0.14.0); the recipes
+Written for **yoagent 0.28.2** (and yoagent-rutis 0.14.0); the recipes
 below are compiled by `tests/skill_test.rs`, line for line. Check what you
 build against: `cargo tree -p yoagent` or `Cargo.lock`. If you are on an
 older version, read [What changed](#what-changed) first.
@@ -59,6 +59,8 @@ Before writing loop code of your own, find the hook below.
 | price models from a live source | `prices::enable_live(&PriceSource::ModelsDev).await` or `prices::enable_live_cached(&source, path, CacheOptions)` (native; check `is_unavailable()`), then `agent.reprice()` for configs built before | `docs/concepts/pricing.md#live-sources` |
 | price models from your own table (wasm32, offline, negotiated rates) | `prices::global::install_override(PriceTable::from_json_str(json)?)` or the `YOAGENT_PRICES` file; it wins over a fetched table | `docs/concepts/pricing.md#enabling-pricing` |
 | read a model's context window and max output | `ModelLimits::of(provider, id)` (bundled; no prices needed) | `docs/concepts/pricing.md#limits` |
+| give a gateway config its model's limits | `config.with_limits_from(&table)` after `with_prices(&table)` (the table must state `context_window` + `max_output`; lower `max_tokens` after the call) | `docs/concepts/pricing.md#re-pricing-a-config` |
+| reach HTTPS from an image without CA certificates, or behind a private CA | `yoagent::tls::add_root_certificates(pem)?` once at startup (native; PEM certificates only) | `docs/providers/overview.md#root-certificates` |
 | keep API keys from processes it starts | MCP stdio: `StdioOptions::new().env_remove_all(provider::api_key_variables())` (unset, not `""`); elsewhere unset or blank each of `provider::api_key_variables()` | `docs/providers/overview.md` |
 | record runs to a git repo (GASP) | `gasp::GaspRecorder` + `recording_sender` (feature `gasp`, native) | `docs/concepts/gasp.md` |
 | test without a network | `MockProvider` + `Agent::from_provider` | `docs/guides/testing.md` |
@@ -300,6 +302,15 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
+- **0.28.2** — `yoagent::tls::add_root_certificates(pem)` adds root
+  certificates to every HTTPS client the crate builds (providers, decision
+  models, MCP, price fetches, OpenAPI), beside the system's: the fix for
+  "No CA certificates were loaded" in slim Linux images, and for a private
+  CA. `ModelConfig::with_limits_from(&table)` applies a table entry's
+  limits to any config, gateways included (`with_prices` still copies only
+  the rates). `search` without `rg` reads `+ ? | ( ) { }` as operators.
+  `preset("openrouter", "deepseek/…")` finds DeepSeek's models.
+  `ModelConfig::takes_sampling_params(id)` is public.
 - **0.28.1** — compaction level 2 summarizes only as many old turns as the
   target needs (oldest first), instead of every turn before `keep_recent`:
   more history survives a compaction, so compactions come sooner; lower
