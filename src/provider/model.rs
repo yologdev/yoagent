@@ -5277,10 +5277,32 @@ mod tests {
             limits(&raised.with_limits_from(&table)),
             (1_000_000, 150_000)
         );
-        // Twice is the same as once, and the cost is not touched.
+        // Twice is the same as once, and the cost is not touched: none
+        // stays none, and one already set is not replaced by the entry's.
         let twice = big.clone().with_limits_from(&table);
         assert_eq!(limits(&twice), limits(&big));
         assert!(big.cost.is_none());
+        let mut costed = gateway("big");
+        costed.cost = Some(CostConfig::new(9.0, 9.0));
+        let costed = costed.with_limits_from(&table);
+        assert_eq!(costed.cost, Some(CostConfig::new(9.0, 9.0)));
+        // The usual pair, in either order: rates and limits both land.
+        for both in [
+            gateway("big").with_prices(&table).with_limits_from(&table),
+            gateway("big").with_limits_from(&table).with_prices(&table),
+        ] {
+            assert_eq!(both.cost, Some(CostConfig::new(1.0, 4.0)));
+            assert_eq!(limits(&both), (1_000_000, 64_000));
+        }
+        // A preset that already asks the capped figure keeps it.
+        let sonnet = ModelConfig::claude_sonnet_5();
+        let anthropic = crate::provider::PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5":
+                {"input": 1, "output": 4, "context_window": 500000, "max_output": 128000}}}}"#,
+        )
+        .unwrap();
+        let listed = sonnet.clone().with_limits_from(&anthropic);
+        assert_eq!(limits(&listed), (500_000, sonnet.max_tokens));
         // No limits in the entry, no entry, another provider: unchanged.
         assert_eq!(
             limits(&gateway("bare").with_limits_from(&table)),
