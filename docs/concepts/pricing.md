@@ -286,6 +286,10 @@ A price table entry may state limits too, as a pair:
   others are dropped (the model keeps its price) and logged at `debug`.
 - A named preset's own limits win over all of these. Limits are read when a
   config is built; `reprice` leaves them alone.
+- Only the first-party constructors read limits on their own. For a gateway
+  or custom endpoint, `config.with_limits_from(&table)` applies the entry's
+  limits to that one config, a preset's included (see
+  [Re-pricing a config](#re-pricing-a-config)).
 - Validation: both or neither, above 0, `max_output` no larger than
   `context_window`. They do not change what is billed, so they did not bump
   `schema`. A release older than these fields refuses a hand-kept file that
@@ -648,6 +652,31 @@ let mine = PriceTable::from_json_str(r#"{"schema": 1, "providers": {
                                       "cache_read": 0.18, "cache_write": 2.25}}}}"#)?;
 let config = ModelConfig::claude_sonnet_5().with_prices(&mine); // your negotiated rate
 ```
+
+**`config.with_limits_from(&table)`** does the same for the limits. `with_prices`
+copies only the rates, so a gateway config keeps the generic defaults
+(`openai_compat`: a 128,000-token window, `max_tokens` 4,096) unless you set
+them, or the table states them and you call this.
+
+- An entry that states `context_window` and `max_output` sets the config's
+  `context_window`, and `max_tokens` by the constructors' rule: half the
+  model's most output, at most 64,000. A higher `max_tokens` already on the
+  config is kept, up to the model's most output. A lower one is raised, so
+  lower `max_tokens` yourself after the call, not before.
+- A model the table does not list, or lists without limits, leaves the config
+  as it is.
+- Like `with_prices`, it reads only the table you pass and applies to any
+  config under its own `provider`.
+
+```rust
+let table = PriceTable::fetch(&PriceSource::Url(gateway_table_url)).await?;
+let config = ModelConfig::openai_compat(base_url, "big-model", "my-gateway", OpenAiCompat::default())
+    .with_prices(&table)
+    .with_limits_from(&table);
+```
+
+So a gateway that serves a table in this format gives its users both prices
+and limits, with no yoagent release to wait for.
 
 ## Keeping the data honest
 
