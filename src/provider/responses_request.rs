@@ -76,10 +76,11 @@ pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -
     //
     // Opt-in (`OpenAiCompat::encrypted_reasoning`, off by default): not yet
     // verified against the live API.
-    let reasoning_model = compat.encrypted_reasoning
+    let encrypted_reasoning = compat.encrypted_reasoning
         && (config.model_config.as_ref().is_some_and(|m| m.reasoning) || effort.is_some());
-    // Replay is keyed on the target protocol; `None` replays nothing.
-    let replay = reasoning_model.then_some(protocol);
+    // Replay is keyed on the target protocol; `None` replays nothing. OpenRouter's complete
+    // reasoning items are replayed even without asking for encrypted reasoning.
+    let replay = (encrypted_reasoning || compat.replays_reasoning_items).then_some(protocol);
 
     let mut input: Vec<Value> = Vec::new();
 
@@ -101,7 +102,9 @@ pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -
                     }));
                 }
             }
-            Message::Assistant { content, .. } => assistant_items(content, replay, &mut input),
+            Message::Assistant { content, .. } => {
+                assistant_items(content, replay, compat.replays_reasoning_items, &mut input)
+            }
             Message::ToolResult {
                 tool_call_id,
                 content,
@@ -156,8 +159,8 @@ pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -
         body["reasoning"] = json!({"effort": effort});
     }
 
-    // Encrypted reasoning, for replay on the next turn (see `reasoning_model`).
-    if reasoning_model {
+    // Encrypted reasoning, for replay on the next turn (see `encrypted_reasoning`).
+    if encrypted_reasoning {
         body["include"] = json!([INCLUDE_ENCRYPTED_REASONING]);
     }
 
@@ -210,11 +213,17 @@ fn input_parts(content: &[Content]) -> Vec<Value> {
 /// JSON (`call_ids`, `message_id`; see [`ResponsesStreamState`]), so the
 /// reasoning item arrives with its paired item. Nothing else gets an id.
 ///
-/// `replay` is the protocol whose encrypted reasoning may be replayed, or
+/// `replay` is the protocol whose reasoning items may be replayed, or
 /// `None` when the target model takes no reasoning items: then every
 /// reasoning item is skipped and its paired items go without ids, the same
-/// as after another API's reasoning.
-fn assistant_items(content: &[Content], replay: Option<ApiProtocol>, input: &mut Vec<Value>) {
+/// as after another API's reasoning. `allow_plain` also replays items kept
+/// without `encrypted_content` (OpenRouter's complete reasoning items).
+fn assistant_items(
+    content: &[Content],
+    replay: Option<ApiProtocol>,
+    allow_plain: bool,
+    input: &mut Vec<Value>,
+) {
     let mut pending_reasoning: Vec<Value> = Vec::new();
     // Ids recorded by the reasoning items replayed so far in this message.
     let mut call_ids: HashMap<String, String> = HashMap::new();
@@ -229,7 +238,10 @@ fn assistant_items(content: &[Content], replay: Option<ApiProtocol>, input: &mut
                     debug!("Responses: target model takes no reasoning items; not replayed");
                     continue;
                 };
-                match c.redacted_for(target).and_then(reasoning_item) {
+                match c
+                    .redacted_for(target)
+                    .and_then(|data| reasoning_item(data, allow_plain))
+                {
                     Some(replayed) => {
                         pending_reasoning.push(replayed.item);
                         call_ids.extend(replayed.call_ids);
@@ -321,15 +333,10 @@ struct ReplayedReasoning {
 
 /// The stored reasoning item (see [`ResponsesStreamState`]) as an input item,
 /// with the ids of the output items that followed it. `None` if it is not
-/// the JSON object this crate wrote.
-fn reasoning_item(data: &str) -> Option<ReplayedReasoning> {
-    let stored: Value = serde_json::from_str(data).ok()?;
-    let id = stored.get("id")?.as_str()?;
-    let encrypted = stored.get("encrypted_content")?.as_str()?;
-    let summary = match stored.get("summary") {
-        Some(Value::Array(parts)) => Value::Array(parts.clone()),
-        _ => json!([]),
-    };
+/// the JSON object this crate wrote. With `allow_plain`, the complete stored
+/// item is echoed (OpenRouter's plain and encrypted reasoning items alike).
+fn reasoning_item(data: &str, allow_plain: bool) -> Option<ReplayedReasoning> {
+    let mut stored: Value = serde_json::from_str(data).ok()?;
     let call_ids = stored
         .get(CALL_IDS_KEY)
         .and_then(Value::as_object)
@@ -347,13 +354,28 @@ fn reasoning_item(data: &str) -> Option<ReplayedReasoning> {
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .map(str::to_string);
-    Some(ReplayedReasoning {
-        item: json!({
+    let item = if allow_plain {
+        let map = stored.as_object_mut()?;
+        map.remove(CALL_IDS_KEY);
+        map.remove(MESSAGE_ID_KEY);
+        map.insert("type".into(), json!("reasoning"));
+        stored
+    } else {
+        let id = stored.get("id")?.as_str()?;
+        let encrypted = stored.get("encrypted_content")?.as_str()?;
+        let summary = match stored.get("summary") {
+            Some(Value::Array(parts)) => Value::Array(parts.clone()),
+            _ => json!([]),
+        };
+        json!({
             "type": "reasoning",
             "id": id,
             "summary": summary,
             "encrypted_content": encrypted,
-        }),
+        })
+    };
+    Some(ReplayedReasoning {
+        item,
         call_ids,
         message_id,
     })
@@ -371,8 +393,14 @@ pub(crate) async fn stream_response(
     tx: mpsc::UnboundedSender<StreamEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Message, ProviderError> {
+    let replays_reasoning_items = config
+        .model_config
+        .as_ref()
+        .and_then(|model| model.compat.as_ref())
+        .is_some_and(|compat| compat.replays_reasoning_items);
     let mut es = super::sse::open_event_source(request)?;
-    let mut state = ResponsesStreamState::new(label, protocol);
+    let mut state =
+        ResponsesStreamState::new_with_reasoning_replay(label, protocol, replays_reasoning_items);
 
     let _ = tx.send(StreamEvent::Start);
 
