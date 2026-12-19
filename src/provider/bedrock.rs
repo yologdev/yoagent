@@ -770,8 +770,8 @@ fn parse_payload<'a, T: Deserialize<'a>>(
 ) -> Result<T, ProviderError> {
     serde_json::from_slice(payload).map_err(|e| {
         ProviderError::Other(format!(
-            "Bedrock `{event}` payload does not match the documented shape ({e}): {}",
-            truncate_for_error(&String::from_utf8_lossy(payload))
+            "Bedrock `{event}` payload does not match the documented shape {}",
+            json_error_location(&e)
         ))
     })
 }
@@ -2776,5 +2776,22 @@ mod tests {
         assert_eq!(content[1]["image"]["source"]["bytes"], "AAAA");
         assert_eq!(content[2]["text"], "b");
         assert_eq!(content.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn malformed_payload_errors_do_not_quote_values() {
+        #[derive(Deserialize, Debug)]
+        struct Payload {
+            #[serde(rename = "contentBlockIndex")]
+            _index: u64,
+        }
+
+        let secret = "BEDROCK-WARNING-SECRET-123";
+        let payload = format!("{{\"contentBlockIndex\":\"{secret}\"}}");
+        let error = parse_payload::<Payload>("contentBlockDelta", payload.as_bytes())
+            .expect_err("bad type");
+        let message = error.to_string();
+        assert!(!message.contains(secret), "{message}");
+        assert!(message.contains("line"), "{message}");
     }
 }

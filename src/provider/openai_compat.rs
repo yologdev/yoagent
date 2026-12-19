@@ -85,7 +85,11 @@ impl StreamProvider for OpenAiCompatProvider {
                             let chunk: OpenAiChunk = match serde_json::from_str(&msg.data) {
                                 Ok(c) => c,
                                 Err(e) => {
-                                    debug!("Failed to parse OpenAI chunk: {} data={}", e, redactor.redact(&msg.data));
+                                    debug!(
+                                        "Failed to parse OpenAI chunk {} data={}",
+                                        json_error_location(&e),
+                                        truncate_body(&redactor.redact(&msg.data))
+                                    );
                                     continue;
                                 }
                             };
@@ -202,7 +206,7 @@ impl StreamProvider for OpenAiCompatProvider {
                                         "error" => {
                                             return Err(ProviderError::Api(format!(
                                                 "stream ended with finish_reason \"error\": {}",
-                                                redactor.redact(&msg.data)
+                                                truncate_body(&redactor.redact(&msg.data))
                                             )))
                                         }
                                         _ => StopReason::Stop,
