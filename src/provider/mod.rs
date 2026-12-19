@@ -53,6 +53,24 @@ pub use turn_hook::TurnHookProvider;
 /// all of it: a tool may answer in several blocks (MCP servers do — ESLint's
 /// sends an intro line, the findings and a closing note), and taking only the
 /// first block showed the model the intro and nothing else.
+/// Merge a [`ModelConfig::extra_body`](model::ModelConfig::extra_body) into a request body
+/// without replacing a field the provider already wrote.
+pub(crate) fn merge_extra_body(
+    model_config: Option<&model::ModelConfig>,
+    body: &mut serde_json::Value,
+) {
+    let extra = match model_config.map(|config| &config.extra_body) {
+        Some(extra) if !extra.is_empty() => extra,
+        _ => return,
+    };
+    let Some(fields) = body.as_object_mut() else {
+        return;
+    };
+    for (key, value) in extra {
+        fields.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+}
+
 pub(crate) fn tool_result_text(content: &[crate::types::Content]) -> String {
     let texts: Vec<&str> = content
         .iter()
