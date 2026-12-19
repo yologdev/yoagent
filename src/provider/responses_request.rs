@@ -175,6 +175,8 @@ pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -
         body["temperature"] = json!(temp);
     }
 
+    super::merge_extra_body(config.model_config.as_ref(), &mut body);
+
     body
 }
 
@@ -419,4 +421,36 @@ pub(crate) async fn stream_response(
         message: message.clone(),
     });
     Ok(message)
+}
+
+#[cfg(test)]
+mod extra_body_tests {
+    use super::*;
+    use crate::provider::ModelConfig;
+
+    #[test]
+    fn extra_body_is_merged_without_overwriting_core_fields() {
+        let mut mc = ModelConfig::custom(
+            ApiProtocol::OpenAiResponses,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4.1-flash",
+            "DeepSeek",
+        );
+        mc.extra_body.insert(
+            "provider".into(),
+            serde_json::json!({"quantizations": ["fp8", "bf16"], "data_collection": "deny"}),
+        );
+        mc.extra_body
+            .insert("model".into(), serde_json::json!("not-the-model"));
+        let mut config = StreamConfig::new(mc.id.clone(), "key");
+        config.messages = vec![Message::user("hi")];
+        config.model_config = Some(mc.clone());
+        let body = build_request_body(&config, ApiProtocol::OpenAiResponses);
+        assert_eq!(
+            body["provider"],
+            serde_json::json!({"quantizations": ["fp8", "bf16"], "data_collection": "deny"})
+        );
+        assert_eq!(body["model"], serde_json::json!(mc.id));
+    }
 }
