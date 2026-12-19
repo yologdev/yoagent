@@ -1270,10 +1270,10 @@ pub struct ModelConfig {
     pub headers: HashMap<String, String>,
     /// Extra top-level JSON fields to include in requests built from this config.
     ///
-    /// Used by the OpenAI Chat Completions and Responses providers for
-    /// gateway-specific options (for example OpenRouter's `provider` routing
-    /// object). An entry never replaces a core field the provider itself
-    /// writes, such as `model`, `stream`, `messages`, `input`, `tools`,
+    /// Used by the Chat Completions, Responses and Anthropic Messages providers
+    /// for gateway-specific options (for example OpenRouter's `provider`
+    /// routing object). An entry never replaces a core field the provider
+    /// itself writes, such as `model`, `stream`, `messages`, `input`, `tools`,
     /// `instructions`, `max_tokens` or `max_output_tokens`.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
