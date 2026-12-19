@@ -757,9 +757,10 @@ impl ResponsesStreamState {
     ///
     /// A stored item whose first following output item arrived without an
     /// id (an empty `item_id`, a message with none) cannot be replayed with
-    /// its paired item, which the API rejects on every later request: its
-    /// encrypted reasoning is dropped (the summary text stays), with a
-    /// warning.
+    /// its paired item on OpenAI, which rejects that on every later request:
+    /// its encrypted reasoning is dropped (the summary text stays), with a
+    /// warning. OpenRouter replays complete output items in order without
+    /// requiring those ids, so it keeps the item.
     fn record_following_ids(&mut self) {
         let mut bounds = self.reasoning_bounds.clone();
         // Reasoning that streamed text but whose finished item never came.
@@ -822,23 +823,25 @@ impl ResponsesStreamState {
                 (Some(a), Some(b)) => Some(if a.0 < b.0 { a } else { b }),
                 (a, b) => a.or(b),
             };
-            if let Some((_, false)) = first {
-                if let Some(Content::Thinking {
-                    redacted,
-                    redacted_protocol,
-                    ..
-                }) = self.content.get_mut(r)
-                {
-                    *redacted = None;
-                    *redacted_protocol = None;
+            if !self.replays_reasoning_items {
+                if let Some((_, false)) = first {
+                    if let Some(Content::Thinking {
+                        redacted,
+                        redacted_protocol,
+                        ..
+                    }) = self.content.get_mut(r)
+                    {
+                        *redacted = None;
+                        *redacted_protocol = None;
+                    }
+                    warn!(
+                        "{}: the output item after a reasoning item came without an id, so the \
+                         reasoning item cannot be replayed with it; its encrypted reasoning is \
+                         dropped",
+                        self.label
+                    );
+                    continue;
                 }
-                warn!(
-                    "{}: the output item after a reasoning item came without an id, so the \
-                     reasoning item cannot be replayed with it; its encrypted reasoning is \
-                     dropped",
-                    self.label
-                );
-                continue;
             }
             if call_ids.is_empty() && message_id.is_none() {
                 continue;
@@ -1454,6 +1457,77 @@ mod tests {
         );
         assert_eq!(input[2]["type"], "message");
         assert_eq!(input[2]["id"], "msg_1");
+    }
+
+    #[test]
+    fn openrouter_reasoning_before_an_idless_call_is_replayed() {
+        let reasoning = serde_json::json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+                "type": "reasoning",
+                "id": "rs_plain",
+                "summary": [],
+                "content": [{"type": "reasoning_text", "text": "Think it through"}],
+                "signature": "sig_plain"
+            }
+        });
+        let call = serde_json::json!({
+            "type": "response.output_item.done",
+            "output_index": 1,
+            "item": {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "read_file",
+                "arguments": "{}"
+            }
+        });
+        let (content, _, _) = stream_with_reasoning_replay(&[reasoning, call, completed()]);
+        assert!(
+            stored(&content, 0).is_some(),
+            "OpenRouter reasoning must not be dropped for an id-less following call: {content:?}"
+        );
+
+        let mut mc = crate::provider::ModelConfig::custom(
+            ApiProtocol::OpenAiResponses,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4.1-flash",
+            "DeepSeek",
+        );
+        mc.reasoning = true;
+        mc.compat = Some(crate::provider::OpenAiCompat::openrouter());
+        let mut config = crate::provider::StreamConfig::new(mc.id.clone(), "key");
+        config.model_config = Some(mc);
+        config.messages = vec![
+            crate::types::Message::user("go"),
+            crate::types::Message::assistant(
+                content,
+                StopReason::ToolUse,
+                "deepseek/deepseek-v4.1-flash",
+                "openrouter",
+                Usage::default(),
+            ),
+        ];
+        let body = super::super::responses_request::build_request_body(
+            &config,
+            ApiProtocol::OpenAiResponses,
+        );
+        assert!(body.get("include").is_none(), "{body}");
+        let input = body["input"].as_array().unwrap();
+        let reasoning_index = input
+            .iter()
+            .position(|item| item["type"] == "reasoning")
+            .expect("reasoning replayed");
+        assert_eq!(input[reasoning_index]["id"], "rs_plain");
+        assert_eq!(input[reasoning_index]["signature"], "sig_plain");
+        let call_index = input
+            .iter()
+            .position(|item| item["type"] == "function_call")
+            .expect("function call replayed");
+        assert!(reasoning_index < call_index, "{input:?}");
+        assert_eq!(input[call_index]["call_id"], "call_1");
+        assert!(input[call_index].get("id").is_none(), "{input:?}");
     }
 
     #[test]

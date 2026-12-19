@@ -255,7 +255,7 @@ fn assistant_items(
             }
             Content::Text { text } if text.is_empty() => {}
             Content::Text { text } => {
-                let paired = message_id.is_some();
+                let paired = message_id.is_some() || allow_plain;
                 release_reasoning(&mut pending_reasoning, paired, input);
                 let mut item = json!({
                     "type": "message",
@@ -273,7 +273,7 @@ fn assistant_items(
                 arguments,
                 ..
             } => {
-                let paired = call_ids.contains_key(id);
+                let paired = allow_plain || call_ids.contains_key(id);
                 release_reasoning(&mut pending_reasoning, paired, input);
                 let mut item = json!({
                     "type": "function_call",
@@ -300,11 +300,13 @@ fn assistant_items(
 }
 
 /// Send the reasoning items waiting for their following output item —
-/// unless that item has no recorded id (`paired` false): the API pairs a
-/// reasoning item with the item that follows it by id and rejects one
+/// unless that item has no recorded id (`paired` false): OpenAI's API pairs
+/// a reasoning item with the item that follows it by id and rejects one
 /// without, on this request and every later one. Such reasoning is dropped
 /// with a warning; the stream side already drops it for new responses, so
-/// this catches history stored before it did.
+/// this catches history stored before it did. OpenRouter passes `paired`
+/// true because its output items may omit an id and still be replayed in
+/// order.
 fn release_reasoning(pending: &mut Vec<Value>, paired: bool, input: &mut Vec<Value>) {
     if pending.is_empty() {
         return;
