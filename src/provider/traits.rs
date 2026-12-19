@@ -628,12 +628,17 @@ fn is_rate_limit_payload(message: &str) -> bool {
 }
 
 /// A response body short enough for one log line.
-fn truncate_body(body: &str) -> String {
+pub(crate) fn truncate_body(body: &str) -> String {
     const MAX: usize = 500;
     match body.char_indices().nth(MAX) {
         Some((cut, _)) => format!("{}… ({} bytes)", &body[..cut], body.len()),
         None => body.to_string(),
     }
+}
+
+/// Where a JSON parse failed, without Serde's value-quoting diagnostic.
+pub(crate) fn json_error_location(error: &serde_json::Error) -> String {
+    format!("at line {}, column {}", error.line(), error.column())
 }
 
 /// Known phrases that indicate context overflow across LLM providers.
