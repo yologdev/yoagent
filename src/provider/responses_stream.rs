@@ -54,7 +54,9 @@
 use super::model::ApiProtocol;
 use super::openai_compat::null_as_zero;
 use super::tool_args::finalize_tool_arguments;
-use super::traits::{classify_sse_error_event, ProviderError, StreamEvent};
+use super::traits::{
+    classify_sse_error_event_redacted, json_error_location, ProviderError, Redactor, StreamEvent,
+};
 use crate::types::{Content, StopReason, Usage};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -102,6 +104,7 @@ enum ReasoningKind {
 /// [`finish`](Self::finish).
 pub(crate) struct ResponsesStreamState {
     label: &'static str,
+    redactor: Redactor,
     /// The API this stream came from; tags its encrypted reasoning.
     protocol: ApiProtocol,
     content: Vec<Content>,
@@ -134,9 +137,19 @@ pub(crate) struct ResponsesStreamState {
 impl ResponsesStreamState {
     /// `label` names the provider in log lines; `protocol` is the API the
     /// stream came from, recorded on its encrypted reasoning.
+    #[cfg(test)]
     pub(crate) fn new(label: &'static str, protocol: ApiProtocol) -> Self {
+        Self::new_with_redactor(label, protocol, Redactor::default())
+    }
+
+    pub(crate) fn new_with_redactor(
+        label: &'static str,
+        protocol: ApiProtocol,
+        redactor: Redactor,
+    ) -> Self {
         Self {
             label,
+            redactor,
             protocol,
             content: Vec::new(),
             text_slots: HashMap::new(),
@@ -404,7 +417,7 @@ impl ResponsesStreamState {
                 return Ok(Flow::Done);
             }
             "response.failed" | "error" => {
-                let err = classify_sse_error_event(data);
+                let err = classify_sse_error_event_redacted(data, &self.redactor);
                 warn!("{} error: {}", self.label, err);
                 return Err(err);
             }
@@ -469,7 +482,12 @@ impl ResponsesStreamState {
         match serde_json::from_str(data) {
             Ok(v) => Some(v),
             Err(e) => {
-                warn!("{}: could not parse {} payload: {}", self.label, event, e);
+                warn!(
+                    "{}: could not parse {} payload {}",
+                    self.label,
+                    event,
+                    json_error_location(&e)
+                );
                 None
             }
         }
@@ -1279,6 +1297,60 @@ mod tests {
     /// A completed response without usage reports zero tokens (and warns
     /// with `usage_missing`, not asserted: log capture is racy in the shared
     /// unit-test binary); with usage, the usage is read.
+    #[test]
+    fn malformed_responses_payload_warning_does_not_leak_credentials() {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let secret = "RESPONSES-WARNING-SECRET-123";
+        let model = crate::provider::ModelConfig::custom(
+            ApiProtocol::OpenAiResponses,
+            "test",
+            "http://localhost",
+            "test-model",
+            "Test",
+        );
+        let mut config = crate::provider::StreamConfig::new("test-model", secret);
+        config.model_config = Some(model);
+        let redactor = Redactor::for_config(&config);
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || Buffer(sink.clone()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut state = ResponsesStreamState::new_with_redactor(
+                "test",
+                ApiProtocol::OpenAiResponses,
+                redactor,
+            );
+            let payload = serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": secret,
+            })
+            .to_string();
+            let _ = state.handle("response.output_item.done", &payload, &tx);
+        });
+        let logs = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("line"), "{logs}");
+        assert!(!logs.contains(secret), "{logs}");
+    }
+
     #[test]
     fn a_response_without_usage_reports_zero() {
         let done = serde_json::json!({"type": "response.completed",
