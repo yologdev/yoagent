@@ -269,6 +269,82 @@ pub enum ProviderError {
     Other(String),
 }
 
+/// Redacts credentials that a provider may be sent and a gateway may echo in an
+/// error body or log line.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Redactor {
+    secrets: Vec<String>,
+}
+
+impl Redactor {
+    /// Collect the API key and sensitive custom header values from `config`.
+    pub(crate) fn for_config(config: &StreamConfig) -> Self {
+        let mut secrets = Vec::new();
+        let mut add = |value: &str| {
+            let value = value.trim();
+            if !value.is_empty() {
+                secrets.push(value.to_string());
+            }
+            let lower = value.to_ascii_lowercase();
+            if let Some(token) = lower
+                .strip_prefix("bearer ")
+                .map(|prefix| value[value.len() - prefix.len()..].trim())
+                .filter(|token| !token.is_empty())
+            {
+                secrets.push(token.to_string());
+            }
+        };
+        add(&config.api_key);
+        if let Some(model) = &config.model_config {
+            for (name, value) in &model.headers {
+                let sensitive = [
+                    "authorization",
+                    "proxy-authorization",
+                    "x-api-key",
+                    "api-key",
+                ]
+                .iter()
+                .any(|header| name.eq_ignore_ascii_case(header));
+                if sensitive {
+                    add(value);
+                }
+            }
+        }
+        secrets.sort();
+        secrets.dedup();
+        Self { secrets }
+    }
+
+    /// Replace known credential values and bearer fragments with `[redacted]`.
+    pub(crate) fn redact(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for secret in &self.secrets {
+            out = out.replace(secret, "[redacted]");
+        }
+        redact_bearer(&out)
+    }
+}
+
+pub(crate) fn redact_bearer(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.to_ascii_lowercase().find("bearer ") {
+        out.push_str(&rest[..index + "bearer ".len()]);
+        rest = &rest[index + "bearer ".len()..];
+        let end = rest
+            .find(|character: char| {
+                character.is_whitespace() || matches!(character, '"' | '\'' | ',' | ';')
+            })
+            .unwrap_or(rest.len());
+        if end > 0 {
+            out.push_str("[redacted]");
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `", retry after 1500ms"`, or nothing when the server named no delay.
 fn retry_after_suffix(ms: &Option<u64>) -> String {
     ms.map(|ms| format!(", retry after {ms}ms"))
@@ -291,6 +367,20 @@ impl ProviderError {
         message: &str,
         retry_after_ms: Option<u64>,
     ) -> Self {
+        Self::classify_with_retry_after_redacted(
+            status,
+            message,
+            retry_after_ms,
+            &Redactor::default(),
+        )
+    }
+
+    pub(crate) fn classify_with_retry_after_redacted(
+        status: u16,
+        message: &str,
+        retry_after_ms: Option<u64>,
+        redactor: &Redactor,
+    ) -> Self {
         // Rate limits and overloads first: a rate-limit body can contain an overflow phrase (Azure's
         // "exceeds the maximum usage size allowed during peak load"), and
         // classifying it as overflow compacts the context instead of backing
@@ -302,17 +392,18 @@ impl ProviderError {
         // way every time should not be re-sent.
         if matches!(status, 429 | 503 | 529) {
             // `RateLimited` has no message: keep the server's explanation
-            // ("Overloaded", "model is loading") in the log.
-            tracing::warn!(status, body = %truncate_body(message), "provider rate-limited or overloaded");
+            // ("Overloaded", "model is loading") in the log, redacted.
+            let message = redactor.redact(message);
+            tracing::warn!(status, body = %truncate_body(&message), "provider rate-limited or overloaded");
             Self::RateLimited { retry_after_ms }
         } else if is_context_overflow(status, message) {
             Self::ContextOverflow {
-                message: message.to_string(),
+                message: redactor.redact(message),
             }
         } else if status == 401 || status == 403 {
-            Self::Auth(message.to_string())
+            Self::Auth(redactor.redact(message))
         } else {
-            Self::Api(message.to_string())
+            Self::Api(redactor.redact(message))
         }
     }
 
@@ -347,35 +438,46 @@ impl ProviderError {
 ///   `Utf8`, `Parser`, `InvalidLastEventId`) — maps to [`ProviderError::Other`]
 ///   (non-retryable, fail fast).
 pub async fn classify_eventsource_error(error: reqwest_eventsource::Error) -> ProviderError {
+    classify_eventsource_error_redacted(error, &Redactor::default()).await
+}
+
+pub(crate) async fn classify_eventsource_error_redacted(
+    error: reqwest_eventsource::Error,
+    redactor: &Redactor,
+) -> ProviderError {
     match error {
         reqwest_eventsource::Error::InvalidStatusCode(status, response) => {
             let status_code = status.as_u16();
             let retry_after_ms = parse_retry_after(response.headers());
             let body = response.text().await.unwrap_or_default();
-            ProviderError::classify_with_retry_after(
+            let message = format!(
+                "HTTP {} {}: {}",
                 status_code,
-                &format!(
-                    "HTTP {} {}: {}",
-                    status_code,
-                    status.canonical_reason().unwrap_or(""),
-                    body
-                ),
+                status.canonical_reason().unwrap_or(""),
+                body
+            );
+            ProviderError::classify_with_retry_after_redacted(
+                status_code,
+                &message,
                 retry_after_ms,
+                redactor,
             )
         }
         // A redirect refused by the client's policy is not a network fault:
         // retrying it would only be refused again.
         reqwest_eventsource::Error::Transport(e) if e.is_redirect() => {
-            ProviderError::Other(super::with_causes(&e.without_url()))
+            ProviderError::Other(redactor.redact(&super::with_causes(&e.without_url())))
         }
-        reqwest_eventsource::Error::Transport(e) => ProviderError::Network(format!("{:?}", e)),
+        reqwest_eventsource::Error::Transport(e) => {
+            ProviderError::Network(redactor.redact(&format!("{:?}", e)))
+        }
         reqwest_eventsource::Error::StreamEnded => ProviderError::Network(
             "SSE body ended without a terminator and no complete response was assembled \
              (if this repeats, the endpoint may be returning 200 with an empty or \
              truncated body rather than an error status)"
                 .into(),
         ),
-        other => ProviderError::Other(other.to_string()),
+        other => ProviderError::Other(redactor.redact(&other.to_string())),
     }
 }
 
@@ -405,17 +507,25 @@ pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<
 /// `retry_after_ms` is the wait its message names, if any (see
 /// `wait_named_in`).
 pub fn classify_sse_error_event(message: &str) -> ProviderError {
+    classify_sse_error_event_redacted(message, &Redactor::default())
+}
+
+pub(crate) fn classify_sse_error_event_redacted(
+    message: &str,
+    redactor: &Redactor,
+) -> ProviderError {
     if is_rate_limit_payload(message) {
-        tracing::warn!(payload = %truncate_body(message), "in-stream rate limit or overload");
+        let clean = redactor.redact(message);
+        tracing::warn!(payload = %truncate_body(&clean), "in-stream rate limit or overload");
         ProviderError::RateLimited {
             retry_after_ms: wait_named_in(message),
         }
     } else if is_context_overflow_message(message) {
         ProviderError::ContextOverflow {
-            message: message.to_string(),
+            message: redactor.redact(message),
         }
     } else {
-        ProviderError::Api(message.to_string())
+        ProviderError::Api(redactor.redact(message))
     }
 }
 
@@ -1095,5 +1205,76 @@ mod tests {
     #[test]
     fn a_system_prompt_alone_is_enough_to_derive_a_key() {
         assert!(config_with("sys", vec![]).cache_session_key().is_some());
+    }
+
+    #[test]
+    fn redactor_hides_api_keys_and_auth_headers_from_errors_and_logs() {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut model = ModelConfig::custom(
+            crate::provider::ApiProtocol::OpenAiCompletions,
+            "test",
+            "http://localhost",
+            "test-model",
+            "Test",
+        );
+        model
+            .headers
+            .insert("Authorization".into(), "Bearer header-secret".into());
+        model.headers.insert("X-Custom".into(), "visible".into());
+        let mut config = StreamConfig::new("test-model", "api-key-secret");
+        config.model_config = Some(model);
+        let redactor = Redactor::for_config(&config);
+
+        for message in ["api-key-secret", "header-secret", "Bearer other-secret"] {
+            let redacted = redactor.redact(&format!("echo: {message}"));
+            assert!(!redacted.contains(message), "{redacted}");
+            assert!(redacted.contains("[redacted]"), "{redacted}");
+        }
+        assert!(redactor.redact("X-Custom: visible").contains("visible"));
+
+        let auth = ProviderError::classify_with_retry_after_redacted(
+            401,
+            "bad key api-key-secret",
+            None,
+            &redactor,
+        );
+        assert!(!auth.to_string().contains("api-key-secret"), "{auth}");
+        let sse = classify_sse_error_event_redacted(
+            r#"{"error":{"type":"rate_limit_error","message":"key api-key-secret"}}"#,
+            &redactor,
+        );
+        assert!(!sse.to_string().contains("api-key-secret"), "{sse}");
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || Buffer(sink.clone()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = ProviderError::classify_with_retry_after_redacted(
+                429,
+                "rate limited for api-key-secret",
+                None,
+                &redactor,
+            );
+        });
+        let logs = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("[redacted]"), "{logs}");
+        assert!(!logs.contains("api-key-secret"), "{logs}");
     }
 }
