@@ -195,6 +195,69 @@ mod tests {
     }
 
     #[test]
+    fn openrouter_responses_effort_is_verbatim_and_no_include_is_added() {
+        let mut mc = ModelConfig::custom(
+            ApiProtocol::OpenAiResponses,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4.1-flash",
+            "DeepSeek",
+        );
+        mc.reasoning = true;
+        mc.compat = Some(OpenAiCompat::openrouter());
+        for (level, expected) in [
+            (ThinkingLevel::Minimal, "minimal"),
+            (ThinkingLevel::Low, "low"),
+            (ThinkingLevel::Medium, "medium"),
+            (ThinkingLevel::High, "high"),
+            (ThinkingLevel::XHigh, "xhigh"),
+            (ThinkingLevel::Max, "max"),
+        ] {
+            let got = body(&mc, level);
+            assert_eq!(got["reasoning"], serde_json::json!({"effort": expected}));
+            assert!(got.get("include").is_none(), "{got}");
+        }
+        let off = body(&mc, ThinkingLevel::Off);
+        assert!(off.get("reasoning").is_none(), "{off}");
+        assert!(off.get("include").is_none(), "{off}");
+    }
+
+    #[test]
+    fn native_openai_does_not_replay_plain_reasoning_items() {
+        let plain = serde_json::json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [],
+            "content": [{"type": "reasoning_text", "text": "Think"}]
+        });
+        let content = vec![
+            Content::thinking_redacted(ApiProtocol::OpenAiResponses, plain.to_string()),
+            Content::Text {
+                text: "Answer".into(),
+            },
+        ];
+        let mc = ModelConfig::openai_responses("gpt-5.5", "GPT-5.5");
+        let mut config = StreamConfig::new(mc.id.clone(), "key");
+        config.model_config = Some(mc);
+        config.messages = vec![
+            Message::user("go"),
+            Message::assistant(
+                content,
+                StopReason::Stop,
+                "gpt-5.5",
+                "openai",
+                Usage::default(),
+            ),
+        ];
+        let got = build_request_body(&config, ApiProtocol::OpenAiResponses);
+        let input = got["input"].as_array().expect("input");
+        assert!(
+            !input.iter().any(|item| item["type"] == "reasoning"),
+            "{input:?}"
+        );
+    }
+
+    #[test]
     fn tool_result_sends_every_text_block() {
         // An MCP server may answer in several text blocks (ESLint's: an intro,
         // the findings, a closing note); the model must see all of them.
