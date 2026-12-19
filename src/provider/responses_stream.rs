@@ -129,12 +129,23 @@ pub(crate) struct ResponsesStreamState {
     refusals: HashMap<Option<usize>, String>,
     /// Why the response was stopped by a content filter, when it was.
     filtered: Option<String>,
+    /// Provider supports replaying complete reasoning items, including plain content.
+    replays_reasoning_items: bool,
 }
 
 impl ResponsesStreamState {
     /// `label` names the provider in log lines; `protocol` is the API the
     /// stream came from, recorded on its encrypted reasoning.
+    #[cfg(test)]
     pub(crate) fn new(label: &'static str, protocol: ApiProtocol) -> Self {
+        Self::new_with_reasoning_replay(label, protocol, false)
+    }
+
+    pub(crate) fn new_with_reasoning_replay(
+        label: &'static str,
+        protocol: ApiProtocol,
+        replays_reasoning_items: bool,
+    ) -> Self {
         Self {
             label,
             protocol,
@@ -150,6 +161,7 @@ impl ResponsesStreamState {
             stop_reason: StopReason::Stop,
             refusals: HashMap::new(),
             filtered: None,
+            replays_reasoning_items,
         }
     }
 
@@ -325,7 +337,12 @@ impl ResponsesStreamState {
                         }
                         self.end_call(i, tx);
                     }
-                    Some("reasoning") => self.reasoning_done(ev.output_index, ev.item, tx),
+                    Some("reasoning") => {
+                        let raw = serde_json::from_str::<serde_json::Value>(data)
+                            .ok()
+                            .and_then(|value| value.get("item").cloned());
+                        self.reasoning_done(ev.output_index, ev.item, raw, tx);
+                    }
                     Some("message") => {
                         self.message_id(ev.output_index, ev.item.id.as_deref());
                         // Checked before any refusal below opens a text slot.
@@ -604,6 +621,7 @@ impl ResponsesStreamState {
         &mut self,
         output_index: Option<usize>,
         item: OutputItem,
+        raw: Option<serde_json::Value>,
         tx: &mpsc::UnboundedSender<StreamEvent>,
     ) {
         let existing = [ReasoningKind::Summary, ReasoningKind::Text]
@@ -616,12 +634,25 @@ impl ResponsesStreamState {
             .filter_map(|p| p.get("text").and_then(serde_json::Value::as_str))
             .filter(|t| !t.is_empty())
             .collect();
+        let content_text: Vec<&str> = item
+            .content
+            .iter()
+            .filter(|part| part.kind.as_deref() == Some("reasoning_text"))
+            .filter_map(|part| part.text.as_deref())
+            .filter(|text| !text.is_empty())
+            .collect();
+        let shown = if summary_text.is_empty() {
+            content_text
+        } else {
+            summary_text
+        };
         let encrypted = item.encrypted_content.filter(|e| !e.is_empty());
+        let preserve_raw = self.replays_reasoning_items && raw.is_some();
         let idx = match existing {
             Some(idx) => idx,
-            // A server that sent the summary only in the finished item.
-            None if !summary_text.is_empty() => {
-                let text = summary_text.join("\n\n");
+            // A server that sent the reasoning text only in the finished item.
+            None if !shown.is_empty() => {
+                let text = shown.join("\n\n");
                 self.content.push(Content::thinking(text.clone()));
                 let idx = self.content.len() - 1;
                 self.thinking_slots
@@ -632,9 +663,9 @@ impl ResponsesStreamState {
                 });
                 idx
             }
-            // Nothing streamed, no summary: a block only to carry the
-            // encrypted reasoning.
-            None if encrypted.is_some() => {
+            // Nothing streamed, no visible text: a block only to carry the
+            // provider reasoning payload.
+            None if encrypted.is_some() || preserve_raw => {
                 self.content.push(Content::thinking(String::new()));
                 self.content.len() - 1
             }
@@ -646,18 +677,28 @@ impl ResponsesStreamState {
             }
         };
         self.reasoning_bounds.push((idx, output_index));
-        let (Some(encrypted), Some(id)) = (encrypted, item.id) else {
-            debug!(
-                "{}: reasoning item without encrypted_content (or id); it will not be replayed",
-                self.label
-            );
-            return;
+        let stored = if preserve_raw {
+            let Some(serde_json::Value::Object(mut stored)) = raw else {
+                unreachable!("preserve_raw requires an object");
+            };
+            stored.remove(CALL_IDS_KEY);
+            stored.remove(MESSAGE_ID_KEY);
+            stored.insert("type".into(), serde_json::json!("reasoning"));
+            serde_json::Value::Object(stored)
+        } else {
+            let (Some(encrypted), Some(id)) = (encrypted, item.id) else {
+                debug!(
+                    "{}: reasoning item without encrypted_content (or id); it will not be replayed",
+                    self.label
+                );
+                return;
+            };
+            serde_json::json!({
+                "id": id,
+                "summary": item.summary,
+                "encrypted_content": encrypted,
+            })
         };
-        let stored = serde_json::json!({
-            "id": id,
-            "summary": item.summary,
-            "encrypted_content": encrypted,
-        });
         if let Some(Content::Thinking {
             redacted,
             redacted_protocol,
@@ -1276,9 +1317,145 @@ mod tests {
         assert!(!input.iter().any(|i| i["type"] == "reasoning"), "{input:?}");
     }
 
+    #[test]
+    fn openrouter_encrypted_reasoning_item_is_echoed_unchanged() {
+        let item = serde_json::json!({
+            "type": "reasoning",
+            "id": "rs_enc",
+            "summary": [{"type": "summary_text", "text": "Summary"}],
+            "content": [{"type": "reasoning_text", "text": "Detail"}],
+            "encrypted_content": "encrypted-blob",
+            "signature": "sig_enc"
+        });
+        let reasoning = serde_json::json!({
+            "type": "response.output_item.done", "output_index": 0, "item": item
+        });
+        let message = serde_json::json!({
+            "type": "response.output_item.done", "output_index": 1,
+            "item": {"type": "message", "id": "msg_enc", "role": "assistant",
+                     "content": [{"type": "output_text", "text": "Answer"}]}
+        });
+        let (content, _, _) = stream_with_reasoning_replay(&[reasoning, message, completed()]);
+        let mut mc = crate::provider::ModelConfig::custom(
+            ApiProtocol::OpenAiResponses,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4.1-flash",
+            "DeepSeek",
+        );
+        mc.reasoning = true;
+        mc.compat = Some(crate::provider::OpenAiCompat::openrouter());
+        let mut config = crate::provider::StreamConfig::new(mc.id.clone(), "key");
+        config.model_config = Some(mc);
+        config.messages = vec![
+            crate::types::Message::user("go"),
+            crate::types::Message::assistant(
+                content,
+                StopReason::Stop,
+                "deepseek/deepseek-v4.1-flash",
+                "openrouter",
+                Usage::default(),
+            ),
+        ];
+        let body = super::super::responses_request::build_request_body(
+            &config,
+            ApiProtocol::OpenAiResponses,
+        );
+        assert!(body.get("include").is_none(), "{body}");
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input[1], item, "{input:?}");
+    }
+
     /// A completed response without usage reports zero tokens (and warns
     /// with `usage_missing`, not asserted: log capture is racy in the shared
     /// unit-test binary); with usage, the usage is read.
+    fn stream_with_reasoning_replay(
+        events: &[serde_json::Value],
+    ) -> (Vec<Content>, Usage, StopReason) {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut s = ResponsesStreamState::new_with_reasoning_replay(
+            "test",
+            ApiProtocol::OpenAiResponses,
+            true,
+        );
+        for e in events {
+            s.handle(e["type"].as_str().unwrap(), &e.to_string(), &tx)
+                .unwrap();
+        }
+        s.finish(&tx)
+    }
+
+    #[test]
+    fn openrouter_plain_reasoning_items_are_preserved_and_replayed() {
+        let reasoning = serde_json::json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+                "type": "reasoning",
+                "id": "rs_plain",
+                "summary": [],
+                "content": [{"type": "reasoning_text", "text": "Think it through"}],
+                "signature": "sig_plain"
+            }
+        });
+        let message = serde_json::json!({
+            "type": "response.output_item.done",
+            "output_index": 1,
+            "item": {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Answer"}]
+            }
+        });
+        let (content, _, _) = stream_with_reasoning_replay(&[reasoning, message, completed()]);
+        let stored_item = stored(&content, 0).expect("plain reasoning stored");
+        assert_eq!(stored_item["signature"], "sig_plain");
+        assert_eq!(stored_item["content"][0]["text"], "Think it through");
+        assert_eq!(stored_item[MESSAGE_ID_KEY], serde_json::json!("msg_1"));
+
+        let mut mc = crate::provider::ModelConfig::custom(
+            ApiProtocol::OpenAiResponses,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4.1-flash",
+            "DeepSeek",
+        );
+        mc.reasoning = true;
+        mc.compat = Some(crate::provider::OpenAiCompat::openrouter());
+        let mut config = crate::provider::StreamConfig::new(mc.id.clone(), "key");
+        config.model_config = Some(mc);
+        config.messages = vec![
+            crate::types::Message::user("go"),
+            crate::types::Message::assistant(
+                content,
+                StopReason::Stop,
+                "deepseek/deepseek-v4.1-flash",
+                "openrouter",
+                Usage::default(),
+            ),
+        ];
+        let body = super::super::responses_request::build_request_body(
+            &config,
+            ApiProtocol::OpenAiResponses,
+        );
+        assert!(body.get("include").is_none(), "{body}");
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(
+            input[1],
+            serde_json::json!({
+                "type": "reasoning",
+                "id": "rs_plain",
+                "summary": [],
+                "content": [{"type": "reasoning_text", "text": "Think it through"}],
+                "signature": "sig_plain"
+            }),
+            "{input:?}"
+        );
+        assert_eq!(input[2]["type"], "message");
+        assert_eq!(input[2]["id"], "msg_1");
+    }
+
     #[test]
     fn a_response_without_usage_reports_zero() {
         let done = serde_json::json!({"type": "response.completed",

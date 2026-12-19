@@ -485,6 +485,16 @@ pub struct OpenAiCompat {
     /// and Azure providers.
     #[serde(default)]
     pub encrypted_reasoning: bool,
+    /// OpenRouter Responses: keep complete reasoning output items, including plain
+    /// `content`/`summary` when no `encrypted_content` was returned, and echo them on later
+    /// requests. Separate from [`encrypted_reasoning`](Self::encrypted_reasoning): replaying
+    /// does not ask the provider for encrypted reasoning.
+    #[serde(default)]
+    pub replays_reasoning_items: bool,
+    /// Send each reasoning level at its own OpenRouter name (`minimal` through `max`)
+    /// instead of applying OpenAI's rename/clamp rules. Set by [`OpenAiCompat::openrouter`].
+    #[serde(default)]
+    pub reasoning_effort_passthrough: bool,
     /// The highest reasoning-effort rung the model accepts; see
     /// [`ReasoningEffortCeiling`]. Defaults to `High`.
     ///
@@ -515,6 +525,8 @@ impl Default for OpenAiCompat {
             supports_prompt_cache_key: false,
             replays_reasoning_content: false,
             encrypted_reasoning: false,
+            replays_reasoning_items: false,
+            reasoning_effort_passthrough: false,
             max_reasoning_effort: ReasoningEffortCeiling::High,
         }
     }
@@ -616,6 +628,17 @@ impl OpenAiCompat {
         level: ThinkingLevel,
     ) -> Option<&'static str> {
         use ReasoningEffortCeiling as Ceiling;
+        if self.reasoning_effort_passthrough {
+            return match level {
+                ThinkingLevel::Off => None,
+                ThinkingLevel::Minimal => Some("minimal"),
+                ThinkingLevel::Low => Some("low"),
+                ThinkingLevel::Medium => Some("medium"),
+                ThinkingLevel::High => Some("high"),
+                ThinkingLevel::XHigh => Some("xhigh"),
+                ThinkingLevel::Max => Some("max"),
+            };
+        }
         let effort = match level {
             ThinkingLevel::Off => return None,
             ThinkingLevel::Minimal | ThinkingLevel::Low => "low",
@@ -707,6 +730,8 @@ impl OpenAiCompat {
         Self {
             supports_usage_in_streaming: true,
             max_tokens_field: MaxTokensField::MaxCompletionTokens,
+            replays_reasoning_items: true,
+            reasoning_effort_passthrough: true,
             ..Default::default()
         }
     }
@@ -1296,11 +1321,15 @@ pub struct ModelConfig {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     /// OpenAI quirk flags. The Chat Completions provider (`OpenAiCompletions`)
-    /// reads all of them except [`OpenAiCompat::encrypted_reasoning`]; the
-    /// OpenAI Responses and Azure OpenAI providers read only
-    /// [`OpenAiCompat::max_reasoning_effort`] (the reasoning-effort ceiling)
-    /// and [`OpenAiCompat::encrypted_reasoning`], and ignore the rest. `None` means `OpenAiCompat::default()`
-    /// on Chat Completions and a `high` ceiling on Responses/Azure.
+    /// reads all of them except [`OpenAiCompat::encrypted_reasoning`],
+    /// [`OpenAiCompat::replays_reasoning_items`] and
+    /// [`OpenAiCompat::reasoning_effort_passthrough`]; the OpenAI Responses and
+    /// Azure OpenAI providers read only [`OpenAiCompat::max_reasoning_effort`]
+    /// (the reasoning-effort ceiling), [`OpenAiCompat::encrypted_reasoning`],
+    /// [`OpenAiCompat::replays_reasoning_items`] and
+    /// [`OpenAiCompat::reasoning_effort_passthrough`], and ignore the rest. `None`
+    /// means `OpenAiCompat::default()` on Chat Completions and a `high` ceiling
+    /// on Responses/Azure.
     #[serde(default)]
     pub compat: Option<OpenAiCompat>,
     /// Anthropic Messages quirk flags (only for AnthropicMessages protocol).
