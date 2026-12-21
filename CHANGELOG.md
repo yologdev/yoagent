@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`ModelConfig::with_reasoning_item_replay(true)`: whole reasoning items kept and sent back, for Responses endpoints that expect them.** Some gateways' Responses APIs return reasoning items without `encrypted_content` (plain `content`, a `signature`) and expect each echoed on later requests; the existing replay (`with_encrypted_reasoning`) keeps only OpenAI's encrypted form, so those items were dropped. With `OpenAiCompat::replays_reasoning_items` on, a finished reasoning item is stored as the server sent it and replayed in place, including before an output item that came without an id. **An item goes back only to the endpoint and model that produced it** (recorded in the stored item): not after a model switch, not to another endpoint, not with the setting off, and never to OpenAI through the encrypted path; nor is OpenAI's encrypted form sent to such an endpoint. Opt-in, off by default, and not yet verified against a live endpoint. With it on, every reasoning item is part of each later request, so requests grow with the reasoning. Requests and streams without the setting are unchanged (#488, contributed by @smohekey).
+
 ## 0.28.2 (2026-12-18)
 
 A host can add root certificates for the HTTPS clients the crate builds, a price table's limits reach gateway configs, and `search`'s `grep` fallback reads the usual regex operators as ripgrep does. No breaking change; one behaviour change: a Claude id from 4.7 on behind a prefix (`us.anthropic.…`, `anthropic/…`) given to a first-party constructor is no longer sent a temperature.
