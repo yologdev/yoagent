@@ -132,7 +132,9 @@ config persisted before 0.27.3 loads with it on — rebuild it. Read the field
 to tell a user their temperature was dropped; set it with
 `with_accepts_sampling_params(false)` for another model that rejects it
 (any other gateway — `openai_compat`, `local`, `ollama` — or a `custom`
-config is never inferred). Claude 4.6 and earlier (Haiku 4.5 included)
+config is never inferred; `ModelConfig::takes_sampling_params(id)` is the
+rule the first-party constructors use, for applying it to such a config:
+`.with_accepts_sampling_params(ModelConfig::takes_sampling_params(id))`). Claude 4.6 and earlier (Haiku 4.5 included)
 still take a temperature.
 
 ### Claude Opus 5.5

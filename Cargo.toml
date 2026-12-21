@@ -1,6 +1,6 @@
 [package]
 name = "yoagent"
-version = "0.28.1"
+version = "0.28.2"
 edition = "2021"
 # MSRV-aware dependency resolution (cargo 1.84+): prefer dependency versions
 # whose own rust-version fits ours. Without it CI re-resolves to whatever is
@@ -85,6 +85,9 @@ tokio = { version = "1", features = ["full", "test-util"] }
 tracing-subscriber = { version = "0.3", features = ["registry", "fmt"] }
 tempfile = "3"
 wiremock = "0.6"
+# An HTTPS server signed by a private CA, for tests/root_certificates_test.rs.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-rustls = "0.26"
 
 [[example]]
 name = "cli"
@@ -100,6 +103,10 @@ required-features = ["native"]
 
 [[test]]
 name = "http_client_env_test"
+required-features = ["native"]
+
+[[test]]
+name = "root_certificates_test"
 required-features = ["native"]
 
 [[test]]

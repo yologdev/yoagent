@@ -966,13 +966,34 @@ const OPENROUTER_VENDORS: &[(&str, &str)] = &[
     ("x-ai", "xai"),
     ("z-ai", "zai"),
     ("qwen", "qwen"),
+    ("deepseek", "deepseek"),
+];
+
+/// The most output tokens asked of OpenRouter for a vendor model that has
+/// limits but no named preset: the cap of the presets' own rule
+/// (`config_limits`). A named preset keeps its own figure.
+const OPENROUTER_MAX_TOKENS: u32 = 64_000;
+
+/// OpenRouter ids whose limits are a vendor model's under another id, as
+/// `(OpenRouter id, vendor's id)` (its `/api/v1/models` listing, checked
+/// 2026-12-15). DeepSeek calls V4.1 Flash `deepseek-flash`. OpenRouter's
+/// `deepseek/deepseek-v4-flash` is the older V4 Flash, a model of its own
+/// there with the same limits (DeepSeek itself lists no `deepseek-v4-flash`
+/// any more and answers that id with V4.1 Flash). Only the limits are
+/// taken: each row must have the same ones on both sides.
+const OPENROUTER_SPELLINGS: &[(&str, &str)] = &[
+    ("deepseek/deepseek-v4.1-flash", "deepseek-flash"),
+    ("deepseek/deepseek-v4-flash", "deepseek-flash"),
 ];
 
 /// `vendor/id`s whose preset OpenRouter does not serve under that id (its
 /// `/api/v1/models` listing, checked 2026-11-03): OpenRouter lists Qwen3.8
 /// Max only as dated snapshots (`qwen/qwen3.8-max-0902`, `-20260902`) and
 /// `-prime`, so the bare id would build a config for a model it rejects.
-const OPENROUTER_UNLISTED: &[&str] = &["qwen/qwen3.8-max"];
+/// It lists DeepSeek's V4.1 Flash as `deepseek/deepseek-v4.1-flash`, never
+/// under DeepSeek's own id `deepseek-flash` (checked 2026-12-15; see
+/// `OPENROUTER_SPELLINGS`).
+const OPENROUTER_UNLISTED: &[&str] = &["qwen/qwen3.8-max", "deepseek/deepseek-flash"];
 
 /// A config's `(context_window, max_tokens)` from a model's
 /// `(context_window, max_output)` (the bundled limits, or a price table's):
@@ -1091,7 +1112,8 @@ fn accepts_sampling_params_default() -> bool {
 /// `top_k`) as this crate calls it. `false` for:
 /// - a Claude id from 4.7 on, which rejects them with a 400 ("Sampling
 ///   parameters removed" in Anthropic's Opus 5.5 migration guide, for code
-///   coming from Opus 4.6 and earlier);
+///   coming from Opus 4.6 and earlier) — read from where `claude-` starts,
+///   so after a `vendor/` prefix or Bedrock's `us.anthropic.`;
 /// - a GPT-6 id (`gpt-6…`, after any `vendor/` prefix): OpenAI's
 ///   latest-model guide says "When reasoning effort is not `none`, remove
 ///   `temperature`, `top_p`, and `top_logprobs`", no GPT-6 model defaults to
@@ -1110,10 +1132,14 @@ fn accepts_sampling_params_default() -> bool {
 /// `true` for anything else, including an id with no Claude version, and the
 /// earlier Gemini models (Google only advises leaving their defaults).
 pub(crate) fn takes_sampling_params(id: &str) -> bool {
-    let model = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    let whole = id.to_ascii_lowercase();
+    let model = whole.rsplit('/').next().unwrap_or(&whole);
+    // The Claude name wherever it starts in the id: after `vendor/`, or
+    // after Bedrock's `us.anthropic.` (a gateway passes such ids through).
+    let claude = whole.find("claude-").map(|at| &whole[at..]);
     !(model.starts_with("gpt-6")
-        || matches!(claude_version(id), Some(v) if v >= (4, 7))
-        || gemini_ignores_sampling_params(&model))
+        || matches!(claude.and_then(claude_version), Some(v) if v >= (4, 7))
+        || gemini_ignores_sampling_params(model))
 }
 
 /// Whether the lower-case Gemini model id `model` is one Google documents as
@@ -1251,8 +1277,9 @@ pub struct ModelConfig {
     /// and Gemini 3.5 Flash-Lite, so the dropped value is reported instead of
     /// sent to no effect. So do the presets built on them, including those
     /// [`preset`](Self::preset) builds for `"bedrock"` and `"openrouter"`.
-    /// Any other gateway or `custom` config keeps `true` — set it yourself —
-    /// as do OpenAI's other reasoning models, whose default effort may be
+    /// Any other gateway or `custom` config keeps `true` — set it yourself,
+    /// with [`takes_sampling_params`](Self::takes_sampling_params) for the
+    /// same rule — as do OpenAI's other reasoning models, whose default effort may be
     /// `none`.
     /// It is set from the id when the config is built, not recomputed when
     /// `id` is changed afterwards, and a config persisted before this field
@@ -1444,6 +1471,40 @@ impl ModelConfig {
         self
     }
 
+    /// Whether the model `id` takes sampling parameters (`temperature`,
+    /// `top_p`, `top_k`), by the rule the first-party constructors use for
+    /// [`accepts_sampling_params`](Self::accepts_sampling_params): `false`
+    /// for a Claude id from 4.7 on and a GPT-6 id (both reject them), and for
+    /// a Gemini id from 3.6 on and `gemini-3.5-flash-lite` (which ignore
+    /// them); `true` for anything else, including an id it does not
+    /// recognise. A `vendor/` prefix is skipped, and so is what comes before
+    /// `claude-` (`us.anthropic.claude-opus-5-5-v1:0`). It reads names, not
+    /// a model list: an alias with a number after `claude-`
+    /// (`my-claude-proxy-8`) is taken for that Claude version.
+    ///
+    /// [`openai_compat`](Self::openai_compat), [`local`](Self::local),
+    /// [`ollama`](Self::ollama) and [`custom`](Self::custom) never apply it:
+    /// what a gateway does with a temperature is its own business (some drop
+    /// it, some translate it). When yours passes it through to such a model,
+    /// apply the rule yourself:
+    ///
+    /// ```
+    /// # use yoagent::provider::{ModelConfig, OpenAiCompat};
+    /// let id = "anthropic/claude-opus-5-5";
+    /// let config = ModelConfig::openai_compat(
+    ///     "https://gateway.example/v1",
+    ///     id,
+    ///     "my-gateway",
+    ///     OpenAiCompat::default(),
+    /// )
+    /// .with_accepts_sampling_params(ModelConfig::takes_sampling_params(id));
+    /// assert!(!config.accepts_sampling_params);
+    /// assert!(ModelConfig::takes_sampling_params("claude-haiku-4-5"));
+    /// ```
+    pub fn takes_sampling_params(id: &str) -> bool {
+        takes_sampling_params(id)
+    }
+
     /// Turn [`OpenAiCompat::encrypted_reasoning`] on or off (OpenAI
     /// Responses / Azure OpenAI): keep a reasoning model's encrypted
     /// reasoning across tool calls. Off by default, and not yet verified
@@ -1485,6 +1546,48 @@ impl ModelConfig {
     pub fn with_prices(mut self, table: &super::PriceTable) -> Self {
         if let Some(cost) = table.cost(&self.provider, &self.id) {
             self.cost = Some(cost);
+        }
+        self
+    }
+
+    /// Take `context_window` and `max_tokens` from `table`'s entry for this
+    /// config's `(provider, id)`, when that entry states the model's limits.
+    ///
+    /// [`with_prices`](Self::with_prices) copies an entry's rates and leaves
+    /// the limits alone, and only the first-party constructors read a
+    /// table's limits on their own. This applies the constructors' rule to
+    /// any config, **gateways and custom endpoints included** (looked up
+    /// under their own `provider`), from the table you pass alone: not the
+    /// process-wide table, nor this crate's bundled limits. So a gateway's
+    /// table can carry its models' limits and no caller sets them by hand.
+    ///
+    /// `context_window` becomes the entry's. `max_tokens` becomes half the
+    /// model's most output, at most 64,000 (the constructors' rule), or the
+    /// `max_tokens` the config has now when that is higher, cut to the
+    /// model's most output if it exceeds it. So a figure you raised is kept
+    /// as far as the model allows, and one you lowered is raised again:
+    /// lower `max_tokens` after this call, not before. A model the table
+    /// does not list, or lists without limits, leaves the config as it is.
+    ///
+    /// ```
+    /// # use yoagent::provider::{ModelConfig, OpenAiCompat, PriceTable};
+    /// let table = PriceTable::from_json_str(r#"{"schema": 1, "providers": {
+    ///     "my-gateway": {"big-model": {"input": 1.0, "output": 4.0,
+    ///         "context_window": 1000000, "max_output": 200000}}}}"#)?;
+    /// let config = ModelConfig::openai_compat(
+    ///     "https://gw.example/v1", "big-model", "my-gateway", OpenAiCompat::default())
+    ///     .with_prices(&table)
+    ///     .with_limits_from(&table);
+    /// assert_eq!(config.context_window, 1_000_000);
+    /// assert_eq!(config.max_tokens, 64_000);
+    /// # Ok::<(), yoagent::provider::PriceError>(())
+    /// ```
+    pub fn with_limits_from(mut self, table: &super::PriceTable) -> Self {
+        let limits = table
+            .entry(&self.provider, &self.id)
+            .and_then(|entry| entry.limits());
+        if let Some(limits) = limits {
+            (self.context_window, self.max_tokens) = config_limits(limits, self.max_tokens);
         }
         self
     }
@@ -2348,8 +2451,8 @@ impl ModelConfig {
     ///   adaptive-only Claude models (Sonnet 5.5, Opus 5.5, Haiku 5.5,
     ///   Fable 5.1) reject.
     /// - `"openrouter"`: an OpenRouter model id, `<vendor>/<model>`, for the
-    ///   vendors `anthropic`, `openai`, `google`, `x-ai` (xAI), `z-ai` (Z.ai)
-    ///   and `qwen` — OpenRouter's Chat Completions endpoint
+    ///   vendors `anthropic`, `openai`, `google`, `x-ai` (xAI), `z-ai` (Z.ai),
+    ///   `qwen` and `deepseek` — OpenRouter's Chat Completions endpoint
     ///   (`https://openrouter.ai/api/v1`, [`OpenAiCompat::openrouter`]). The
     ///   model is the vendor's id, except that OpenRouter writes a Claude
     ///   version with a dot (`anthropic/claude-sonnet-4.6` for
@@ -2357,7 +2460,9 @@ impl ModelConfig {
     ///   `:batch`, and vendors without presets find nothing. Besides the
     ///   vendor's named presets, a vendor model whose limits yoagent knows
     ///   ([`ModelLimits::of`](super::ModelLimits::of)) is found too, with
-    ///   those limits (`anthropic/claude-opus-4.6`).
+    ///   those limits (`anthropic/claude-opus-4.6`, `deepseek/deepseek-v4-pro`;
+    ///   `deepseek/deepseek-v4.1-flash` and `deepseek/deepseek-v4-flash` are
+    ///   OpenRouter's names for DeepSeek's `deepseek-flash`).
     ///
     /// From `provider/id` text, split at the first `/` (Groq's and
     /// OpenRouter's ids contain one), and fall back to
@@ -2494,6 +2599,10 @@ impl ModelConfig {
         }
         let (vendor, model) = id.split_once('/')?;
         let (_, provider) = OPENROUTER_VENDORS.iter().find(|(v, _)| *v == vendor)?;
+        let model = OPENROUTER_SPELLINGS
+            .iter()
+            .find(|(routed, _)| *routed == id)
+            .map_or(model, |(_, vendor_id)| vendor_id);
         // A named preset, else a vendor model whose limits `resolved_limits`
         // finds (built by the vendor's generic constructor, which reads them).
         let preset = if *provider == "anthropic" {
@@ -2509,8 +2618,16 @@ impl ModelConfig {
                 })
         } else {
             Self::named_preset(provider, model).or_else(|| {
+                // Not a preset: at most the presets' rule's 64K. A vendor's
+                // own default can be far higher (DeepSeek's constructor asks
+                // for 384,000), more than some of the hosts OpenRouter
+                // routes a model to will write.
                 super::prices::global::resolved_limits(provider, model)
                     .and_then(|_| Self::generic(provider, model))
+                    .map(|config| Self {
+                        max_tokens: config.max_tokens.min(OPENROUTER_MAX_TOKENS),
+                        ..config
+                    })
             })
         }?;
         Some(Self {
@@ -3164,7 +3281,9 @@ impl ModelConfig {
     /// Flash; prefer `deepseek-flash`.
     ///
     /// Limits: 1M context, 384K output tokens, for every id (DeepSeek has no
-    /// named preset).
+    /// named preset). `deepseek-flash` and `deepseek-v4-pro` get the exact
+    /// context window DeepSeek's `/models` reports, 1,048,576, from the
+    /// bundled limits.
     pub fn deepseek(id: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -3264,6 +3383,8 @@ mod tests {
         ("anthropic", "claude-opus-4-5"),
         ("anthropic", "claude-opus-4-6"),
         ("anthropic", "claude-opus-4-7"),
+        ("deepseek", "deepseek-flash"),
+        ("deepseek", "deepseek-v4-pro"),
     ];
 
     /// The presets' rule, at its edges: half the most output, at least 1,
@@ -3311,6 +3432,77 @@ mod tests {
             (1_000_000, 64_000)
         );
         assert!(legacy.cost.is_none(), "a gateway bills its own rates");
+    }
+
+    /// OpenRouter's DeepSeek ids resolve to DeepSeek's limits, under
+    /// OpenRouter's own spellings (#478): they ran on the generic 128K /
+    /// 4,096 guess while `deepseek` had no vendor row.
+    #[test]
+    fn openrouter_finds_deepseek_under_its_own_spellings() {
+        for id in [
+            "deepseek/deepseek-v4.1-flash",
+            "deepseek/deepseek-v4-flash",
+            "deepseek/deepseek-v4-pro",
+        ] {
+            let routed = ModelConfig::preset("openrouter", id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(routed.id, id, "the id sent is OpenRouter's");
+            assert_eq!(routed.provider, "openrouter");
+            assert_eq!(routed.api, ApiProtocol::OpenAiCompletions);
+            assert_eq!(routed.base_url, OPENROUTER_BASE_URL);
+            // DeepSeek's context window; the output asked for is capped at
+            // the presets' 64K, not DeepSeek's own 384,000 default.
+            assert_eq!(
+                (routed.context_window, routed.max_tokens),
+                (1_048_576, 64_000),
+                "{id}"
+            );
+            assert!(routed.cost.is_none() && !routed.list_priced, "{id}");
+            assert!(routed.compat.is_some(), "{id}");
+        }
+        // DeepSeek's own spelling of V4.1 Flash is not an OpenRouter id, and
+        // a model without limits is still not found.
+        for id in [
+            "deepseek/deepseek-flash",
+            "deepseek/deepseek-v3.2",
+            "deepseek/deepseek-v4.1-flash:batch",
+            // Exact ids only: a dated snapshot or another case is not found.
+            "deepseek/deepseek-v4-pro-0813",
+            "deepseek/DeepSeek-V4-Pro",
+            "DeepSeek/deepseek-v4-pro",
+        ] {
+            assert!(ModelConfig::preset("openrouter", id).is_none(), "{id}");
+        }
+        // Every spelling names a routed vendor and a model with limits.
+        for (routed, vendor_id) in OPENROUTER_SPELLINGS {
+            let (vendor, _) = routed.split_once('/').unwrap();
+            let (_, provider) = OPENROUTER_VENDORS
+                .iter()
+                .find(|(v, _)| *v == vendor)
+                .unwrap_or_else(|| panic!("{routed}: no vendor row"));
+            assert!(
+                crate::provider::ModelLimits::of(provider, vendor_id).is_some(),
+                "{routed} → {provider}/{vendor_id} has no limits"
+            );
+        }
+    }
+
+    /// DeepSeek's own ids take the bundled limits too.
+    #[test]
+    fn deepseek_ids_take_the_bundled_limits() {
+        for id in ["deepseek-flash", "deepseek-v4-pro"] {
+            let config = ModelConfig::deepseek(id, id);
+            assert_eq!(
+                (config.context_window, config.max_tokens),
+                (1_048_576, 384_000),
+                "{id}"
+            );
+        }
+        // An id without a row keeps the constructor's defaults.
+        let other = ModelConfig::deepseek("deepseek-v4-flash", "x");
+        assert_eq!(
+            (other.context_window, other.max_tokens),
+            (1_000_000, 384_000)
+        );
     }
 
     /// A model with no preset takes its limits from the bundled limits —
@@ -3375,7 +3567,7 @@ mod tests {
             assert_eq!(generic.context_window, limits.0, "{provider}/{id}");
             assert!(!generic.has_default_limits(), "{provider}/{id}");
         }
-        assert_eq!(seen, 14);
+        assert_eq!(seen, 16);
         for (provider, id) in LIMITS_WITHOUT_PRESET {
             assert!(
                 crate::provider::limits::bundled()
@@ -4498,9 +4690,28 @@ mod tests {
             ("claude-3-5-sonnet-20241022", true),
             // A date is not a minor version: 4.0.
             ("claude-sonnet-4-20250514", true),
-            // No Claude version: today's behaviour.
+            // No Claude version.
             ("MiniMax-M2", true),
-            ("anthropic.claude-opus-4-7", true),
+            // The Claude name is read wherever it starts (#476): after a
+            // `vendor/` prefix, or Bedrock's `anthropic.`.
+            ("anthropic.claude-opus-4-7", false),
+            ("anthropic/claude-opus-5.5", false),
+            ("us.anthropic.claude-opus-5-5-v1:0", false),
+            ("anthropic/claude-sonnet-4.6", true),
+            ("us.anthropic.claude-opus-4-6-v1:0", true),
+            ("anthropic.claude-3-5-sonnet-20241022-v2:0", true),
+            ("anthropic.claude-v2:1", true),
+            ("anthropic/claude-sonnet-4.5:beta", true),
+            ("vertex_ai/claude-opus-5-5@20260101", false),
+            ("anthropic/claude-opus-4.7:thinking", false),
+            ("publishers/anthropic/models/claude-opus-4-7", false),
+            // A `/` after the name does not hide it.
+            ("claude-opus-5-5/thinking", false),
+            // A name that only contains `claude-` is read the same way: no
+            // version, no change; a number from 5 on reads as a version.
+            ("my-claude-router", true),
+            ("team-claude-3-5-sonnet", true),
+            ("my-claude-proxy-8", false),
             // GPT-6: no model defaults to effort `none`, which a temperature
             // needs, and this crate never sends `none`.
             ("gpt-6-luna", false),
@@ -5050,6 +5261,119 @@ mod tests {
         // Explicit, so it applies to a local endpoint too: free, not unknown.
         let local = ModelConfig::local("http://localhost:1234/v1", "qwen3").with_prices(&table);
         assert_eq!(local.cost, Some(CostConfig::new(0.0, 0.0)));
+    }
+
+    /// `with_limits_from` applies a listed model's limits to any config, by
+    /// the constructors' rule, and leaves the rest (#483).
+    #[test]
+    fn with_limits_from_applies_only_stated_limits() {
+        let table = crate::provider::PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {
+                "gw": {
+                    "big": {"input": 1, "output": 4, "context_window": 1000000, "max_output": 200000},
+                    "mid": {"input": 1, "output": 4, "context_window": 200000, "max_output": 40000},
+                    "small": {"input": 1, "output": 4, "context_window": 32000, "max_output": 6000},
+                    "bare": {"input": 1, "output": 4}}}}"#,
+        )
+        .unwrap();
+        let gateway = |id: &str| {
+            ModelConfig::openai_compat("https://gw.example/v1", id, "gw", OpenAiCompat::default())
+        };
+        let defaults = gateway("x");
+        let limits = |c: &ModelConfig| (c.context_window, c.max_tokens);
+
+        // Half the most output, capped at 64,000.
+        let big = gateway("big").with_limits_from(&table);
+        assert_eq!(limits(&big), (1_000_000, 64_000));
+        // Half (20,000) when that is above the config's own figure.
+        assert!(defaults.max_tokens < 20_000);
+        assert_eq!(
+            limits(&gateway("mid").with_limits_from(&table)),
+            (200_000, 20_000)
+        );
+        // Never below the config's own figure, nor above the model's most.
+        assert!(defaults.max_tokens > 3_000);
+        assert_eq!(
+            limits(&gateway("small").with_limits_from(&table)),
+            (32_000, defaults.max_tokens)
+        );
+        let mut asks_more = gateway("small");
+        asks_more.max_tokens = 16_000;
+        assert_eq!(limits(&asks_more.with_limits_from(&table)), (32_000, 6_000));
+        // A max_tokens the caller raised first is kept when the model allows it.
+        let mut raised = gateway("big");
+        raised.max_tokens = 150_000;
+        assert_eq!(
+            limits(&raised.with_limits_from(&table)),
+            (1_000_000, 150_000)
+        );
+        // Twice is the same as once, and the cost is not touched: none
+        // stays none, and one already set is not replaced by the entry's.
+        let twice = big.clone().with_limits_from(&table);
+        assert_eq!(limits(&twice), limits(&big));
+        assert!(big.cost.is_none());
+        let mut costed = gateway("big");
+        costed.cost = Some(CostConfig::new(9.0, 9.0));
+        assert_eq!(
+            costed.with_limits_from(&table).cost,
+            Some(CostConfig::new(9.0, 9.0))
+        );
+        // The usual pair, in either order: rates and limits both land.
+        for both in [
+            gateway("big").with_prices(&table).with_limits_from(&table),
+            gateway("big").with_limits_from(&table).with_prices(&table),
+        ] {
+            assert_eq!(both.cost, Some(CostConfig::new(1.0, 4.0)));
+            assert_eq!(limits(&both), (1_000_000, 64_000));
+        }
+        // A preset that already asks the capped figure keeps it.
+        let sonnet = ModelConfig::claude_sonnet_5();
+        let anthropic = crate::provider::PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5":
+                {"input": 1, "output": 4, "context_window": 500000, "max_output": 128000}}}}"#,
+        )
+        .unwrap();
+        let listed = sonnet.clone().with_limits_from(&anthropic);
+        assert_eq!(limits(&listed), (500_000, sonnet.max_tokens));
+        // No limits in the entry, no entry, another provider: unchanged.
+        assert_eq!(
+            limits(&gateway("bare").with_limits_from(&table)),
+            limits(&defaults)
+        );
+        assert_eq!(
+            limits(&gateway("x").with_limits_from(&table)),
+            limits(&defaults)
+        );
+        let other = ModelConfig::openai_compat(
+            "https://o.example/v1",
+            "big",
+            "other",
+            OpenAiCompat::default(),
+        );
+        assert_eq!(limits(&other.with_limits_from(&table)), limits(&defaults));
+        // Only the table passed is read: a model this crate has bundled
+        // limits for stays as it is when that table does not state them.
+        assert!(crate::provider::ModelLimits::of("anthropic", "claude-sonnet-5").is_some());
+        let proxied = || {
+            ModelConfig::openai_compat(
+                "https://p.example/v1",
+                "claude-sonnet-5",
+                "anthropic",
+                OpenAiCompat::default(),
+            )
+        };
+        let empty = crate::provider::PriceTable::from_json_str(r#"{"schema": 1, "providers": {}}"#)
+            .unwrap();
+        let rates_only = crate::provider::PriceTable::from_json_str(
+            r#"{"schema": 1, "providers": {"anthropic": {"claude-sonnet-5": {"input": 1, "output": 4}}}}"#,
+        )
+        .unwrap();
+        for table in [&empty, &rates_only] {
+            assert_eq!(
+                limits(&proxied().with_limits_from(table)),
+                limits(&defaults)
+            );
+        }
     }
 
     /// `reprice` repeats the constructor's lookup: a first-party config gets
