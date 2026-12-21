@@ -25,7 +25,9 @@
 //!   thinking block as redacted data for the stream's protocol (a JSON object
 //!   `{id, summary, encrypted_content}`), so the next request can replay it
 //!   in place; see `responses_request.rs`. A summary sent only in the
-//!   finished item becomes the block's text.
+//!   finished item becomes the block's text. With whole-item replay
+//!   (`OpenAiCompat::replays_reasoning_items`) the whole item object is kept
+//!   instead, with or without `encrypted_content`, under [`ORIGIN_KEY`].
 //! - A replayed reasoning item must be followed by its paired output item
 //!   ("Item 'rs_…' of type 'reasoning' was provided without its required
 //!   following item"), so the ids of the output items that followed it in
@@ -108,7 +110,7 @@ enum ReasoningKind {
 /// [`finish`](Self::finish).
 pub(crate) struct ResponsesStreamState {
     label: &'static str,
-    /// The API this stream came from; tags its encrypted reasoning.
+    /// The API this stream came from; tags the reasoning items it stores.
     protocol: ApiProtocol,
     content: Vec<Content>,
     /// output_index (None when a server omits it) → content index of its text block.
@@ -142,13 +144,17 @@ pub(crate) struct ResponsesStreamState {
 }
 
 impl ResponsesStreamState {
-    /// `label` names the provider in log lines; `protocol` is the API the
-    /// stream came from, recorded on its encrypted reasoning.
+    /// [`new_with_reasoning_replay`](Self::new_with_reasoning_replay)
+    /// without whole-item replay (tests).
     #[cfg(test)]
     pub(crate) fn new(label: &'static str, protocol: ApiProtocol) -> Self {
         Self::new_with_reasoning_replay(label, protocol, None)
     }
 
+    /// `label` names the provider in log lines; `protocol` is the API the
+    /// stream came from, recorded on the reasoning items it stores;
+    /// `replay_origin` (`responses_request::reasoning_origin`) is `Some` to
+    /// keep reasoning items whole.
     pub(crate) fn new_with_reasoning_replay(
         label: &'static str,
         protocol: ApiProtocol,
@@ -346,9 +352,12 @@ impl ResponsesStreamState {
                         self.end_call(i, tx);
                     }
                     Some("reasoning") => {
-                        let raw = serde_json::from_str::<serde_json::Value>(data)
-                            .ok()
-                            .and_then(|value| value.get("item").cloned());
+                        // The item as sent, wanted only for whole-item replay.
+                        let raw = self.replay_origin.as_ref().and_then(|_| {
+                            serde_json::from_str::<serde_json::Value>(data)
+                                .ok()
+                                .and_then(|value| value.get("item").cloned())
+                        });
                         self.reasoning_done(ev.output_index, ev.item, raw, tx);
                     }
                     Some("message") => {
@@ -624,7 +633,8 @@ impl ResponsesStreamState {
     /// A finished reasoning item. Its `encrypted_content`, when present, is
     /// kept on the item's thinking block (the summary block if one was
     /// streamed, else the raw-text block, else a new block) so it can be
-    /// replayed on the next request.
+    /// replayed on the next request. With whole-item replay, `raw` — the
+    /// item as sent — is kept there instead, whatever it carries.
     fn reasoning_done(
         &mut self,
         output_index: Option<usize>,
@@ -683,7 +693,13 @@ impl ResponsesStreamState {
             // provider reasoning payload.
             None if encrypted.is_some() || preserve_raw => {
                 self.content.push(Content::thinking(String::new()));
-                self.content.len() - 1
+                let idx = self.content.len() - 1;
+                // Registered, so a repeated `done` for this item fills the
+                // same block: a second one would be replayed as a second
+                // item with the same id.
+                self.thinking_slots
+                    .insert((output_index, ReasoningKind::Summary), (idx, None));
+                idx
             }
             None => {
                 // Nothing to keep, but the items after it are its own.
@@ -1344,7 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_encrypted_reasoning_item_is_echoed_unchanged() {
+    fn a_whole_item_with_encrypted_content_is_echoed_unchanged() {
         let item = serde_json::json!({
             "type": "reasoning",
             "id": "rs_enc",
@@ -1521,6 +1537,30 @@ mod tests {
         assert!(reasoning_items(&gateway).is_empty(), "{gateway}");
     }
 
+    /// A server that sends `done` twice for a reasoning item with no text:
+    /// the item is stored once, so it is replayed once.
+    #[test]
+    fn a_repeated_done_for_a_textless_item_is_stored_once() {
+        let reasoning = serde_json::json!({
+            "type": "response.output_item.done", "output_index": 0,
+            "item": {"type": "reasoning", "id": "rs_twice", "summary": [], "signature": "sig"}
+        });
+        let message = serde_json::json!({
+            "type": "response.output_item.done", "output_index": 1,
+            "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                     "content": [{"type": "output_text", "text": "Answer"}]}
+        });
+        let (content, _, _) =
+            stream_with_reasoning_replay(&[reasoning.clone(), reasoning, message, completed()]);
+        let thinking = content
+            .iter()
+            .filter(|c| matches!(c, Content::Thinking { .. }))
+            .count();
+        assert_eq!(thinking, 1, "{content:?}");
+        let request = request_after(content, replay_model("some/model"));
+        assert_eq!(reasoning_items(&request).len(), 1, "{request}");
+    }
+
     /// Server data that is not the object it should be is not kept, and
     /// never a panic.
     #[test]
@@ -1628,7 +1668,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_plain_reasoning_items_are_preserved_and_replayed() {
+    fn whole_plain_reasoning_items_are_kept_and_replayed() {
         let reasoning = serde_json::json!({
             "type": "response.output_item.done",
             "output_index": 0,
@@ -1691,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_reasoning_before_an_idless_call_is_replayed() {
+    fn whole_reasoning_before_an_idless_call_is_replayed() {
         let reasoning = serde_json::json!({
             "type": "response.output_item.done",
             "output_index": 0,
@@ -1716,7 +1756,7 @@ mod tests {
         let (content, _, _) = stream_with_reasoning_replay(&[reasoning, call, completed()]);
         assert!(
             stored(&content, 0).is_some(),
-            "OpenRouter reasoning must not be dropped for an id-less following call: {content:?}"
+            "whole-item reasoning must not be dropped for an id-less following call: {content:?}"
         );
 
         let mc = replay_model("some/model");

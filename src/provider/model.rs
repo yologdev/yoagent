@@ -498,6 +498,24 @@ pub struct OpenAiCompat {
     /// which asks OpenAI for encrypted reasoning and replays only that;
     /// this asks the server for nothing. With it on, each reasoning item is
     /// part of every later request, so requests grow with the reasoning.
+    ///
+    /// Things to know:
+    /// - "The endpoint" is the base URL's scheme, host, port and path;
+    ///   "the model" is the id as written. Change either and the reasoning
+    ///   stored so far is no longer sent (each skip is a `debug!` line).
+    /// - With both settings on, `include` is still sent but only whole
+    ///   items are replayed.
+    /// - Not for OpenAI's or Azure's own API: there a reasoning item is
+    ///   kept even when the item after it came without an id, which OpenAI
+    ///   rejects on every later request. Use `encrypted_reasoning` there.
+    /// - "As the server sent it" has two exceptions: `type` is always
+    ///   `reasoning`, and fields named `call_ids`, `message_id` or
+    ///   `yoagent_origin` are this crate's and are not sent back.
+    /// - History written with this on should not be replayed by a yoagent
+    ///   from before this setting existed with `encrypted_reasoning` on: it
+    ///   does not know the origin mark and would send a gateway's item to
+    ///   OpenAI.
+    ///
     /// Set it with
     /// [`ModelConfig::with_reasoning_item_replay`](crate::provider::ModelConfig::with_reasoning_item_replay).
     #[serde(default)]
@@ -509,7 +527,8 @@ pub struct OpenAiCompat {
     /// [`supports_reasoning_effort`](Self::supports_reasoning_effort) is set)
     /// **and** by the OpenAI Responses and Azure OpenAI providers, which take
     /// it from `ModelConfig::compat` and otherwise read only
-    /// [`encrypted_reasoning`](Self::encrypted_reasoning). Not
+    /// [`encrypted_reasoning`](Self::encrypted_reasoning) and
+    /// [`replays_reasoning_items`](Self::replays_reasoning_items). Not
     /// read on the DeepSeek ladder
     /// ([`supports_thinking_control`](Self::supports_thinking_control)), which
     /// has its own `low`/`high`/`max` mapping.
@@ -2852,7 +2871,8 @@ impl ModelConfig {
     /// (`ThinkingLevel::Off` always omits it). For a model with a higher
     /// ceiling, set `compat` to an [`OpenAiCompat`] carrying
     /// [`max_reasoning_effort`](OpenAiCompat::max_reasoning_effort) — the
-    /// Responses provider reads that field and `encrypted_reasoning`, and
+    /// Responses provider reads that field, `encrypted_reasoning` and
+    /// `replays_reasoning_items`, and
     /// ignores the rest.
     ///
     /// **`reasoning` is inferred from the id.** It is `false` for OpenAI's

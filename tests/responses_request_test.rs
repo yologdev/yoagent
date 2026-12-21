@@ -301,6 +301,135 @@ async fn encrypted_reasoning_is_requested_and_replayed_in_place_next_turn() {
     }
 }
 
+/// Whole-item replay (`with_reasoning_item_replay`), through the real
+/// providers: a gateway's reasoning item without `encrypted_content` comes
+/// back on a thinking block as sent, and the next request to the same
+/// endpoint and model carries it in place, before the call it led to. Both
+/// turns go to one server: an item is tied to its endpoint, port included.
+/// The same history sent to another server leaves it out.
+#[tokio::test]
+async fn whole_reasoning_items_are_replayed_in_place_next_turn() {
+    let item = json!({"type": "reasoning", "id": "rs_1", "summary": [],
+        "content": [{"type": "reasoning_text", "text": "Need the file."}],
+        "signature": "sig_1", "status": "completed"});
+    let args = r#"{"path":"a.txt"}"#;
+    let first_turn = sse(vec![
+        json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+        json!({"type": "response.output_item.done", "output_index": 1,
+               "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                        "name": "read_file", "arguments": args, "status": "completed"}}),
+        completed(),
+    ]);
+    for which in BOTH {
+        let server = MockServer::start().await;
+        for fixture in [first_turn.clone(), text_fixture()] {
+            Mock::given(method("POST"))
+                .and(path(which.path()))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(fixture, "text/event-stream"))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let gateway = |uri: &str| {
+            let base = match which {
+                Which::Responses => uri.to_string(),
+                Which::Azure => format!("{uri}/openai/v1"),
+            };
+            ModelConfig::custom(which.protocol(), "gateway", base, "vendor/model", "Model")
+                .with_reasoning_item_replay(true)
+        };
+        let send = |messages: Vec<Message>| {
+            let mc = gateway(&server.uri());
+            async move {
+                let mut config = StreamConfig::new(mc.id.clone(), "test-key");
+                config.system_prompt = "You are a coding agent.".into();
+                config.cache_config = CacheConfig::default().with_session_key("session-42");
+                config.messages = messages;
+                config.model_config = Some(mc);
+                which.stream(config).await
+            }
+        };
+
+        let user = Message::user("read a.txt");
+        let reply = send(vec![user.clone()]).await;
+        let Message::Assistant { content, .. } = &reply else {
+            panic!("{which:?}: {reply:?}")
+        };
+        let Content::Thinking {
+            thinking,
+            redacted: Some(stored),
+            redacted_protocol,
+            ..
+        } = &content[0]
+        else {
+            panic!("{which:?}: no stored reasoning: {content:?}")
+        };
+        assert_eq!(thinking, "Need the file.", "{which:?}");
+        assert_eq!(*redacted_protocol, Some(which.protocol()), "{which:?}");
+        let stored: Value = serde_json::from_str(stored).unwrap();
+        let origin = stored["yoagent_origin"].as_str().expect("an origin mark");
+        assert!(
+            origin.starts_with(&server.uri()) && origin.ends_with(" vendor/model"),
+            "{which:?}: {origin}"
+        );
+
+        let history = vec![user, reply, tool_result("call_1", "hello")];
+        send(history.clone()).await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            body(&requests[0]),
+            json!({
+                "model": "vendor/model",
+                "stream": true,
+                "instructions": "You are a coding agent.",
+                "input": [{"role": "user", "content": "read a.txt"}],
+                "prompt_cache_key": "session-42",
+            }),
+            "{which:?}"
+        );
+        assert_eq!(
+            body(&requests[1]),
+            json!({
+                "model": "vendor/model",
+                "stream": true,
+                "instructions": "You are a coding agent.",
+                "input": [
+                    {"role": "user", "content": "read a.txt"},
+                    // As the server sent it: no origin mark, no recorded ids.
+                    item,
+                    {"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                     "name": "read_file", "arguments": args},
+                    {"type": "function_call_output", "call_id": "call_1", "output": "hello"},
+                ],
+                "prompt_cache_key": "session-42",
+            }),
+            "{which:?}"
+        );
+
+        // Another endpoint (a new server: another port) gets no reasoning
+        // item, and the call goes without its item id.
+        let (elsewhere, _) = one_request(
+            which,
+            Some(gateway("http://placeholder.invalid")),
+            history,
+            text_fixture(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(
+            elsewhere["input"],
+            json!([
+                {"role": "user", "content": "read a.txt"},
+                {"type": "function_call", "call_id": "call_1",
+                 "name": "read_file", "arguments": args},
+                {"type": "function_call_output", "call_id": "call_1", "output": "hello"},
+            ]),
+            "{which:?}"
+        );
+    }
+}
+
 /// Encrypted reasoning from another API — Anthropic's `redacted_thinking`,
 /// Bedrock's `redactedContent`, the other Responses service, or data of
 /// unknown origin — is never sent. OpenAI's and Azure's encrypted reasoning

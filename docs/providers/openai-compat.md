@@ -34,6 +34,7 @@ pub struct OpenAiCompat {
     pub supports_prompt_cache_key: bool,
     pub replays_reasoning_content: bool,
     pub encrypted_reasoning: bool,              // Responses / Azure only; opt-in, see openai-responses.md
+    pub replays_reasoning_items: bool,          // Responses / Azure only; opt-in, for gateways, see openai-responses.md
     pub max_reasoning_effort: ReasoningEffortCeiling, // High (default), XHigh, Max
 }
 ```

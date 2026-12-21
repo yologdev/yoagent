@@ -194,13 +194,18 @@ mod tests {
         }
     }
 
+    /// A gateway's whole item — even one carrying `encrypted_content` and
+    /// tagged with this protocol — does not go to OpenAI through encrypted
+    /// replay: it bears another endpoint's origin mark.
     #[test]
-    fn native_openai_does_not_replay_plain_reasoning_items() {
+    fn native_openai_does_not_replay_a_gateways_reasoning_items() {
         let plain = serde_json::json!({
             "type": "reasoning",
             "id": "rs_1",
             "summary": [],
-            "content": [{"type": "reasoning_text", "text": "Think"}]
+            "content": [{"type": "reasoning_text", "text": "Think"}],
+            "encrypted_content": "gateway-blob",
+            "yoagent_origin": "https://gw.example#0000000000000000 some/model"
         });
         let content = vec![
             Content::thinking_redacted(ApiProtocol::OpenAiResponses, plain.to_string()),
@@ -208,7 +213,7 @@ mod tests {
                 text: "Answer".into(),
             },
         ];
-        let mc = ModelConfig::openai_responses("gpt-5.5", "GPT-5.5");
+        let mc = ModelConfig::openai_responses("gpt-5.5", "GPT-5.5").with_encrypted_reasoning(true);
         let mut config = StreamConfig::new(mc.id.clone(), "key");
         config.model_config = Some(mc);
         config.messages = vec![
@@ -222,6 +227,12 @@ mod tests {
             ),
         ];
         let got = build_request_body(&config, ApiProtocol::OpenAiResponses);
+        // Encrypted replay is on for this request…
+        assert_eq!(
+            got["include"],
+            serde_json::json!(["reasoning.encrypted_content"])
+        );
+        // …and the gateway's item is still left out.
         let input = got["input"].as_array().expect("input");
         assert!(
             !input.iter().any(|item| item["type"] == "reasoning"),

@@ -36,7 +36,10 @@
 //!   sent without ids, as before.
 //! - A non-reasoning model rejects reasoning input items, so neither
 //!   `include` nor any reasoning item is sent to one (the same test for
-//!   both), and the paired items then go without ids.
+//!   both), and the paired items then go without ids. Whole-item replay
+//!   (`OpenAiCompat::replays_reasoning_items`) is not gated on this: its
+//!   items go back to their own endpoint and model whatever `reasoning`
+//!   says.
 
 use super::model::{ApiProtocol, OpenAiCompat};
 use super::responses_stream::{
@@ -255,8 +258,8 @@ fn assistant_items(
                         message_id = replayed.message_id;
                     }
                     None => debug!(
-                        "Responses ({target}): skipping encrypted reasoning from another \
-                         provider (or unreadable)"
+                        "Responses ({target}): skipping reasoning from another provider, \
+                         endpoint or model (or unreadable)"
                     ),
                 }
             }
@@ -343,11 +346,20 @@ pub(crate) fn reasoning_origin(config: &StreamConfig) -> Option<String> {
     if !model.compat.as_ref()?.replays_reasoning_items {
         return None;
     }
-    let url = reqwest::Url::parse(&model.base_url).ok()?;
-    let origin = url.origin();
-    if !origin.is_tuple() {
+    let origin = reqwest::Url::parse(&model.base_url)
+        .ok()
+        .map(|url| (url.origin(), url))
+        .filter(|(origin, _)| origin.is_tuple());
+    let Some((origin, url)) = origin else {
+        // The setting is on and does nothing: say so. The URL is not
+        // printed (it may hold a key).
+        warn!(
+            "Responses: reasoning items are not kept for replay \
+             (`replays_reasoning_items`): the base URL of {} has no origin to tie them to",
+            config.model
+        );
         return None;
-    }
+    };
     let path = sha2::Sha256::digest(url.path().trim_end_matches('/').as_bytes());
     let path: String = path.iter().take(8).map(|b| format!("{b:02x}")).collect();
     Some(format!(
