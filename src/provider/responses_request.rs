@@ -401,8 +401,9 @@ pub(crate) async fn stream_response(
     tx: mpsc::UnboundedSender<StreamEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Message, ProviderError> {
+    let redactor = Redactor::for_config(config);
     let mut es = super::sse::open_event_source(request)?;
-    let mut state = ResponsesStreamState::new(label, protocol);
+    let mut state = ResponsesStreamState::new_with_redactor(label, protocol, redactor.clone());
 
     let _ = tx.send(StreamEvent::Start);
 
@@ -422,7 +423,8 @@ pub(crate) async fn stream_response(
                         }
                     }
                     Some(Err(e)) => {
-                        let provider_err = classify_eventsource_error(e).await;
+                        let provider_err =
+                            classify_eventsource_error_redacted(e, &redactor).await;
                         warn!("{label} SSE error: {provider_err}");
                         return Err(provider_err);
                     }

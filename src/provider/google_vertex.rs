@@ -64,6 +64,7 @@ impl StreamProvider for GoogleVertexProvider {
             format!("Bearer {}", config.api_key),
         );
 
+        let redactor = Redactor::for_config(&config);
         // Build request body same as Google (same content format)
         let body = build_vertex_request_body(&config);
 
@@ -86,16 +87,24 @@ impl StreamProvider for GoogleVertexProvider {
             let status = response.status();
             let retry_after = parse_retry_after(response.headers());
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::classify_with_retry_after(
+            return Err(ProviderError::classify_with_retry_after_redacted(
                 status.as_u16(),
                 &format!("Vertex AI error {}: {}", status, body),
                 retry_after,
+                &redactor,
             ));
         }
 
         // Same SSE format as the Gemini API: one parser for both.
-        super::google::parse_stream(response, &config.model, &model_config.provider, tx, cancel)
-            .await
+        super::google::parse_stream(
+            response,
+            &config.model,
+            &model_config.provider,
+            tx,
+            cancel,
+            &redactor,
+        )
+        .await
     }
 }
 

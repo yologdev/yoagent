@@ -106,6 +106,10 @@ name = "http_client_env_test"
 required-features = ["native"]
 
 [[test]]
+name = "provider_redact_test"
+required-features = ["native"]
+
+[[test]]
 name = "root_certificates_test"
 required-features = ["native"]
 

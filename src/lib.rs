@@ -101,6 +101,7 @@ pub mod mcp;
 pub mod provider;
 pub mod retry;
 pub mod rt;
+mod secrets;
 pub mod session;
 pub mod shared_state;
 pub mod skills;

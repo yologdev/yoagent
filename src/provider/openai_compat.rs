@@ -34,12 +34,17 @@ impl StreamProvider for OpenAiCompatProvider {
             ProviderError::Other("ModelConfig required for OpenAI provider".into())
         })?;
         let compat = model_config.compat.as_ref().cloned().unwrap_or_default();
+        let redactor = Redactor::for_config(&config);
 
         let base_url = &model_config.base_url;
         let url = format!("{}/chat/completions", base_url);
 
         let body = build_request_body(&config, model_config, &compat);
-        debug!("OpenAI compat request: model={} url={}", config.model, url);
+        debug!(
+            "OpenAI compat request: model={} url={}",
+            config.model,
+            redactor.redact(&url)
+        );
 
         let client = super::http_client()?;
         let mut request = client
@@ -84,7 +89,11 @@ impl StreamProvider for OpenAiCompatProvider {
                             let chunk: OpenAiChunk = match serde_json::from_str(&msg.data) {
                                 Ok(c) => c,
                                 Err(e) => {
-                                    debug!("Failed to parse OpenAI chunk: {} data={}", e, &msg.data);
+                                    debug!(
+                                        "Failed to parse OpenAI chunk: {} data={}",
+                                        redactor.redact(&e.to_string()),
+                                        truncate_body(&redactor.redact(&msg.data))
+                                    );
                                     continue;
                                 }
                             };
@@ -92,7 +101,7 @@ impl StreamProvider for OpenAiCompatProvider {
                             // A failure reported inside the stream: never a
                             // finished (truncated) answer.
                             if chunk.error.is_some() {
-                                let err = classify_sse_error_event(&msg.data);
+                                let err = classify_sse_error_event_redacted(&msg.data, &redactor);
                                 warn!("OpenAI-compatible stream error: {}", err);
                                 return Err(err);
                             }
@@ -201,7 +210,7 @@ impl StreamProvider for OpenAiCompatProvider {
                                         "error" => {
                                             return Err(ProviderError::Api(format!(
                                                 "stream ended with finish_reason \"error\": {}",
-                                                msg.data
+                                                truncate_body(&redactor.redact(&msg.data))
                                             )))
                                         }
                                         _ => StopReason::Stop,
@@ -224,7 +233,7 @@ impl StreamProvider for OpenAiCompatProvider {
                             break;
                         }
                         Some(Err(e)) => {
-                            let provider_err = classify_eventsource_error(e).await;
+                            let provider_err = classify_eventsource_error_redacted(e, &redactor).await;
                             warn!("OpenAI SSE error: {}", provider_err);
                             return Err(provider_err);
                         }

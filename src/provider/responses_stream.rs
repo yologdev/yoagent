@@ -54,7 +54,7 @@
 use super::model::ApiProtocol;
 use super::openai_compat::null_as_zero;
 use super::tool_args::finalize_tool_arguments;
-use super::traits::{classify_sse_error_event, ProviderError, StreamEvent};
+use super::traits::{classify_sse_error_event_redacted, ProviderError, Redactor, StreamEvent};
 use crate::types::{Content, StopReason, Usage};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -102,6 +102,7 @@ enum ReasoningKind {
 /// [`finish`](Self::finish).
 pub(crate) struct ResponsesStreamState {
     label: &'static str,
+    redactor: Redactor,
     /// The API this stream came from; tags its encrypted reasoning.
     protocol: ApiProtocol,
     content: Vec<Content>,
@@ -132,11 +133,25 @@ pub(crate) struct ResponsesStreamState {
 }
 
 impl ResponsesStreamState {
-    /// `label` names the provider in log lines; `protocol` is the API the
-    /// stream came from, recorded on its encrypted reasoning.
+    /// [`new_with_redactor`](Self::new_with_redactor) with no secrets to
+    /// replace (tests).
+    #[cfg(test)]
     pub(crate) fn new(label: &'static str, protocol: ApiProtocol) -> Self {
+        Self::new_with_redactor(label, protocol, Redactor::default())
+    }
+
+    /// `label` names the provider in log lines; `protocol` is the API the
+    /// stream came from, recorded on its encrypted reasoning; `redactor`
+    /// holds the request's secrets, replaced in what the stream logs and in
+    /// the errors it returns.
+    pub(crate) fn new_with_redactor(
+        label: &'static str,
+        protocol: ApiProtocol,
+        redactor: Redactor,
+    ) -> Self {
         Self {
             label,
+            redactor,
             protocol,
             content: Vec::new(),
             text_slots: HashMap::new(),
@@ -404,7 +419,7 @@ impl ResponsesStreamState {
                 return Ok(Flow::Done);
             }
             "response.failed" | "error" => {
-                let err = classify_sse_error_event(data);
+                let err = classify_sse_error_event_redacted(data, &self.redactor);
                 warn!("{} error: {}", self.label, err);
                 return Err(err);
             }
@@ -469,7 +484,12 @@ impl ResponsesStreamState {
         match serde_json::from_str(data) {
             Ok(v) => Some(v),
             Err(e) => {
-                warn!("{}: could not parse {} payload: {}", self.label, event, e);
+                warn!(
+                    "{}: could not parse {} payload: {}",
+                    self.label,
+                    event,
+                    self.redactor.redact(&e.to_string())
+                );
                 None
             }
         }
