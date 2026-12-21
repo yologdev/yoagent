@@ -269,80 +269,60 @@ pub enum ProviderError {
     Other(String),
 }
 
-/// Redacts credentials that a provider may be sent and a gateway may echo in an
-/// error body or log line.
-#[derive(Clone, Debug, Default)]
+/// The credentials one request carries, replaced with `[redacted]` in any
+/// server text before it reaches an error or a log: a gateway may echo the
+/// `Authorization` header, or the URL, in an error body.
+///
+/// Built from the request's own configuration ([`for_config`]) on the rules
+/// MCP's HTTP transport uses ([`crate::secrets`]): only configured values,
+/// eight characters or longer, longest first. The default replaces nothing,
+/// which is what the public `classify*` functions use.
+///
+/// [`for_config`]: Self::for_config
+#[derive(Clone, Default)]
 pub(crate) struct Redactor {
-    secrets: Vec<String>,
+    secrets: crate::secrets::UrlSecrets,
 }
 
 impl Redactor {
-    /// Collect the API key and sensitive custom header values from `config`.
+    /// The secrets of a request built from `config`: its API key (whole,
+    /// and each `:`-separated part — Bedrock's `access:secret[:token]`),
+    /// the value of every credential header in `ModelConfig::headers`
+    /// (whole, and the credential after a scheme such as `Bearer`), and the
+    /// base URL's path, query and userinfo pieces.
     pub(crate) fn for_config(config: &StreamConfig) -> Self {
-        let mut secrets = Vec::new();
-        let mut add = |value: &str| {
-            let value = value.trim();
-            if !value.is_empty() {
-                secrets.push(value.to_string());
-            }
-            let lower = value.to_ascii_lowercase();
-            if let Some(token) = lower
-                .strip_prefix("bearer ")
-                .map(|prefix| value[value.len() - prefix.len()..].trim())
-                .filter(|token| !token.is_empty())
-            {
-                secrets.push(token.to_string());
-            }
-        };
-        add(&config.api_key);
+        let mut values: Vec<&str> = vec![&config.api_key];
+        if config.api_key.contains(':') {
+            values.extend(config.api_key.split(':'));
+        }
+        let mut base_url = "";
         if let Some(model) = &config.model_config {
-            for (name, value) in &model.headers {
-                let sensitive = [
-                    "authorization",
-                    "proxy-authorization",
-                    "x-api-key",
-                    "api-key",
-                ]
-                .iter()
-                .any(|header| name.eq_ignore_ascii_case(header));
-                if sensitive {
-                    add(value);
-                }
-            }
+            base_url = model.base_url.trim_end_matches('/');
+            values.extend(
+                model
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| crate::secrets::is_credential_header_name(name))
+                    .map(|(_, value)| value.as_str()),
+            );
         }
-        secrets.sort();
-        secrets.dedup();
-        Self { secrets }
+        Self {
+            secrets: crate::secrets::UrlSecrets::of(base_url).with_values(values),
+        }
     }
 
-    /// Replace known credential values and bearer fragments with `[redacted]`.
+    /// These secrets plus `values`: credentials that are not in the config
+    /// (read from the environment for this request).
+    pub(crate) fn with_values<'a>(self, values: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            secrets: self.secrets.with_values(values),
+        }
+    }
+
+    /// `text` with every secret replaced by `[redacted]`.
     pub(crate) fn redact(&self, text: &str) -> String {
-        let mut out = text.to_string();
-        for secret in &self.secrets {
-            out = out.replace(secret, "[redacted]");
-        }
-        redact_bearer(&out)
+        self.secrets.scrub(text)
     }
-}
-
-pub(crate) fn redact_bearer(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = rest.to_ascii_lowercase().find("bearer ") {
-        out.push_str(&rest[..index + "bearer ".len()]);
-        rest = &rest[index + "bearer ".len()..];
-        let end = rest
-            .find(|character: char| {
-                character.is_whitespace() || matches!(character, '"' | '\'' | ',' | ';')
-            })
-            .unwrap_or(rest.len());
-        if end > 0 {
-            out.push_str("[redacted]");
-            rest = &rest[end..];
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 /// `", retry after 1500ms"`, or nothing when the server named no delay.
@@ -352,6 +332,21 @@ fn retry_after_suffix(ms: &Option<u64>) -> String {
 }
 
 impl ProviderError {
+    /// This error with its text redacted: for the errors a provider builds
+    /// from server text without going through `classify*`.
+    pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
+        match self {
+            Self::Api(m) => Self::Api(redactor.redact(&m)),
+            Self::Network(m) => Self::Network(redactor.redact(&m)),
+            Self::Auth(m) => Self::Auth(redactor.redact(&m)),
+            Self::ContextOverflow { message } => Self::ContextOverflow {
+                message: redactor.redact(&message),
+            },
+            Self::Other(m) => Self::Other(redactor.redact(&m)),
+            other => other,
+        }
+    }
+
     /// Classify an HTTP error response into the appropriate error variant.
     ///
     /// Detects context overflow, rate limits, auth errors, and general API errors
@@ -634,11 +629,6 @@ pub(crate) fn truncate_body(body: &str) -> String {
         Some((cut, _)) => format!("{}… ({} bytes)", &body[..cut], body.len()),
         None => body.to_string(),
     }
-}
-
-/// Where a JSON parse failed, without Serde's value-quoting diagnostic.
-pub(crate) fn json_error_location(error: &serde_json::Error) -> String {
-    format!("at line {}, column {}", error.line(), error.column())
 }
 
 /// Known phrases that indicate context overflow across LLM providers.
@@ -1212,74 +1202,80 @@ mod tests {
         assert!(config_with("sys", vec![]).cache_session_key().is_some());
     }
 
+    /// What a request's `Redactor` replaces: the key (and each `:` part),
+    /// credential header values (and the credential after a scheme), and
+    /// the base URL's key-like pieces — nothing under eight characters, no
+    /// other header, and no word that merely follows "Bearer".
     #[test]
-    fn redactor_hides_api_keys_and_auth_headers_from_errors_and_logs() {
-        use std::io;
-        use std::sync::{Arc, Mutex};
-
-        struct Buffer(Arc<Mutex<Vec<u8>>>);
-        impl io::Write for Buffer {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
+    fn a_redactor_replaces_only_the_requests_own_credentials() {
         let mut model = ModelConfig::custom(
             crate::provider::ApiProtocol::OpenAiCompletions,
-            "test",
-            "http://localhost",
-            "test-model",
-            "Test",
+            "gateway",
+            "https://gw.example/v1/tenant-key-12345678?api_key=query-key-12345678",
+            "some-model",
+            "Some model",
         );
         model
             .headers
-            .insert("Authorization".into(), "Bearer header-secret".into());
-        model.headers.insert("X-Custom".into(), "visible".into());
-        let mut config = StreamConfig::new("test-model", "api-key-secret");
+            .insert("Authorization".into(), "Bearer header-secret-1".into());
+        model
+            .headers
+            .insert("X-Session-Id".into(), "session-secret-1".into());
+        model
+            .headers
+            .insert("X-Trace".into(), "trace-visible-1".into());
+        let mut config = StreamConfig::new(
+            "some-model",
+            "AKIDEXAMPLE1:aws-secret-key-1:aws-session-token-1",
+        );
         config.model_config = Some(model);
         let redactor = Redactor::for_config(&config);
 
-        for message in ["api-key-secret", "header-secret", "Bearer other-secret"] {
-            let redacted = redactor.redact(&format!("echo: {message}"));
-            assert!(!redacted.contains(message), "{redacted}");
-            assert!(redacted.contains("[redacted]"), "{redacted}");
+        for secret in [
+            "AKIDEXAMPLE1:aws-secret-key-1:aws-session-token-1",
+            "aws-secret-key-1",
+            "aws-session-token-1",
+            "Bearer header-secret-1",
+            "header-secret-1",
+            "session-secret-1",
+            "tenant-key-12345678",
+            "query-key-12345678",
+        ] {
+            let got = redactor.redact(&format!("echo {secret} end"));
+            assert_eq!(got, "echo [redacted] end", "{secret}");
         }
-        assert!(redactor.redact("X-Custom: visible").contains("visible"));
+        for kept in [
+            "trace-visible-1",
+            "some-model",
+            "using Bearer auth (i.e. Authorization: Bearer YOUR_KEY)",
+            "/v1/chat/completions",
+        ] {
+            assert_eq!(redactor.redact(kept), kept);
+        }
 
-        let auth = ProviderError::classify_with_retry_after_redacted(
-            401,
-            "bad key api-key-secret",
-            None,
-            &redactor,
-        );
-        assert!(!auth.to_string().contains("api-key-secret"), "{auth}");
-        let sse = classify_sse_error_event_redacted(
-            r#"{"error":{"type":"rate_limit_error","message":"key api-key-secret"}}"#,
-            &redactor,
-        );
-        assert!(!sse.to_string().contains("api-key-secret"), "{sse}");
+        // A placeholder key replaces nothing.
+        for key in ["x", "test", "EMPTY", "1234567", ""] {
+            let redactor = Redactor::for_config(&StreamConfig::new("m", key));
+            let text = "max_tokens exceeds the latest test limit; EMPTY x 1234567";
+            assert_eq!(redactor.redact(text), text, "{key:?}");
+        }
+    }
 
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let sink = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || Buffer(sink.clone()))
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
-            let _ = ProviderError::classify_with_retry_after_redacted(
-                429,
-                "rate limited for api-key-secret",
-                None,
-                &redactor,
-            );
-        });
-        let logs = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("[redacted]"), "{logs}");
-        assert!(!logs.contains("api-key-secret"), "{logs}");
+    /// The public classifiers take no secrets and change no text.
+    #[test]
+    fn the_public_classifiers_leave_the_text_as_given() {
+        let said = "Missing bearer or basic authentication in header; use Bearer YOUR_KEY";
+        assert_eq!(
+            ProviderError::classify(401, said).to_string(),
+            format!("Auth error: {said}")
+        );
+        assert_eq!(
+            ProviderError::classify_with_retry_after(500, said, None).to_string(),
+            format!("API error: {said}")
+        );
+        let event = r#"{"error":{"type":"api_error","message":"Bearer YOUR_KEY is wrong"}}"#;
+        assert!(classify_sse_error_event(event)
+            .to_string()
+            .contains("Bearer YOUR_KEY is wrong"));
     }
 }

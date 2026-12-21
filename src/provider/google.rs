@@ -81,6 +81,7 @@ impl StreamProvider for GoogleProvider {
             Some(value)
         };
 
+        let redactor = Redactor::for_config(&config);
         let body = build_request_body(&config);
         debug!("Google GenAI request: model={}", config.model);
 
@@ -106,14 +107,23 @@ impl StreamProvider for GoogleProvider {
             let status = response.status();
             let retry_after = parse_retry_after(response.headers());
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::classify_with_retry_after(
+            return Err(ProviderError::classify_with_retry_after_redacted(
                 status.as_u16(),
                 &format!("Google API error {}: {}", status, body),
                 retry_after,
+                &redactor,
             ));
         }
 
-        parse_stream(response, &config.model, &model_config.provider, tx, cancel).await
+        parse_stream(
+            response,
+            &config.model,
+            &model_config.provider,
+            tx,
+            cancel,
+            &redactor,
+        )
+        .await
     }
 }
 
@@ -125,6 +135,7 @@ pub(crate) async fn parse_stream(
     provider: &str,
     tx: mpsc::UnboundedSender<StreamEvent>,
     cancel: tokio_util::sync::CancellationToken,
+    redactor: &Redactor,
 ) -> Result<Message, ProviderError> {
     let mut content: Vec<Content> = Vec::new();
     let mut usage = Usage::default();
@@ -198,7 +209,7 @@ pub(crate) async fn parse_stream(
             // {"error": {...}} payloads, which would otherwise
             // deserialize into an empty chunk and vanish.
             if is_error_payload(&data) {
-                let provider_err = classify_sse_error_event(&data);
+                let provider_err = classify_sse_error_event_redacted(&data, redactor);
                 warn!("Google in-stream error: {}", provider_err);
                 return Err(provider_err);
             }
@@ -206,7 +217,10 @@ pub(crate) async fn parse_stream(
             let chunk: GoogleChunk = match serde_json::from_str(&data) {
                 Ok(c) => c,
                 Err(e) => {
-                    warn!("Failed to parse Google chunk: {}", e);
+                    warn!(
+                        "Failed to parse Google chunk: {}",
+                        redactor.redact(&e.to_string())
+                    );
                     continue;
                 }
             };

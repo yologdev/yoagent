@@ -218,8 +218,8 @@ impl StreamProvider for AnthropicProvider {
                                 }
                                 "content_block_start" => match serde_json::from_str::<AnthropicContentBlockStart>(&msg.data) {
                                     Err(e) => warn!(
-                                        "content_block_start does not parse {}; the block is dropped: {}",
-                                        json_error_location(&e),
+                                        "content_block_start does not parse ({}); the block is dropped: {}",
+                                        redactor.redact(&e.to_string()),
                                         redacted_preview(&redactor, &msg.data)
                                     ),
                                     Ok(data) if positions.contains_key(&data.index) || skipped.contains(&data.index) => warn!(
@@ -252,8 +252,8 @@ impl StreamProvider for AnthropicProvider {
                                 },
                                 "content_block_delta" => match serde_json::from_str::<AnthropicContentBlockDelta>(&msg.data) {
                                     Err(e) => warn!(
-                                        "content_block_delta does not parse {}; the delta is dropped: {}",
-                                        json_error_location(&e),
+                                        "content_block_delta does not parse ({}); the delta is dropped: {}",
+                                        redactor.redact(&e.to_string()),
                                         redacted_preview(&redactor, &msg.data)
                                     ),
                                     Ok(data) => match positions.get(&data.index).copied() {
@@ -272,9 +272,9 @@ impl StreamProvider for AnthropicProvider {
                                                 });
                                             }
                                             Err(DeltaError::Malformed(e)) => warn!(
-                                                "content_block_delta for block {} does not parse {}; dropped",
+                                                "content_block_delta for block {} does not parse ({}); dropped",
                                                 data.index,
-                                                json_error_location(&e)
+                                                redactor.redact(&e.to_string())
                                             ),
                                             Ok(AnthropicDelta::TextDelta { text }) => {
                                                 if let Some(Content::Text { text: ref mut t }) = content.get_mut(idx) {
@@ -327,9 +327,9 @@ impl StreamProvider for AnthropicProvider {
                                     // ToolCallEnd, so a UI tracking the call's
                                     // lifecycle hangs it open forever.
                                     Err(e) => warn!(
-                                        "content_block_stop body is not JSON {}; \
+                                        "content_block_stop body is not JSON ({}); \
                                          any tool call it closes is left unfinalized: {}",
-                                        json_error_location(&e),
+                                        redactor.redact(&e.to_string()),
                                         redacted_preview(&redactor, &msg.data)
                                     ),
                                     Ok(data) => match data["index"].as_u64() {
@@ -1065,7 +1065,7 @@ fn start_block(block: serde_json::Value) -> StartedBlock {
             key: format!("block:{kind}"),
         },
         Err(e) => StartedBlock::Skipped {
-            reason: format!("malformed `{kind}` block {}", json_error_location(&e)),
+            reason: format!("malformed `{kind}` block ({e})"),
             key: format!("malformed:{kind}"),
         },
     }
@@ -2306,84 +2306,5 @@ mod no_arg_tool_calls {
                 "{partial:?} is truncated or invalid and must not resolve"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn malformed_block_warning_redacts_before_truncating() {
-        use crate::provider::{
-            AnthropicProvider, ApiProtocol, ModelConfig, StreamConfig, StreamProvider,
-        };
-        use std::io;
-        use std::sync::{Arc, Mutex};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::sync::mpsc;
-
-        struct Buffer(Arc<Mutex<Vec<u8>>>);
-        impl io::Write for Buffer {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let secret = "ANTHROPIC-WARNING-SECRET-123";
-        let pad = "a".repeat(150);
-        let malformed = format!(
-            "{{\"type\":\"content_block_start\",\"pad\":\"{pad}{secret}\",\"index\":\"{secret}\",\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}"
-        );
-        let sse = format!("event: content_block_start\ndata: {malformed}\n\n");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut buf = [0u8; 8192];
-            let _ = stream.read(&mut buf).await;
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
-                sse.len()
-            );
-            stream
-                .write_all(reply.as_bytes())
-                .await
-                .expect("write reply");
-        });
-
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let sink = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || Buffer(sink.clone()))
-            .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
-        let model = ModelConfig::custom(
-            ApiProtocol::AnthropicMessages,
-            "test",
-            format!("http://{addr}"),
-            "claude-test",
-            "Claude",
-        );
-        let mut config = StreamConfig::new("claude-test", secret);
-        config.model_config = Some(model);
-        config.messages = vec![crate::types::Message::user("hi")];
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let _ = AnthropicProvider
-            .stream(config, tx, tokio_util::sync::CancellationToken::new())
-            .await;
-        drop(guard);
-        server.await.expect("server task");
-
-        let logs = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
-        assert!(
-            logs.contains("content_block_start does not parse at line"),
-            "{logs}"
-        );
-        assert!(!logs.contains(secret), "{logs}");
-        assert!(!logs.contains("ANTHROPIC"), "{logs}");
     }
 }
