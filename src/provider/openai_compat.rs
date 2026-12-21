@@ -40,7 +40,11 @@ impl StreamProvider for OpenAiCompatProvider {
         let url = format!("{}/chat/completions", base_url);
 
         let body = build_request_body(&config, model_config, &compat);
-        debug!("OpenAI compat request: model={} url={}", config.model, url);
+        debug!(
+            "OpenAI compat request: model={} url={}",
+            config.model,
+            redactor.redact(&url)
+        );
 
         let client = super::http_client()?;
         let mut request = client

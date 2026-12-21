@@ -63,7 +63,8 @@ impl StreamProvider for AzureOpenAiProvider {
         }
         debug!(
             "Azure OpenAI request: model={} url={}",
-            body["model"], endpoint.url
+            body["model"],
+            Redactor::for_config(&config).redact(&endpoint.url)
         );
 
         let client = super::http_client()?;

@@ -98,7 +98,11 @@ impl StreamProvider for BedrockProvider {
         // Serialize once: these exact bytes are hashed for SigV4 and sent.
         let body = serde_json::to_vec(&build_bedrock_body(&config))
             .map_err(|e| ProviderError::Other(format!("failed to encode request: {e}")))?;
-        debug!("Bedrock request: model={} url={}", config.model, url);
+        debug!(
+            "Bedrock request: model={} url={}",
+            config.model,
+            redactor.redact(&url)
+        );
 
         let headers = request_headers(
             &parsed_url,
@@ -146,7 +150,13 @@ impl StreamProvider for BedrockProvider {
         let outcome =
             read_converse_stream_redacted(response.bytes_stream(), &tx, &cancel, redactor.clone())
                 .await
-                .map_err(|e| e.redacted(&redactor))?;
+                .map_err(|e| {
+                    let e = e.redacted(&redactor);
+                    if matches!(e, ProviderError::Other(_)) {
+                        warn!("{e}");
+                    }
+                    e
+                })?;
 
         let message = Message::Assistant {
             content: outcome.content,
@@ -818,17 +828,22 @@ struct ConverseStreamState {
 fn parse_payload<'a, T: Deserialize<'a>>(
     event: &str,
     payload: &'a [u8],
+    redactor: &Redactor,
 ) -> Result<T, ProviderError> {
     serde_json::from_slice(payload).map_err(|e| {
+        // Redacted before it is cut, so no part of a secret is left at the
+        // cut.
         ProviderError::Other(format!(
-            "Bedrock `{event}` payload does not match the documented shape ({e}): {}",
-            truncate_for_error(&String::from_utf8_lossy(payload))
+            "Bedrock `{event}` payload does not match the documented shape ({}): {}",
+            redactor.redact(&e.to_string()),
+            truncate_for_error(&redactor.redact(&String::from_utf8_lossy(payload)))
         ))
     })
 }
 
+/// A stream that broke the protocol. Not logged here: the message may quote
+/// the server, and `stream` logs the error once it is redacted.
 fn protocol_error(msg: String) -> ProviderError {
-    warn!("Bedrock stream: {msg}");
     ProviderError::Other(format!("Bedrock stream: {msg}"))
 }
 
@@ -898,27 +913,27 @@ impl ConverseStreamState {
     ) -> Result<(), ProviderError> {
         match event {
             "messageStart" => {
-                let e: MessageStartEvent = parse_payload(event, payload)?;
+                let e: MessageStartEvent = parse_payload(event, payload, &self.redactor)?;
                 debug!("Bedrock messageStart role={}", e.role);
             }
             "contentBlockStart" => {
-                let e: ContentBlockStartEvent = parse_payload(event, payload)?;
+                let e: ContentBlockStartEvent = parse_payload(event, payload, &self.redactor)?;
                 self.block_start(e, tx)?;
             }
             "contentBlockDelta" => {
-                let e: ContentBlockDeltaEvent = parse_payload(event, payload)?;
+                let e: ContentBlockDeltaEvent = parse_payload(event, payload, &self.redactor)?;
                 self.block_delta(e, tx)?;
             }
             "contentBlockStop" => {
-                let e: ContentBlockStopEvent = parse_payload(event, payload)?;
+                let e: ContentBlockStopEvent = parse_payload(event, payload, &self.redactor)?;
                 self.block_stop(e.content_block_index, tx);
             }
             "messageStop" => {
-                let e: MessageStopEvent = parse_payload(event, payload)?;
+                let e: MessageStopEvent = parse_payload(event, payload, &self.redactor)?;
                 self.stop = Some(map_stop_reason(&e.stop_reason));
             }
             "metadata" => {
-                let e: MetadataEvent = parse_payload(event, payload)?;
+                let e: MetadataEvent = parse_payload(event, payload, &self.redactor)?;
                 match e.usage {
                     Some(u) => self.usage = Some(u.into_usage()),
                     None => warn!("Bedrock metadata event without usage"),
