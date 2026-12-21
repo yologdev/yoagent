@@ -45,19 +45,19 @@ pub use tool_args::{parse_tool_arguments, unparsed_tool_arguments, UNPARSED_ARGU
 pub use traits::*;
 pub use turn_hook::TurnHookProvider;
 
-/// The text of a tool result as one string: every non-empty text block, in
-/// order, joined with `"\n"`; images and other blocks are left out (each
-/// provider sends images its own way).
+/// Add a [`ModelConfig::extra_body`](model::ModelConfig::extra_body) to a
+/// request body: every entry except those under a `reserved` key.
 ///
-/// Providers that send a text-only tool result as a single string must send
-/// all of it: a tool may answer in several blocks (MCP servers do — ESLint's
-/// sends an intro line, the findings and a closing note), and taking only the
-/// first block showed the model the intro and nothing else.
-/// Merge a [`ModelConfig::extra_body`](model::ModelConfig::extra_body) into a request body
-/// without replacing a field the provider already wrote.
+/// `reserved` is the fixed list of top-level fields that provider's builder
+/// can write, whether or not it wrote them for this request: a field it left
+/// out on purpose (`temperature` for a model that refuses it, `thinking`
+/// beside a forced tool) must not come back through here. A refused entry is
+/// logged once per provider and key.
 pub(crate) fn merge_extra_body(
     model_config: Option<&model::ModelConfig>,
     body: &mut serde_json::Value,
+    api: &'static str,
+    reserved: &[&str],
 ) {
     let extra = match model_config.map(|config| &config.extra_body) {
         Some(extra) if !extra.is_empty() => extra,
@@ -67,10 +67,57 @@ pub(crate) fn merge_extra_body(
         return;
     };
     for (key, value) in extra {
-        fields.entry(key.clone()).or_insert_with(|| value.clone());
+        if reserved.contains(&key.as_str()) {
+            if first_extra_body_warning(api, key) {
+                tracing::warn!(
+                    api,
+                    key = key.as_str(),
+                    "ModelConfig::extra_body: `{key}` is a field the {api} provider writes itself; \
+                     the entry is not sent"
+                );
+            }
+            continue;
+        }
+        fields.insert(key.clone(), value.clone());
     }
 }
 
+/// Say, once per provider, that it does not send
+/// [`ModelConfig::extra_body`](model::ModelConfig::extra_body): a setting
+/// the caller made is being left out.
+pub(crate) fn warn_extra_body_ignored(
+    model_config: Option<&model::ModelConfig>,
+    api: &'static str,
+) {
+    if model_config.is_some_and(|config| !config.extra_body.is_empty())
+        && first_extra_body_warning(api, "")
+    {
+        tracing::warn!(
+            api,
+            "ModelConfig::extra_body is not sent by the {api} provider; its entries are ignored"
+        );
+    }
+}
+
+fn first_extra_body_warning(api: &str, key: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static WARNED: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
+    WARNED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((api.to_owned(), key.to_owned()))
+}
+
+/// The text of a tool result as one string: every non-empty text block, in
+/// order, joined with `"\n"`; images and other blocks are left out (each
+/// provider sends images its own way).
+///
+/// Providers that send a text-only tool result as a single string must send
+/// all of it: a tool may answer in several blocks (MCP servers do — ESLint's
+/// sends an intro line, the findings and a closing note), and taking only the
+/// first block showed the model the intro and nothing else.
 pub(crate) fn tool_result_text(content: &[crate::types::Content]) -> String {
     let texts: Vec<&str> = content
         .iter()

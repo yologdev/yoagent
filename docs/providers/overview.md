@@ -51,6 +51,7 @@ pub struct ModelConfig {
     pub max_tokens: u32,         // Default max output
     pub cost: Option<CostConfig>, // Pricing per million tokens; None = unknown
     pub headers: HashMap<String, String>,  // Extra headers
+    pub extra_body: serde_json::Map<String, Value>, // Extra request fields (see below)
     pub compat: Option<OpenAiCompat>,      // OpenAI quirk flags (Chat Completions; effort ceiling also read by Responses/Azure)
     pub anthropic: Option<AnthropicCompat>, // Anthropic Messages quirk flags (thinking mode, bearer auth, native structured output)
     pub google: Option<GoogleCompat>,      // Gemini quirk flags (thinkingLevel vs thinkingBudget override)
@@ -87,6 +88,29 @@ let bedrock = ModelConfig::custom(
     "Claude Opus 4.8",
 );
 ```
+
+### Extra request fields
+
+A gateway may take options the crate has no setting for, such as a routing
+object. `with_extra_body(key, value)` adds a top-level field to every request
+built from the config:
+
+```rust
+let config = ModelConfig::openai_compat(base_url, "some-model", "my-gateway", OpenAiCompat::default())
+    .with_extra_body("provider", serde_json::json!({"data_collection": "deny"}));
+```
+
+- **Who sends it:** the Chat Completions, Responses (OpenAI and Azure) and
+  Anthropic Messages providers. Gemini, Vertex and Bedrock do not, and say so
+  once in a `warn!`.
+- **What it cannot set:** a field the provider writes itself (`model`,
+  `messages`, `tools`, `temperature`, the max-tokens fields, `thinking`,
+  `reasoning`, …; the full list per provider is on
+  `ModelConfig::extra_body`). This holds even when the provider left the
+  field out of this request: it leaves `temperature` out for a model that
+  refuses it, and that must not come back through here. Such an entry is not
+  sent, with a `warn!` once per key.
+- Everything else is sent as given, unchecked.
 
 ## ProviderRegistry
 
