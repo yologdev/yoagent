@@ -44,7 +44,8 @@ impl StreamProvider for OpenAiResponsesProvider {
         let body = build_request_body(&config, ApiProtocol::OpenAiResponses);
         debug!(
             "OpenAI Responses request: model={} url={}",
-            config.model, url
+            config.model,
+            Redactor::for_config(&config).redact(&url)
         );
 
         let client = super::http_client()?;

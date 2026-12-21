@@ -1332,6 +1332,45 @@ pub struct ModelConfig {
     /// logs or telemetry.
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    /// Extra top-level JSON fields for requests built from this config:
+    /// gateway-specific options the crate has no setting for (OpenRouter's
+    /// `provider` routing object, for example). Empty by default; add one
+    /// with [`with_extra_body`](Self::with_extra_body).
+    ///
+    /// Sent by the Chat Completions, Responses (OpenAI and Azure) and
+    /// Anthropic Messages providers. Gemini, Vertex and Bedrock do not send
+    /// it, and say so once in a `warn!`. Any other [`StreamProvider`]
+    /// (a custom one, the mock) sees the field on the config and sends it
+    /// only if it chooses to.
+    ///
+    /// [`StreamProvider`]: crate::provider::StreamProvider
+    ///
+    /// **A field the provider writes itself is never taken from here**,
+    /// whether or not it wrote it for this request, so a field it leaves out
+    /// on purpose (`temperature` for a model that refuses it) cannot come
+    /// back this way. Such an entry is not sent, with a `warn!` once per
+    /// provider and key for the process. The fields, per provider:
+    ///
+    /// - Chat Completions: `model`, `stream`, `stream_options`, `messages`,
+    ///   `max_tokens`, `max_completion_tokens`, `thinking`, `tools`,
+    ///   `prompt_cache_key`, `response_format`, `reasoning_effort`,
+    ///   `temperature`; and `n` (the reader would merge several
+    ///   completions into one message).
+    /// - Responses: `model`, `stream`, `input`, `instructions`,
+    ///   `max_output_tokens`, `tools`, `reasoning`, `include`,
+    ///   `prompt_cache_key`, `temperature`; and `previous_response_id`,
+    ///   `conversation` (the loop already sends the whole history).
+    /// - Anthropic Messages: `model`, `max_tokens`, `stream`, `messages`,
+    ///   `system`, `tools`, `tool_choice`, `thinking`, `output_config`,
+    ///   `temperature`.
+    ///
+    /// Everything else goes out as given, unchecked: a field the endpoint
+    /// does not know may fail the request, and one that changes how the
+    /// model answers is yours to get right (on Chat Completions or
+    /// Responses, a `tool_choice` that forces a tool on every turn keeps the
+    /// run going until its turn limit).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra_body: serde_json::Map<String, serde_json::Value>,
     /// OpenAI quirk flags. The Chat Completions provider (`OpenAiCompletions`)
     /// reads all of them except [`OpenAiCompat::encrypted_reasoning`] and
     /// [`OpenAiCompat::replays_reasoning_items`]; the OpenAI Responses and
@@ -1490,6 +1529,23 @@ impl ModelConfig {
     /// model, so images in the conversation reach it as a text note.
     pub fn with_image_input(mut self, on: bool) -> Self {
         self.image_input = on;
+        self
+    }
+
+    /// Add one top-level field to every request built from this config (see
+    /// [`extra_body`](Self::extra_body) for which providers send it and
+    /// which fields they keep for themselves). The same key again replaces
+    /// the earlier value.
+    ///
+    /// ```
+    /// # use yoagent::provider::{ModelConfig, OpenAiCompat};
+    /// let config = ModelConfig::openai_compat(
+    ///     "https://gw.example/v1", "some-model", "my-gateway", OpenAiCompat::default())
+    ///     .with_extra_body("provider", serde_json::json!({"data_collection": "deny"}));
+    /// assert_eq!(config.extra_body["provider"]["data_collection"], "deny");
+    /// ```
+    pub fn with_extra_body(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
+        self.extra_body.insert(key.into(), value);
         self
     }
 
@@ -1660,6 +1716,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             compat: None,
             anthropic: None,
@@ -1701,6 +1758,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: compat,
             compat: None,
@@ -2623,6 +2681,7 @@ impl ModelConfig {
             list_priced: false,
             image_input: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: None,
@@ -2677,6 +2736,7 @@ impl ModelConfig {
             list_priced: false,
             image_input: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::openrouter()),
@@ -2840,6 +2900,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::openai()),
@@ -2905,6 +2966,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: None,
@@ -2929,6 +2991,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::default()),
@@ -3050,6 +3113,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             compat,
             anthropic,
@@ -3078,6 +3142,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(compat),
@@ -3103,6 +3168,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::ollama()),
@@ -3131,6 +3197,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::zai()),
@@ -3176,6 +3243,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::meta()),
@@ -3203,6 +3271,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::minimax()),
@@ -3233,6 +3302,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::qwen()),
@@ -3262,6 +3332,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::xai()),
@@ -3289,6 +3360,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::groq()),
@@ -3325,6 +3397,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::deepseek()),
@@ -3353,6 +3426,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params: true,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: Some(OpenAiCompat::mistral()),
@@ -3387,6 +3461,7 @@ impl ModelConfig {
             image_input: true,
             accepts_sampling_params,
             headers: HashMap::new(),
+            extra_body: serde_json::Map::new(),
             google: None,
             anthropic: None,
             compat: None,

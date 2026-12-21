@@ -63,7 +63,8 @@ impl StreamProvider for AzureOpenAiProvider {
         }
         debug!(
             "Azure OpenAI request: model={} url={}",
-            body["model"], endpoint.url
+            body["model"],
+            Redactor::for_config(&config).redact(&endpoint.url)
         );
 
         let client = super::http_client()?;
@@ -126,10 +127,10 @@ fn responses_endpoint(base_url: &str) -> Endpoint {
     const DEPLOYMENTS: &str = "/openai/deployments";
     let path_end = base_url.find(['?', '#']).unwrap_or(base_url.len());
     if path_end < base_url.len() {
+        // Not printed: a query may hold a key (`?api-key=…`).
         info!(
-            "Azure OpenAI: ignoring the query/fragment on base_url ({}); the v1 Responses \
-             endpoint takes no api-version",
-            &base_url[path_end..]
+            "Azure OpenAI: ignoring the query/fragment on base_url; the v1 Responses \
+             endpoint takes no api-version"
         );
     }
     let base = base_url[..path_end].trim_end_matches('/');

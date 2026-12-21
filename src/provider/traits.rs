@@ -269,6 +269,62 @@ pub enum ProviderError {
     Other(String),
 }
 
+/// The credentials one request carries, replaced with `[redacted]` in any
+/// server text before it reaches an error or a log: a gateway may echo the
+/// `Authorization` header, or the URL, in an error body.
+///
+/// Built from the request's own configuration ([`for_config`]) on the rules
+/// MCP's HTTP transport uses ([`crate::secrets`]): only configured values,
+/// eight characters or longer, longest first. The default replaces nothing,
+/// which is what the public `classify*` functions use.
+///
+/// [`for_config`]: Self::for_config
+#[derive(Clone, Default)]
+pub(crate) struct Redactor {
+    secrets: crate::secrets::UrlSecrets,
+}
+
+impl Redactor {
+    /// The secrets of a request built from `config`: its API key, the
+    /// value of every credential header in `ModelConfig::headers`
+    /// ([`is_provider_credential_name`]; whole, and the credential after a
+    /// scheme such as `Bearer`), and the credentials in the base URL (its
+    /// userinfo and key-named query parameters — never its path).
+    ///
+    /// [`is_provider_credential_name`]: crate::secrets::is_provider_credential_name
+    pub(crate) fn for_config(config: &StreamConfig) -> Self {
+        let mut values: Vec<&str> = vec![&config.api_key];
+        let mut base_url = "";
+        if let Some(model) = &config.model_config {
+            base_url = &model.base_url;
+            values.extend(
+                model
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| crate::secrets::is_provider_credential_name(name))
+                    .map(|(_, value)| value.as_str()),
+            );
+        }
+        Self {
+            secrets: crate::secrets::UrlSecrets::of_provider_url(base_url).with_values(values),
+        }
+    }
+
+    /// These secrets plus `values`: credentials the config does not hold
+    /// as such (Bedrock's: read from the environment, or the parts of an
+    /// `access:secret:token` key, which `for_config` knows only joined).
+    pub(crate) fn with_values<'a>(self, values: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            secrets: self.secrets.with_values(values),
+        }
+    }
+
+    /// `text` with every secret replaced by `[redacted]`.
+    pub(crate) fn redact(&self, text: &str) -> String {
+        self.secrets.scrub(text)
+    }
+}
+
 /// `", retry after 1500ms"`, or nothing when the server named no delay.
 fn retry_after_suffix(ms: &Option<u64>) -> String {
     ms.map(|ms| format!(", retry after {ms}ms"))
@@ -276,6 +332,22 @@ fn retry_after_suffix(ms: &Option<u64>) -> String {
 }
 
 impl ProviderError {
+    /// This error with its text redacted: for the errors a provider builds
+    /// from server text without going through `classify*`.
+    pub(crate) fn redacted(self, redactor: &Redactor) -> Self {
+        match self {
+            Self::Api(m) => Self::Api(redactor.redact(&m)),
+            Self::Network(m) => Self::Network(redactor.redact(&m)),
+            Self::Auth(m) => Self::Auth(redactor.redact(&m)),
+            Self::ContextOverflow { message } => Self::ContextOverflow {
+                message: redactor.redact(&message),
+            },
+            Self::Other(m) => Self::Other(redactor.redact(&m)),
+            // No server text. Named, so a new variant has to be placed.
+            Self::RateLimited { .. } | Self::Cancelled => self,
+        }
+    }
+
     /// Classify an HTTP error response into the appropriate error variant.
     ///
     /// Detects context overflow, rate limits, auth errors, and general API errors
@@ -291,6 +363,20 @@ impl ProviderError {
         message: &str,
         retry_after_ms: Option<u64>,
     ) -> Self {
+        Self::classify_with_retry_after_redacted(
+            status,
+            message,
+            retry_after_ms,
+            &Redactor::default(),
+        )
+    }
+
+    pub(crate) fn classify_with_retry_after_redacted(
+        status: u16,
+        message: &str,
+        retry_after_ms: Option<u64>,
+        redactor: &Redactor,
+    ) -> Self {
         // Rate limits and overloads first: a rate-limit body can contain an overflow phrase (Azure's
         // "exceeds the maximum usage size allowed during peak load"), and
         // classifying it as overflow compacts the context instead of backing
@@ -302,17 +388,18 @@ impl ProviderError {
         // way every time should not be re-sent.
         if matches!(status, 429 | 503 | 529) {
             // `RateLimited` has no message: keep the server's explanation
-            // ("Overloaded", "model is loading") in the log.
-            tracing::warn!(status, body = %truncate_body(message), "provider rate-limited or overloaded");
+            // ("Overloaded", "model is loading") in the log, redacted.
+            let message = redactor.redact(message);
+            tracing::warn!(status, body = %truncate_body(&message), "provider rate-limited or overloaded");
             Self::RateLimited { retry_after_ms }
         } else if is_context_overflow(status, message) {
             Self::ContextOverflow {
-                message: message.to_string(),
+                message: redactor.redact(message),
             }
         } else if status == 401 || status == 403 {
-            Self::Auth(message.to_string())
+            Self::Auth(redactor.redact(message))
         } else {
-            Self::Api(message.to_string())
+            Self::Api(redactor.redact(message))
         }
     }
 
@@ -347,35 +434,46 @@ impl ProviderError {
 ///   `Utf8`, `Parser`, `InvalidLastEventId`) — maps to [`ProviderError::Other`]
 ///   (non-retryable, fail fast).
 pub async fn classify_eventsource_error(error: reqwest_eventsource::Error) -> ProviderError {
+    classify_eventsource_error_redacted(error, &Redactor::default()).await
+}
+
+pub(crate) async fn classify_eventsource_error_redacted(
+    error: reqwest_eventsource::Error,
+    redactor: &Redactor,
+) -> ProviderError {
     match error {
         reqwest_eventsource::Error::InvalidStatusCode(status, response) => {
             let status_code = status.as_u16();
             let retry_after_ms = parse_retry_after(response.headers());
             let body = response.text().await.unwrap_or_default();
-            ProviderError::classify_with_retry_after(
+            let message = format!(
+                "HTTP {} {}: {}",
                 status_code,
-                &format!(
-                    "HTTP {} {}: {}",
-                    status_code,
-                    status.canonical_reason().unwrap_or(""),
-                    body
-                ),
+                status.canonical_reason().unwrap_or(""),
+                body
+            );
+            ProviderError::classify_with_retry_after_redacted(
+                status_code,
+                &message,
                 retry_after_ms,
+                redactor,
             )
         }
         // A redirect refused by the client's policy is not a network fault:
         // retrying it would only be refused again.
         reqwest_eventsource::Error::Transport(e) if e.is_redirect() => {
-            ProviderError::Other(super::with_causes(&e.without_url()))
+            ProviderError::Other(redactor.redact(&super::with_causes(&e.without_url())))
         }
-        reqwest_eventsource::Error::Transport(e) => ProviderError::Network(format!("{:?}", e)),
+        reqwest_eventsource::Error::Transport(e) => {
+            ProviderError::Network(redactor.redact(&format!("{:?}", e)))
+        }
         reqwest_eventsource::Error::StreamEnded => ProviderError::Network(
             "SSE body ended without a terminator and no complete response was assembled \
              (if this repeats, the endpoint may be returning 200 with an empty or \
              truncated body rather than an error status)"
                 .into(),
         ),
-        other => ProviderError::Other(other.to_string()),
+        other => ProviderError::Other(redactor.redact(&other.to_string())),
     }
 }
 
@@ -405,17 +503,25 @@ pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<
 /// `retry_after_ms` is the wait its message names, if any (see
 /// `wait_named_in`).
 pub fn classify_sse_error_event(message: &str) -> ProviderError {
+    classify_sse_error_event_redacted(message, &Redactor::default())
+}
+
+pub(crate) fn classify_sse_error_event_redacted(
+    message: &str,
+    redactor: &Redactor,
+) -> ProviderError {
     if is_rate_limit_payload(message) {
-        tracing::warn!(payload = %truncate_body(message), "in-stream rate limit or overload");
+        let clean = redactor.redact(message);
+        tracing::warn!(payload = %truncate_body(&clean), "in-stream rate limit or overload");
         ProviderError::RateLimited {
             retry_after_ms: wait_named_in(message),
         }
     } else if is_context_overflow_message(message) {
         ProviderError::ContextOverflow {
-            message: message.to_string(),
+            message: redactor.redact(message),
         }
     } else {
-        ProviderError::Api(message.to_string())
+        ProviderError::Api(redactor.redact(message))
     }
 }
 
@@ -518,7 +624,7 @@ fn is_rate_limit_payload(message: &str) -> bool {
 }
 
 /// A response body short enough for one log line.
-fn truncate_body(body: &str) -> String {
+pub(crate) fn truncate_body(body: &str) -> String {
     const MAX: usize = 500;
     match body.char_indices().nth(MAX) {
         Some((cut, _)) => format!("{}… ({} bytes)", &body[..cut], body.len()),
@@ -1095,5 +1201,136 @@ mod tests {
     #[test]
     fn a_system_prompt_alone_is_enough_to_derive_a_key() {
         assert!(config_with("sys", vec![]).cache_session_key().is_some());
+    }
+
+    /// What a request's `Redactor` replaces: the key, credential header
+    /// values (and the credential after a scheme), and the base URL's
+    /// userinfo and key-named query values — nothing under eight
+    /// characters, no other header, no URL path segment or other query
+    /// value, and no word that merely follows "Bearer".
+    #[test]
+    fn a_redactor_replaces_only_the_requests_own_credentials() {
+        let mut model = ModelConfig::custom(
+            crate::provider::ApiProtocol::OpenAiCompletions,
+            "gateway",
+            "https://user-name-1:pass-word-12@gw.example/openai/deployments/my-deployment-1\
+             ?api-version=2024-10-21&api_key=query-key-12345678",
+            "some-model",
+            "Some model",
+        );
+        for (name, value) in [
+            ("Authorization", "Bearer header-secret-1"),
+            ("X-Goog-Api-Key", "goog-secret-12"),
+            ("x-amz-security-token", "session-token-1"),
+            ("X-Trace", "trace-visible-1"),
+            ("x-portkey-provider", "anthropic"),
+            ("Helicone-Session-Name", "production-run"),
+            ("x-tokenizer", "cl100k_base"),
+        ] {
+            model.headers.insert(name.into(), value.into());
+        }
+        let mut config = StreamConfig::new("some-model", "  sk-secret-key-123  ");
+        config.model_config = Some(model);
+        let redactor = Redactor::for_config(&config);
+
+        for secret in [
+            "sk-secret-key-123",
+            "Bearer header-secret-1",
+            "header-secret-1",
+            "goog-secret-12",
+            "session-token-1",
+            "query-key-12345678",
+            "user-name-1",
+            "pass-word-12",
+        ] {
+            let got = redactor.redact(&format!("echo {secret} end"));
+            assert_eq!(got, "echo [redacted] end", "{secret}");
+        }
+        for kept in [
+            "trace-visible-1",
+            "some-model",
+            "using Bearer auth (i.e. Authorization: Bearer YOUR_KEY)",
+            "The deployment `my-deployment-1` under /openai/deployments was not found",
+            "api-version=2024-10-21 is not supported",
+            "anthropic.claude-x on api.anthropic.com",
+            "production-run",
+            "cl100k_base",
+        ] {
+            assert_eq!(redactor.redact(kept), kept);
+        }
+
+        // A placeholder key replaces nothing.
+        for key in ["x", "test", "EMPTY", "1234567", ""] {
+            let redactor = Redactor::for_config(&StreamConfig::new("m", key));
+            let text = "max_tokens exceeds the latest test limit; EMPTY x 1234567";
+            assert_eq!(redactor.redact(text), text, "{key:?}");
+        }
+
+        // A query key is recognized as written, percent-decoded and
+        // form-decoded (`+` as a space): a server may echo any of them.
+        let url = "https://gw.example/v1?api-version=2024-10-21&api_key=abc+def%2F12345";
+        let secrets = crate::secrets::UrlSecrets::of_provider_url(url);
+        for echoed in ["abc+def%2F12345", "abc+def/12345", "abc def/12345"] {
+            let got = secrets.scrub(&format!("key {echoed} refused (2024-10-21)"));
+            assert_eq!(got, "key [redacted] refused (2024-10-21)", "{echoed}");
+        }
+    }
+
+    /// Which header and query names count as a credential's for a provider.
+    #[test]
+    fn provider_credential_names_end_in_a_credential_word() {
+        use crate::secrets::is_provider_credential_name as is;
+        for name in [
+            "Authorization",
+            "proxy-authorization",
+            "Cookie",
+            "x-api-key",
+            "api-key",
+            "API_KEY",
+            "key",
+            "x-goog-api-key",
+            "x-amz-security-token",
+            "x-portkey-api-key",
+            "helicone-auth",
+            "cf-aig-authorization",
+            "x-authorization",
+            "ocp-apim-subscription-key",
+            "client_secret",
+            "x-signature",
+        ] {
+            assert!(is(name), "{name}");
+        }
+        for name in [
+            "x-portkey-provider",
+            "x-portkey-trace-id",
+            "helicone-session-name",
+            "x-session-affinity",
+            "x-tokenizer",
+            "x-author",
+            "api-version",
+            "content-type",
+            "user-agent",
+            "x-keyboard",
+        ] {
+            assert!(!is(name), "{name}");
+        }
+    }
+
+    /// The public classifiers take no secrets and change no text.
+    #[test]
+    fn the_public_classifiers_leave_the_text_as_given() {
+        let said = "Missing bearer or basic authentication in header; use Bearer YOUR_KEY";
+        assert_eq!(
+            ProviderError::classify(401, said).to_string(),
+            format!("Auth error: {said}")
+        );
+        assert_eq!(
+            ProviderError::classify_with_retry_after(500, said, None).to_string(),
+            format!("API error: {said}")
+        );
+        let event = r#"{"error":{"type":"api_error","message":"Bearer YOUR_KEY is wrong"}}"#;
+        assert!(classify_sse_error_event(event)
+            .to_string()
+            .contains("Bearer YOUR_KEY is wrong"));
     }
 }

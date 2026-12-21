@@ -726,6 +726,70 @@ async fn colliding_user_header_on_the_sigv4_path_sends_nothing() {
     clear_env();
 }
 
+/// A server that quotes the request's credentials back: the IAM secret and
+/// the session token are not in the error, whether they came as one
+/// `access:secret:token` key or from the environment, and neither is a
+/// bearer key read from the environment (#487). None of these is the
+/// `api_key` string itself, so the provider has to add them.
+#[tokio::test]
+async fn a_server_echoing_resolved_credentials_is_redacted() {
+    let _guard = ENV_LOCK.lock().await;
+    const BEARER: &str = "bedrock-api-key-QUJDREVGR0hJSktMTU5PUA";
+    let echoing = || async {
+        let server = MockServer::start().await;
+        let body = serde_json::json!({
+            "message": format!("refused: secret {SECRET} token {TOKEN} bearer {BEARER}")
+        });
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_raw(body.to_string(), "application/json"),
+            )
+            .mount(&server)
+            .await;
+        server
+    };
+    let ask = |key: String| async move {
+        let server = echoing().await;
+        send(stream_config(
+            &server.uri(),
+            "anthropic.claude-test",
+            &key,
+            &[],
+        ))
+        .await
+        .unwrap_err()
+        .to_string()
+    };
+
+    clear_env();
+    std::env::set_var("AWS_REGION", "us-east-1");
+    let text = ask(format!("{ACCESS}:{SECRET}:{TOKEN}")).await;
+    assert!(!text.contains(SECRET) && !text.contains(TOKEN), "{text}");
+    assert!(
+        text.contains("secret [redacted] token [redacted]"),
+        "{text}"
+    );
+    // Not one of this request's credentials: left as written.
+    assert!(text.contains(BEARER), "{text}");
+
+    std::env::set_var("AWS_ACCESS_KEY_ID", ACCESS);
+    std::env::set_var("AWS_SECRET_ACCESS_KEY", SECRET);
+    std::env::set_var("AWS_SESSION_TOKEN", TOKEN);
+    let text = ask(String::new()).await;
+    assert!(!text.contains(SECRET) && !text.contains(TOKEN), "{text}");
+    assert!(
+        text.contains("secret [redacted] token [redacted]"),
+        "{text}"
+    );
+
+    clear_env();
+    std::env::set_var("AWS_BEARER_TOKEN_BEDROCK", BEARER);
+    let text = ask(String::new()).await;
+    assert!(!text.contains(BEARER), "{text}");
+    assert!(text.contains("bearer [redacted]"), "{text}");
+    clear_env();
+}
+
 /// AWS's clock-skew rejection gets a hint to check the system clock.
 #[tokio::test]
 async fn signature_expired_suggests_checking_the_clock() {

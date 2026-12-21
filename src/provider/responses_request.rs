@@ -56,6 +56,29 @@ use tracing::{debug, warn};
 /// The `include` value that asks for encrypted reasoning.
 pub(crate) const INCLUDE_ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
 
+/// The top-level request fields this builder writes: never taken from
+/// `ModelConfig::extra_body`, on any request. Also `previous_response_id`
+/// and `conversation`: the loop sends the whole history every turn, and
+/// server-side state on top of it would repeat that history.
+///
+/// A new top-level key written by `build_request_body` must be added here
+/// and to the list on `ModelConfig::extra_body` (`tests/extra_body_test.rs`
+/// fails otherwise).
+const EXTRA_BODY_RESERVED: &[&str] = &[
+    "model",
+    "stream",
+    "input",
+    "instructions",
+    "max_output_tokens",
+    "tools",
+    "reasoning",
+    "include",
+    "prompt_cache_key",
+    "temperature",
+    "previous_response_id",
+    "conversation",
+];
+
 /// Build the Responses request body. `protocol` is the API the request goes
 /// to: only encrypted reasoning that came from that same protocol is
 /// replayed (OpenAI's and Azure's are separate services).
@@ -185,6 +208,13 @@ pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -
     if let Some(temp) = config.temperature {
         body["temperature"] = json!(temp);
     }
+
+    super::merge_extra_body(
+        config.model_config.as_ref(),
+        &mut body,
+        "Responses",
+        EXTRA_BODY_RESERVED,
+    );
 
     body
 }
@@ -458,9 +488,14 @@ pub(crate) async fn stream_response(
     tx: mpsc::UnboundedSender<StreamEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Message, ProviderError> {
+    let redactor = Redactor::for_config(config);
     let mut es = super::sse::open_event_source(request)?;
-    let mut state =
-        ResponsesStreamState::new_with_reasoning_replay(label, protocol, reasoning_origin(config));
+    let mut state = ResponsesStreamState::for_request(
+        label,
+        protocol,
+        redactor.clone(),
+        reasoning_origin(config),
+    );
 
     let _ = tx.send(StreamEvent::Start);
 
@@ -480,7 +515,8 @@ pub(crate) async fn stream_response(
                         }
                     }
                     Some(Err(e)) => {
-                        let provider_err = classify_eventsource_error(e).await;
+                        let provider_err =
+                            classify_eventsource_error_redacted(e, &redactor).await;
                         warn!("{label} SSE error: {provider_err}");
                         return Err(provider_err);
                     }
