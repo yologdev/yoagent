@@ -142,7 +142,7 @@ async fn an_echoed_key_is_not_in_the_error_or_the_logs() {
             let key = key_for(api, &tag);
             let header = format!("hdr-secret-{tag}");
             let body = format!(
-                r#"{{"error": {{"message": "refused: Authorization: Bearer {key}; x-extra-token: {header}"}}}}"#
+                r#"{{"error": {{"message": "refused {tag}: Authorization: Bearer {key}; x-extra-token: {header}; trace trace-visible-1"}}}}"#
             );
             let result = ask(
                 api,
@@ -157,10 +157,19 @@ async fn an_echoed_key_is_not_in_the_error_or_the_logs() {
             let text = err.to_string();
             assert!(!text.contains(&key), "{api:?} {status}: {text}");
             assert!(!text.contains(&header), "{api:?} {status}: {text}");
-            if !matches!(err, ProviderError::RateLimited { .. }) {
-                assert!(text.contains("[redacted]"), "{api:?} {status}: {text}");
-            }
             let logged = logs();
+            if matches!(err, ProviderError::RateLimited { .. }) {
+                // This path logs the body it does not return: this very
+                // body, redacted.
+                assert!(
+                    logged.contains(&format!("refused {tag}: Authorization: Bearer [redacted]")),
+                    "{api:?} {status}: the body is not in the logs, redacted"
+                );
+            } else {
+                assert!(text.contains("[redacted]"), "{api:?} {status}: {text}");
+                // A header that is no credential stays readable.
+                assert!(text.contains("trace-visible-1"), "{api:?} {status}: {text}");
+            }
             assert!(!logged.contains(&key), "{api:?} {status}: key in the logs");
             assert!(
                 !logged.contains(&header),
@@ -168,8 +177,61 @@ async fn an_echoed_key_is_not_in_the_error_or_the_logs() {
             );
         }
     }
-    // The rate-limit path logs the body it does not return: redacted there.
-    assert!(logs().contains("[redacted]"));
+}
+
+/// A gateway's own authorization header (`cf-aig-authorization`,
+/// `x-authorization`) is a credential like `authorization` itself.
+#[tokio::test]
+async fn a_gateway_authorization_header_is_a_credential() {
+    logs();
+    let api = ApiProtocol::OpenAiCompletions;
+    for name in ["cf-aig-authorization", "x-authorization"] {
+        let token = format!("gw-token-{name}-12345678");
+        let value = format!("Bearer {token}");
+        let body = format!(r#"{{"error": {{"message": "refused: {name}: {value}"}}}}"#);
+        let result = ask(
+            api,
+            &key_for(api, name),
+            &[(name, &value)],
+            401,
+            "application/json",
+            body,
+        )
+        .await;
+        let text = result.expect_err("401").to_string();
+        assert!(!text.contains(&token), "{name}: {text}");
+        assert!(text.contains("[redacted]"), "{name}: {text}");
+        assert!(!logs().contains(&token), "{name}: token in the logs");
+    }
+}
+
+/// A server that cannot be reached: the error and the logs name it without
+/// the key in the URL's query (a transport error prints the URL it tried).
+#[tokio::test]
+async fn an_unreachable_server_is_named_without_the_query_key() {
+    logs();
+    // A port nothing listens on.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    for api in ALL {
+        let secret = format!("unreachable-{api:?}-12345678").replace(['(', ')'], "");
+        let mut config = config(api, &format!("http://127.0.0.1:{port}"));
+        config.base_url = format!("{}?api_key={secret}", config.base_url);
+        let mut stream = StreamConfig::new(config.id.clone(), key_for(api, "unreachable"));
+        stream.messages = vec![Message::user("hi")];
+        stream.model_config = Some(config);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = provider(api)
+            .stream(stream, tx, CancellationToken::new())
+            .await
+            .expect_err("nothing listens there");
+        assert!(matches!(err, ProviderError::Network(_)), "{api:?}: {err:?}");
+        let text = err.to_string();
+        assert!(!text.contains(&secret), "{api:?}: {text}");
+        assert!(!logs().contains(&secret), "{api:?}: key in the logs");
+    }
 }
 
 /// An error sent inside a 200 stream is treated the same.
@@ -207,6 +269,65 @@ async fn an_echoed_key_in_a_stream_error_is_redacted() {
         assert!(text.contains("[redacted]"), "{api:?}: {text}");
         assert!(!logs().contains(&key), "{api:?}: key in the logs");
     }
+}
+
+/// An overload reported inside a 200 stream is a rate limit, whose payload
+/// is logged rather than returned: logged without the key.
+#[tokio::test]
+async fn an_in_stream_overload_quoting_the_key_is_logged_without_it() {
+    logs();
+    type Body = fn(&str) -> String;
+    let cases: [(ApiProtocol, Body); 2] = [
+        (ApiProtocol::AnthropicMessages, |key| {
+            format!(
+                "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"overloaded_error\",\"message\":\"busy-anthropic {key}\"}}}}\n\n"
+            )
+        }),
+        (ApiProtocol::GoogleGenerativeAi, |key| {
+            format!(
+                "data: {{\"error\":{{\"code\":503,\"message\":\"busy-google {key}\",\"status\":\"UNAVAILABLE\"}}}}\n\n"
+            )
+        }),
+    ];
+    for (api, body) in cases {
+        let key = key_for(api, &format!("overload{api:?}"));
+        let result = ask(api, &key, &[], 200, "text/event-stream", body(&key)).await;
+        let err = result.expect_err("an overload");
+        assert!(
+            matches!(err, ProviderError::RateLimited { .. }),
+            "{api:?}: {err:?}"
+        );
+        let logged = logs();
+        assert!(!logged.contains(&key), "{api:?}: key in the logs");
+        let marker = match api {
+            ApiProtocol::AnthropicMessages => "busy-anthropic [redacted]",
+            _ => "busy-google [redacted]",
+        };
+        assert!(logged.contains(marker), "{api:?}: payload not logged");
+    }
+}
+
+/// A logged payload is redacted before it is cut to length: a key that
+/// straddles the cut leaves no prefix behind.
+#[tokio::test]
+async fn a_key_at_the_truncation_cut_leaves_no_prefix() {
+    logs();
+    let api = ApiProtocol::AnthropicMessages;
+    let key = key_for(api, "cut-0123456789abcdefghijklmnopqrstuvwxyz");
+    for pad in [120, 150, 170, 185] {
+        let pad = "a".repeat(pad);
+        let body = format!(
+            "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":true,\"pad\":\"{pad}\",\"key\":\"{key}\"}}\n\n\
+             event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        );
+        let _ = ask(api, &key, &[], 200, "text/event-stream", body).await;
+    }
+    let logged = logs();
+    assert!(logged.contains(&"a".repeat(120)), "the payload is logged");
+    assert!(
+        !logged.contains("sk-secret-cut"),
+        "a piece of the key is logged"
+    );
 }
 
 /// A malformed event that quotes the key (in the payload, or in the parser's

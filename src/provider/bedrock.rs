@@ -82,7 +82,8 @@ impl StreamProvider for BedrockProvider {
 
         let env = |name: &str| std::env::var(name);
         let auth = resolve_auth(&config.api_key, &model_config.headers, &env)?;
-        // Credentials read from the environment are not in the config.
+        // The secret key and session token on their own: read from the
+        // environment, or split out of an `access:secret:token` key.
         let redactor = Redactor::for_config(&config).with_values(auth.secrets());
 
         // A trailing slash would make `//model/…`, which AWS normalizes to
@@ -92,8 +93,12 @@ impl StreamProvider for BedrockProvider {
             model_config.base_url.trim_end_matches('/'),
             sigv4::uri_encode(&config.model)
         );
-        let parsed_url = reqwest::Url::parse(&url)
-            .map_err(|e| ProviderError::Other(format!("invalid Bedrock URL `{url}`: {e}")))?;
+        let parsed_url = reqwest::Url::parse(&url).map_err(|e| {
+            ProviderError::Other(format!(
+                "invalid Bedrock URL `{}`: {e}",
+                redactor.redact(&url)
+            ))
+        })?;
 
         // Serialize once: these exact bytes are hashed for SigV4 and sent.
         let body = serde_json::to_vec(&build_bedrock_body(&config))
@@ -550,7 +555,8 @@ fn sigv4_headers(
 ) -> Result<Vec<(String, String)>, ProviderError> {
     let host = url
         .host_str()
-        .ok_or_else(|| ProviderError::Other(format!("Bedrock URL `{url}` has no host")))?;
+        // The URL itself is left out: its userinfo or query may hold a key.
+        .ok_or_else(|| ProviderError::Other("the Bedrock URL has no host".into()))?;
     let region = signing_region(host, env)?;
     // As reqwest writes the Host header: the port only when not the default.
     let host_header = match url.port() {
@@ -674,10 +680,7 @@ struct StreamOutcome {
     error_message: Option<String>,
 }
 
-/// Drive the frame decoder and the event state machine over a byte stream.
-///
-/// Generic over the chunk and error types so tests can feed arbitrary chunk
-/// boundaries; the provider passes `reqwest`'s `bytes_stream()`.
+/// [`read_converse_stream_redacted`] with no secrets to replace (tests).
 #[cfg(test)]
 async fn read_converse_stream<S, B, E>(
     stream: S,
@@ -692,8 +695,11 @@ where
     read_converse_stream_redacted(stream, tx, cancel, Redactor::default()).await
 }
 
-/// [`read_converse_stream`] with the request's secrets, replaced in the
-/// exceptions it logs and returns.
+/// Drive the frame decoder and the event state machine over a byte stream,
+/// with the request's secrets replaced in what it logs and returns.
+///
+/// Generic over the chunk and error types so tests can feed arbitrary chunk
+/// boundaries; the provider passes `reqwest`'s `bytes_stream()`.
 async fn read_converse_stream_redacted<S, B, E>(
     stream: S,
     tx: &mpsc::UnboundedSender<StreamEvent>,
@@ -727,6 +733,7 @@ where
                 // documents for SSE providers). Before that, a dropped
                 // connection is a transport failure and the partial content
                 // is discarded.
+                let e = state.redactor.redact(&e.to_string());
                 if state.is_complete() {
                     warn!(
                         "Bedrock stream transport error after a complete response; keeping it: {e}"
@@ -761,9 +768,12 @@ where
 /// dropped stream); a checksum or structure error means the body is not an
 /// intact event stream, which retrying the same endpoint will not fix.
 fn frame_error(e: FrameError) -> ProviderError {
-    warn!("Bedrock event stream: {e}");
     match e {
-        FrameError::Truncated { .. } => ProviderError::Network(e.to_string()),
+        FrameError::Truncated { .. } => {
+            warn!("Bedrock event stream: {e}");
+            ProviderError::Network(e.to_string())
+        }
+        // Logged once, by `stream`, as every `Other` it returns is.
         _ => ProviderError::Other(format!("Bedrock {e}")),
     }
 }

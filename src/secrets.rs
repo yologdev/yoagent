@@ -7,20 +7,24 @@
 //! [`UrlSecrets::MIN_PIECE`] characters: a placeholder key (`x`, `test`,
 //! `EMPTY`) would otherwise rewrite ordinary words in every error.
 
-/// The parts of a configured URL that may be a key — its path, query and
-/// userinfo: every piece of 8 or more characters (a segment, a query pair or
-/// value, the user name, the password; raw and percent-decoded), and the
-/// whole path or query around one — so a server's body quoted into an error
-/// (`Cannot POST /mcp/<key>`, an echoed `api_key=…`) and a JSON-RPC error's
-/// `message` (not its `data`) have them replaced first. Built from the URL as
-/// sent (trailing `/` trimmed). Longest first, so a whole part is replaced
-/// before its pieces.
+/// The secret values of one request or connection — pieces of its URL, its
+/// key, its credential headers' values — longest first, so a whole value is
+/// replaced before a piece of it. Named for its first use (MCP's URL); the
+/// providers build it from [`of_provider_url`](Self::of_provider_url) and
+/// [`with_values`](Self::with_values).
 #[derive(Default, Clone)]
 pub(crate) struct UrlSecrets(pub(crate) Vec<String>);
 
 impl UrlSecrets {
     pub(crate) const MIN_PIECE: usize = 8;
 
+    /// The parts of an MCP server's URL that may be a key — its path, query
+    /// and userinfo: every piece of 8 or more characters (a segment, a query
+    /// pair or value, the user name, the password; raw and percent-decoded),
+    /// and the whole path or query around one — so a server's body quoted
+    /// into an error (`Cannot POST /mcp/<key>`, an echoed `api_key=…`) and a
+    /// JSON-RPC error's `message` (not its `data`) have them replaced first.
+    /// Built from the URL as sent (trailing `/` trimmed).
     pub(crate) fn of(url: &str) -> Self {
         let Ok(url) = reqwest::Url::parse(url) else {
             return Self::default();
@@ -66,7 +70,8 @@ impl UrlSecrets {
     /// The credentials in a provider's base URL: its userinfo, and the value
     /// of each query parameter whose name is a credential's
     /// ([`is_provider_credential_name`]: `?api_key=…`, `?token=…`) — eight
-    /// characters or more, raw and percent-decoded. Never a path segment or
+    /// characters or more; raw, percent-decoded and form-decoded (`+` as a
+    /// space), since a server may echo any of them. Never a path segment or
     /// another parameter: a provider URL's path is ordinary words
     /// (`deployments`, a project id, a region) that its errors quote back,
     /// and `api-version=2024-10-21` is no secret.
@@ -84,6 +89,11 @@ impl UrlSecrets {
                     }
                 }
             }
+            pieces.extend(
+                url.query_pairs()
+                    .filter(|(name, _)| is_provider_credential_name(name))
+                    .map(|(_, value)| value.into_owned()),
+            );
         }
         for part in [Some(url.username()), url.password()].into_iter().flatten() {
             pieces.push(part.to_owned());
@@ -178,13 +188,16 @@ fn is_credential_header_name(name: &str) -> bool {
 /// Whether a provider request's header or query parameter `name` carries a
 /// credential: `authorization`, `proxy-authorization`, `cookie`, or a name
 /// whose last word (split at `-` and `_`) is `key`, `apikey`, `token`,
-/// `secret`, `auth`, `password`, `credential(s)` or `signature` —
-/// `x-api-key`, `x-goog-api-key`, `x-amz-security-token`, `api_key`.
+/// `secret`, `auth`, `authorization`, `password`, `credential(s)` or
+/// `signature` — `x-api-key`, `x-goog-api-key`, `x-amz-security-token`,
+/// `cf-aig-authorization`, `api_key`.
 ///
-/// Stricter than [`is_credential_header`], which matches those words
-/// anywhere in the name: MCP's caller sets few headers, while a gateway's
-/// routing headers (`x-portkey-provider: anthropic`, a session name) carry
-/// ordinary words that an error must be able to quote.
+/// Unlike [`is_credential_header`], which matches its words (`key`, `token`,
+/// `secret`, `auth`, `session`) anywhere in the name, this looks at the last
+/// word only, from a longer list without `session`: MCP's caller sets few
+/// headers, while a gateway's routing headers (`x-portkey-provider:
+/// anthropic`, a session name) carry ordinary words that an error must be
+/// able to quote.
 pub(crate) fn is_provider_credential_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     if matches!(
@@ -201,6 +214,7 @@ pub(crate) fn is_provider_credential_name(name: &str) -> bool {
             | "token"
             | "secret"
             | "auth"
+            | "authorization"
             | "password"
             | "credential"
             | "credentials"

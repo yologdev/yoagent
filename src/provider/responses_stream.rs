@@ -133,13 +133,17 @@ pub(crate) struct ResponsesStreamState {
 }
 
 impl ResponsesStreamState {
-    /// `label` names the provider in log lines; `protocol` is the API the
-    /// stream came from, recorded on its encrypted reasoning.
+    /// [`new_with_redactor`](Self::new_with_redactor) with no secrets to
+    /// replace (tests).
     #[cfg(test)]
     pub(crate) fn new(label: &'static str, protocol: ApiProtocol) -> Self {
         Self::new_with_redactor(label, protocol, Redactor::default())
     }
 
+    /// `label` names the provider in log lines; `protocol` is the API the
+    /// stream came from, recorded on its encrypted reasoning; `redactor`
+    /// holds the request's secrets, replaced in what the stream logs and in
+    /// the errors it returns.
     pub(crate) fn new_with_redactor(
         label: &'static str,
         protocol: ApiProtocol,

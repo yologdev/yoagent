@@ -310,8 +310,9 @@ impl Redactor {
         }
     }
 
-    /// These secrets plus `values`: credentials that are not in the config
-    /// (read from the environment for this request).
+    /// These secrets plus `values`: credentials the config does not hold
+    /// as such (Bedrock's: read from the environment, or the parts of an
+    /// `access:secret:token` key, which `for_config` knows only joined).
     pub(crate) fn with_values<'a>(self, values: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
             secrets: self.secrets.with_values(values),
@@ -342,7 +343,8 @@ impl ProviderError {
                 message: redactor.redact(&message),
             },
             Self::Other(m) => Self::Other(redactor.redact(&m)),
-            other => other,
+            // No server text. Named, so a new variant has to be placed.
+            Self::RateLimited { .. } | Self::Cancelled => self,
         }
     }
 
@@ -1263,6 +1265,15 @@ mod tests {
             let text = "max_tokens exceeds the latest test limit; EMPTY x 1234567";
             assert_eq!(redactor.redact(text), text, "{key:?}");
         }
+
+        // A query key is recognized as written, percent-decoded and
+        // form-decoded (`+` as a space): a server may echo any of them.
+        let url = "https://gw.example/v1?api-version=2024-10-21&api_key=abc+def%2F12345";
+        let secrets = crate::secrets::UrlSecrets::of_provider_url(url);
+        for echoed in ["abc+def%2F12345", "abc+def/12345", "abc def/12345"] {
+            let got = secrets.scrub(&format!("key {echoed} refused (2024-10-21)"));
+            assert_eq!(got, "key [redacted] refused (2024-10-21)", "{echoed}");
+        }
     }
 
     /// Which header and query names count as a credential's for a provider.
@@ -1281,6 +1292,8 @@ mod tests {
             "x-amz-security-token",
             "x-portkey-api-key",
             "helicone-auth",
+            "cf-aig-authorization",
+            "x-authorization",
             "ocp-apim-subscription-key",
             "client_secret",
             "x-signature",

@@ -985,6 +985,67 @@ async fn validation_exception_with_overflow_message_is_context_overflow() {
     );
 }
 
+/// A gateway in front of Bedrock may quote the request's key in what it
+/// sends back: an exception frame, a payload that does not parse (the
+/// parser's message and the excerpt both quote it), or a JSON answer where
+/// the event stream should be. None of them returns the key (#487).
+#[tokio::test]
+async fn server_text_quoting_the_key_is_redacted() {
+    const KEY: &str = "test-bedrock-api-key";
+    let check = |what: &str, result: Result<Message, ProviderError>, expected: &str| {
+        let text = result.expect_err(what).to_string();
+        assert!(!text.contains(KEY), "{what}: {text}");
+        assert!(text.contains("[redacted]"), "{what}: {text}");
+        assert!(text.contains(expected), "{what}: {text}");
+    };
+
+    let quoted = format!("refused: Authorization: Bearer {KEY}");
+    let body = [message_start(), exception("validationException", &quoted)].concat();
+    check("exception frame", run(body).await, "validationException");
+
+    let body = [
+        message_start(),
+        exception("modelStreamErrorException", &quoted),
+    ]
+    .concat();
+    check(
+        "stream exception",
+        run(body).await,
+        "modelStreamErrorException",
+    );
+
+    let malformed = frame(
+        &[
+            (":event-type", "contentBlockDelta"),
+            (":content-type", "application/json"),
+            (":message-type", "event"),
+        ],
+        json!({"contentBlockIndex": KEY, "delta": {"text": KEY}})
+            .to_string()
+            .as_bytes(),
+    );
+    let body = [message_start(), malformed].concat();
+    check(
+        "malformed payload",
+        run(body).await,
+        "does not match the documented shape",
+    );
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!(r#"{{"error": "no route for Bearer {KEY}"}}"#),
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    check(
+        "JSON instead of a stream",
+        run_with_events(&server.uri()).await.0,
+        "instead of an event stream",
+    );
+}
+
 #[tokio::test]
 async fn model_stream_error_exception_mid_stream_is_an_error() {
     let body = [
