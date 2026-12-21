@@ -45,6 +45,7 @@ impl StreamProvider for GoogleProvider {
         tx: mpsc::UnboundedSender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Message, ProviderError> {
+        super::warn_extra_body_ignored(config.model_config.as_ref(), "Gemini");
         let model_config = config
             .model_config
             .as_ref()
