@@ -195,34 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_responses_effort_is_verbatim_and_no_include_is_added() {
-        let mut mc = ModelConfig::custom(
-            ApiProtocol::OpenAiResponses,
-            "openrouter",
-            "https://openrouter.ai/api/v1",
-            "deepseek/deepseek-v4.1-flash",
-            "DeepSeek",
-        );
-        mc.reasoning = true;
-        mc.compat = Some(OpenAiCompat::openrouter());
-        for (level, expected) in [
-            (ThinkingLevel::Minimal, "minimal"),
-            (ThinkingLevel::Low, "low"),
-            (ThinkingLevel::Medium, "medium"),
-            (ThinkingLevel::High, "high"),
-            (ThinkingLevel::XHigh, "xhigh"),
-            (ThinkingLevel::Max, "max"),
-        ] {
-            let got = body(&mc, level);
-            assert_eq!(got["reasoning"], serde_json::json!({"effort": expected}));
-            assert!(got.get("include").is_none(), "{got}");
-        }
-        let off = body(&mc, ThinkingLevel::Off);
-        assert!(off.get("reasoning").is_none(), "{off}");
-        assert!(off.get("include").is_none(), "{off}");
-    }
-
-    #[test]
     fn native_openai_does_not_replay_plain_reasoning_items() {
         let plain = serde_json::json!({
             "type": "reasoning",

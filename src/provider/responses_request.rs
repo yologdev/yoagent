@@ -39,7 +39,9 @@
 //!   both), and the paired items then go without ids.
 
 use super::model::{ApiProtocol, OpenAiCompat};
-use super::responses_stream::{Flow, ResponsesStreamState, CALL_IDS_KEY, MESSAGE_ID_KEY};
+use super::responses_stream::{
+    Flow, ResponsesStreamState, CALL_IDS_KEY, MESSAGE_ID_KEY, ORIGIN_KEY,
+};
 use super::traits::*;
 use crate::types::*;
 use futures::StreamExt;
@@ -78,9 +80,12 @@ pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -
     // verified against the live API.
     let encrypted_reasoning = compat.encrypted_reasoning
         && (config.model_config.as_ref().is_some_and(|m| m.reasoning) || effort.is_some());
-    // Replay is keyed on the target protocol; `None` replays nothing. OpenRouter's complete
-    // reasoning items are replayed even without asking for encrypted reasoning.
-    let replay = (encrypted_reasoning || compat.replays_reasoning_items).then_some(protocol);
+    // Whole reasoning items (`OpenAiCompat::replays_reasoning_items`) are
+    // keyed on where they came from, and replayed without asking for
+    // encrypted reasoning.
+    let origin = reasoning_origin(config);
+    // Replay is keyed on the target protocol; `None` replays nothing.
+    let replay = (encrypted_reasoning || origin.is_some()).then_some(protocol);
 
     let mut input: Vec<Value> = Vec::new();
 
@@ -103,7 +108,7 @@ pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -
                 }
             }
             Message::Assistant { content, .. } => {
-                assistant_items(content, replay, compat.replays_reasoning_items, &mut input)
+                assistant_items(content, replay, origin.as_deref(), &mut input)
             }
             Message::ToolResult {
                 tool_call_id,
@@ -216,14 +221,16 @@ fn input_parts(content: &[Content]) -> Vec<Value> {
 /// `replay` is the protocol whose reasoning items may be replayed, or
 /// `None` when the target model takes no reasoning items: then every
 /// reasoning item is skipped and its paired items go without ids, the same
-/// as after another API's reasoning. `allow_plain` also replays items kept
-/// without `encrypted_content` (OpenRouter's complete reasoning items).
+/// as after another API's reasoning. `origin` (see [`reasoning_origin`])
+/// switches to whole-item replay: only items stored whole by this endpoint
+/// and model are sent, as they were received.
 fn assistant_items(
     content: &[Content],
     replay: Option<ApiProtocol>,
-    allow_plain: bool,
+    origin: Option<&str>,
     input: &mut Vec<Value>,
 ) {
+    let allow_plain = origin.is_some();
     let mut pending_reasoning: Vec<Value> = Vec::new();
     // Ids recorded by the reasoning items replayed so far in this message.
     let mut call_ids: HashMap<String, String> = HashMap::new();
@@ -240,7 +247,7 @@ fn assistant_items(
                 };
                 match c
                     .redacted_for(target)
-                    .and_then(|data| reasoning_item(data, allow_plain))
+                    .and_then(|data| reasoning_item(data, origin))
                 {
                     Some(replayed) => {
                         pending_reasoning.push(replayed.item);
@@ -304,9 +311,9 @@ fn assistant_items(
 /// a reasoning item with the item that follows it by id and rejects one
 /// without, on this request and every later one. Such reasoning is dropped
 /// with a warning; the stream side already drops it for new responses, so
-/// this catches history stored before it did. OpenRouter passes `paired`
-/// true because its output items may omit an id and still be replayed in
-/// order.
+/// this catches history stored before it did. Whole-item replay passes
+/// `paired` true: such an endpoint's output items may come without an id
+/// and are still sent back in order.
 fn release_reasoning(pending: &mut Vec<Value>, paired: bool, input: &mut Vec<Value>) {
     if pending.is_empty() {
         return;
@@ -323,6 +330,22 @@ fn release_reasoning(pending: &mut Vec<Value>, paired: bool, input: &mut Vec<Val
     }
 }
 
+/// Where a reasoning item kept whole comes from, and the only place it is
+/// sent back to: the endpoint's origin (scheme, host, port — never the path
+/// or query, which may hold a key) and the model id. `None` unless
+/// [`OpenAiCompat::replays_reasoning_items`] is on.
+pub(crate) fn reasoning_origin(config: &StreamConfig) -> Option<String> {
+    let model = config.model_config.as_ref()?;
+    if !model.compat.as_ref()?.replays_reasoning_items {
+        return None;
+    }
+    let endpoint = match reqwest::Url::parse(&model.base_url) {
+        Ok(url) => url.origin().ascii_serialization(),
+        Err(_) => model.base_url.clone(),
+    };
+    Some(format!("{endpoint} {}", config.model))
+}
+
 /// A stored reasoning item read back for replay.
 struct ReplayedReasoning {
     /// The `reasoning` input item.
@@ -335,9 +358,15 @@ struct ReplayedReasoning {
 
 /// The stored reasoning item (see [`ResponsesStreamState`]) as an input item,
 /// with the ids of the output items that followed it. `None` if it is not
-/// the JSON object this crate wrote. With `allow_plain`, the complete stored
-/// item is echoed (OpenRouter's plain and encrypted reasoning items alike).
-fn reasoning_item(data: &str, allow_plain: bool) -> Option<ReplayedReasoning> {
+/// the JSON object this crate wrote.
+///
+/// An item stored whole carries [`ORIGIN_KEY`]. It is replayed, as
+/// received, only when `origin` is the same endpoint and model; without an
+/// `origin` (whole-item replay off) it is never sent, so a gateway's item
+/// cannot reach OpenAI through the encrypted path. An item without the key
+/// is this crate's `{id, summary, encrypted_content}` form, replayed only
+/// when `origin` is `None`.
+fn reasoning_item(data: &str, origin: Option<&str>) -> Option<ReplayedReasoning> {
     let mut stored: Value = serde_json::from_str(data).ok()?;
     let call_ids = stored
         .get(CALL_IDS_KEY)
@@ -356,13 +385,24 @@ fn reasoning_item(data: &str, allow_plain: bool) -> Option<ReplayedReasoning> {
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .map(str::to_string);
-    let item = if allow_plain {
+    let stored_origin = stored
+        .get(ORIGIN_KEY)
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let item = if let Some(stored_origin) = stored_origin {
+        if origin != Some(stored_origin.as_str()) {
+            return None;
+        }
         let map = stored.as_object_mut()?;
         map.remove(CALL_IDS_KEY);
         map.remove(MESSAGE_ID_KEY);
+        map.remove(ORIGIN_KEY);
         map.insert("type".into(), json!("reasoning"));
         stored
     } else {
+        if origin.is_some() {
+            return None;
+        }
         let id = stored.get("id")?.as_str()?;
         let encrypted = stored.get("encrypted_content")?.as_str()?;
         let summary = match stored.get("summary") {
@@ -395,14 +435,9 @@ pub(crate) async fn stream_response(
     tx: mpsc::UnboundedSender<StreamEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Message, ProviderError> {
-    let replays_reasoning_items = config
-        .model_config
-        .as_ref()
-        .and_then(|model| model.compat.as_ref())
-        .is_some_and(|compat| compat.replays_reasoning_items);
     let mut es = super::sse::open_event_source(request)?;
     let mut state =
-        ResponsesStreamState::new_with_reasoning_replay(label, protocol, replays_reasoning_items);
+        ResponsesStreamState::new_with_reasoning_replay(label, protocol, reasoning_origin(config));
 
     let _ = tx.send(StreamEvent::Start);
 
