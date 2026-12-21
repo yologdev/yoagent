@@ -301,6 +301,29 @@ struct ToolCallBuffer {
     arguments: String,
 }
 
+/// The top-level request fields this provider writes: never taken from
+/// `ModelConfig::extra_body`, on any request. Also `n`: the stream reader
+/// folds every choice into one message, so two completions would be merged.
+///
+/// A new top-level key written by `build_request_body` must be added here
+/// and to the list on `ModelConfig::extra_body` (`tests/extra_body_test.rs`
+/// fails otherwise).
+const EXTRA_BODY_RESERVED: &[&str] = &[
+    "model",
+    "stream",
+    "stream_options",
+    "messages",
+    "max_tokens",
+    "max_completion_tokens",
+    "thinking",
+    "tools",
+    "prompt_cache_key",
+    "response_format",
+    "reasoning_effort",
+    "temperature",
+    "n",
+];
+
 fn build_request_body(
     config: &StreamConfig,
     model_config: &ModelConfig,
@@ -529,6 +552,13 @@ fn build_request_body(
     if let Some(temp) = config.temperature {
         body["temperature"] = serde_json::json!(temp);
     }
+
+    super::merge_extra_body(
+        Some(model_config),
+        &mut body,
+        "Chat Completions",
+        EXTRA_BODY_RESERVED,
+    );
 
     body
 }

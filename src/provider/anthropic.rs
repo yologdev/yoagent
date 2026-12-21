@@ -161,8 +161,10 @@ impl StreamProvider for AnthropicProvider {
                 .header("x-app", "cli");
         } else if compat.bearer_auth {
             // OpenAI-style gateway speaking the Anthropic protocol
-            builder = builder.header("authorization", format!("Bearer {}", config.api_key));
-        } else {
+            if !config.api_key.is_empty() {
+                builder = builder.header("authorization", format!("Bearer {}", config.api_key));
+            }
+        } else if !config.api_key.is_empty() {
             builder = builder.header("x-api-key", &config.api_key);
         }
 
@@ -548,6 +550,25 @@ impl StreamProvider for AnthropicProvider {
 // Anthropic API request/response types
 // ---------------------------------------------------------------------------
 
+/// The top-level request fields this provider writes: never taken from
+/// `ModelConfig::extra_body`, on any request.
+///
+/// A new top-level key written by `build_request_body` must be added here
+/// and to the list on `ModelConfig::extra_body` (`tests/extra_body_test.rs`
+/// fails otherwise).
+const EXTRA_BODY_RESERVED: &[&str] = &[
+    "model",
+    "max_tokens",
+    "stream",
+    "messages",
+    "system",
+    "tools",
+    "tool_choice",
+    "thinking",
+    "output_config",
+    "temperature",
+];
+
 pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde_json::Value {
     let mut messages: Vec<serde_json::Value> = Vec::new();
 
@@ -813,6 +834,13 @@ pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde
     if let Some(temp) = config.temperature {
         body["temperature"] = serde_json::json!(temp);
     }
+
+    super::merge_extra_body(
+        config.model_config.as_ref(),
+        &mut body,
+        "Anthropic Messages",
+        EXTRA_BODY_RESERVED,
+    );
 
     body
 }

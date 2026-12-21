@@ -41,6 +41,7 @@ impl StreamProvider for GoogleVertexProvider {
         tx: mpsc::UnboundedSender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Message, ProviderError> {
+        super::warn_extra_body_ignored(config.model_config.as_ref(), "Google Vertex");
         if config.output_schema.is_some() {
             tracing::warn!(
                 "structured outputs are not yet wired for the Google Vertex provider; output_schema will be ignored"
