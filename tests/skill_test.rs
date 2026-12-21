@@ -377,6 +377,11 @@ fn prose_names() {
         |c: ModelConfig, t: &yoagent::provider::PriceTable| c.with_prices(t).with_limits_from(t);
     #[cfg(feature = "native")]
     let _ = yoagent::tls::add_root_certificates;
+    let _ = |c: ModelConfig| {
+        c.with_extra_body("provider", serde_json::json!({}))
+            .with_reasoning_item_replay(true)
+            .with_encrypted_reasoning(true)
+    };
     let _ = ModelConfig::claude_fable_5_2;
     let _ = ModelConfig::gemini_4_carbon;
     let _ = ModelConfig::gemini_4_neon;

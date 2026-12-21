@@ -160,6 +160,16 @@ variables, blank) each of them there. For an MCP stdio server,
 `StdioOptions::new().env_remove_all(provider::api_key_variables())` starts it
 with them unset.
 
+**In errors and logs.** A gateway or proxy may quote the request back in an
+error body. Before a provider returns or logs server text, it replaces the
+request's own credentials with `[redacted]`: the API key, the value of each
+credential header in `ModelConfig::headers` (`authorization`, `cookie`, or a
+name whose last word is `key`, `token`, `secret`, `auth`, `authorization`,
+`password`, `credential(s)` or `signature`), and the base URL's userinfo and
+key-named query values. Only configured values of eight characters or more
+are replaced, so a placeholder key (`x`, `EMPTY`) rewrites nothing. Text a
+server derives from a credential (a hash, a prefix) is not recognized.
+
 **wasm32 (Cloudflare Workers):** there are no environment variables, so none of
 the above is found. Pass every key with `with_api_key` (see
 [WebAssembly & Cloudflare Workers](../guides/wasm-workers.md)).

@@ -227,7 +227,7 @@ price. See [Prompt Caching](../concepts/prompt-caching.md).
 |---------|-------|
 | API URL | `{base_url}/messages` (default `https://api.anthropic.com/v1/messages`) |
 | API Version | `2023-06-01` |
-| Auth Header | `x-api-key` (or `Authorization: Bearer` with `AnthropicCompat::bearer_auth` set / a custom `authorization` header in `ModelConfig.headers`) |
+| Auth Header | `x-api-key` (or `Authorization: Bearer` with `AnthropicCompat::bearer_auth` set / a custom `authorization` header in `ModelConfig.headers`); none for an empty key, so a keyless local endpoint works |
 | Default Max Tokens | request `max_tokens`, else `ModelConfig.max_tokens`, else 8,192 |
 
 Setting `ModelConfig.base_url` retargets the provider at any gateway that
