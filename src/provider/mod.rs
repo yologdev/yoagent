@@ -245,7 +245,8 @@ pub(crate) fn client_build_error_text(e: &reqwest::Error) -> String {
         "cannot build the HTTP client ({}). Usually the CA certificates: SSL_CERT_FILE / \
          SSL_CERT_DIR, if set, must name PEM certificates (a file, or directories of them) \
          that load; if neither is set, install the system's CA bundle (e.g. \
-         ca-certificates) or point SSL_CERT_FILE at one.",
+         ca-certificates), point SSL_CERT_FILE at one, or have the program add its own \
+         with yoagent::tls::add_root_certificates.",
         with_causes(e)
     )
 }
@@ -265,7 +266,7 @@ pub(crate) fn client_build_error_text(e: &reqwest::Error) -> String {
 /// (yoyo-evolve#1181). wasm32 has no redirect policy; the host's `fetch`
 /// follows redirects itself.
 pub(crate) fn http_client() -> Result<reqwest::Client, ProviderError> {
-    let builder = reqwest::Client::builder();
+    let builder = crate::tls::with_added_roots(reqwest::Client::builder());
     #[cfg(not(target_arch = "wasm32"))]
     let builder = builder.redirect(same_origin_redirects(
         "refused, so the request and its key do not go there",

@@ -73,7 +73,7 @@ pub(crate) type HttpClient = Result<reqwest::Client, Arc<reqwest::Error>>;
 /// the request (its state and questions). The key goes in `Authorization`,
 /// which reqwest already drops on such a hop.
 pub(crate) fn new_client() -> HttpClient {
-    let builder = reqwest::Client::builder();
+    let builder = crate::tls::with_added_roots(reqwest::Client::builder());
     #[cfg(not(target_arch = "wasm32"))]
     let builder = builder.redirect(crate::provider::same_origin_redirects(
         "refused, so the request does not go there",
