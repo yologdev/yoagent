@@ -1,7 +1,7 @@
 //! `ModelConfig::extra_body`: what reaches the wire, per provider (#486).
 //!
-//! Every provider is pointed at a mock server that answers 400: the request
-//! it received is the thing under test, the provider's error is not.
+//! Each provider under test is pointed at a mock server that answers 400: the
+//! request it received is the thing under test, the provider's error is not.
 //!
 //! Also here: the Anthropic provider sends no auth header for an empty key.
 
@@ -10,9 +10,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 use yoagent::provider::{
-    AnthropicCompat, AnthropicProvider, ApiProtocol, AzureOpenAiProvider, GoogleProvider,
-    ModelConfig, OpenAiCompat, OpenAiCompatProvider, OpenAiResponsesProvider, StreamConfig,
-    StreamProvider,
+    AnthropicCompat, AnthropicProvider, ApiProtocol, AzureOpenAiProvider, BedrockProvider,
+    GoogleProvider, GoogleVertexProvider, ModelConfig, OpenAiCompat, OpenAiCompatProvider,
+    OpenAiResponsesProvider, OutputSchema, StreamConfig, StreamProvider, ToolDefinition,
 };
 use yoagent::types::*;
 
@@ -27,12 +27,23 @@ async fn server() -> MockServer {
 
 /// Send one request built from `config` and return what the server got.
 async fn sent(provider: &dyn StreamProvider, config: ModelConfig, key: &str) -> Request {
+    sent_with(provider, config, key, |_| {}).await
+}
+
+/// [`sent`], with the request changed by `load` before it goes out.
+async fn sent_with(
+    provider: &dyn StreamProvider,
+    config: ModelConfig,
+    key: &str,
+    load: impl Fn(&mut StreamConfig),
+) -> Request {
     let server = server().await;
     let mut config = config;
     config.base_url = config.base_url.replace("SERVER", &server.uri());
     let mut stream = StreamConfig::new(config.id.clone(), key);
     stream.messages = vec![Message::user("hi")];
     stream.model_config = Some(config);
+    load(&mut stream);
     let (tx, _rx) = mpsc::unbounded_channel();
     let _ = provider.stream(stream, tx, CancellationToken::new()).await;
     let mut requests = server.received_requests().await.unwrap();
@@ -169,7 +180,7 @@ async fn responses_sends_only_fields_it_does_not_write() {
 }
 
 /// Anthropic Messages: the same rule with its fields. `thinking` stays out
-/// when the provider wrote none (it leaves it out beside a forced tool).
+/// when the provider wrote none (here: thinking is off).
 #[tokio::test]
 async fn anthropic_sends_only_fields_it_does_not_write() {
     let plain = body(&sent(&AnthropicProvider, anthropic_config(), "key").await);
@@ -214,6 +225,166 @@ async fn gemini_does_not_send_extra_body() {
     let plain = body(&sent(&GoogleProvider, config(), "key").await);
     let got = body(&sent(&GoogleProvider, with_extras(config()), "key").await);
     assert_eq!(got, plain);
+}
+
+/// Vertex and Bedrock do not send it either (Bedrock signs its body: an
+/// added field would be signed and sent to an API that rejects unknown ones).
+#[tokio::test]
+async fn vertex_and_bedrock_do_not_send_extra_body() {
+    let vertex = || {
+        let mut config = ModelConfig::google("gemini-x", "Gemini X");
+        config.base_url = "SERVER".into();
+        config
+    };
+    let plain = body(&sent(&GoogleVertexProvider, vertex(), "token").await);
+    let got = body(&sent(&GoogleVertexProvider, with_extras(vertex()), "token").await);
+    assert_eq!(got, plain, "Vertex");
+
+    let bedrock = || {
+        ModelConfig::custom(
+            ApiProtocol::BedrockConverseStream,
+            "bedrock",
+            "SERVER",
+            "anthropic.claude-test",
+            "Test model",
+        )
+    };
+    let key = "test-bedrock-api-key";
+    let plain = body(&sent(&BedrockProvider, bedrock(), key).await);
+    let got = body(&sent(&BedrockProvider, with_extras(bedrock()), key).await);
+    assert_eq!(got, plain, "Bedrock");
+}
+
+/// A request that uses what a run can ask for: a system prompt, a tool,
+/// thinking, a temperature, an output limit and (when `schema`) a structured
+/// output.
+fn loaded(schema: bool) -> impl Fn(&mut StreamConfig) {
+    move |stream| {
+        stream.system_prompt = "Be brief.".into();
+        stream.tools = vec![ToolDefinition {
+            name: "lookup".into(),
+            description: "Look something up".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        }];
+        stream.thinking_level = ThinkingLevel::High;
+        stream.temperature = Some(0.5);
+        stream.max_tokens = Some(2_000);
+        if schema {
+            stream.output_schema = Some(OutputSchema::new(
+                "answer",
+                json!({"type": "object", "properties": {"ok": {"type": "boolean"}}}),
+            ));
+        }
+    }
+}
+
+/// Whatever top-level field a builder writes, an entry under that name is
+/// refused: the request with one such entry per written field equals the
+/// request without. This is what ties each provider's reserved list to its
+/// builder — a builder that starts writing a field its list lacks fails here.
+#[tokio::test]
+async fn every_field_a_builder_writes_is_refused_from_extra_body() {
+    let reasoning = |mut config: ModelConfig| {
+        config.reasoning = true;
+        config
+    };
+    let chat = |compat: OpenAiCompat| {
+        reasoning(ModelConfig::openai_compat(
+            "SERVER",
+            "some-model",
+            "my-gateway",
+            compat,
+        ))
+    };
+    let anthropic = |native: bool| {
+        let mut config = reasoning(anthropic_config());
+        config.anthropic = Some(AnthropicCompat::default().with_native_structured_output(native));
+        config
+    };
+    let responses = |api| reasoning(responses_config(api)).with_encrypted_reasoning(true);
+
+    let cases: Vec<(&str, &dyn StreamProvider, ModelConfig, &[&str])> = vec![
+        (
+            "chat",
+            &OpenAiCompatProvider,
+            chat(OpenAiCompat::default()),
+            &["tools", "temperature", "max_tokens"],
+        ),
+        (
+            "chat, OpenAI",
+            &OpenAiCompatProvider,
+            chat(OpenAiCompat::openai()),
+            &[
+                "max_completion_tokens",
+                "reasoning_effort",
+                "prompt_cache_key",
+                "stream_options",
+            ],
+        ),
+        (
+            "chat, DeepSeek",
+            &OpenAiCompatProvider,
+            chat(OpenAiCompat::deepseek()),
+            &["thinking"],
+        ),
+        (
+            "chat, xAI",
+            &OpenAiCompatProvider,
+            chat(OpenAiCompat::xai()),
+            &[],
+        ),
+        (
+            "chat, Z.ai",
+            &OpenAiCompatProvider,
+            chat(OpenAiCompat::zai()),
+            &[],
+        ),
+        (
+            "responses",
+            &OpenAiResponsesProvider,
+            responses(ApiProtocol::OpenAiResponses),
+            &["instructions", "tools", "reasoning", "include"],
+        ),
+        (
+            "azure",
+            &AzureOpenAiProvider,
+            responses(ApiProtocol::AzureOpenAiResponses),
+            &["instructions", "tools", "reasoning", "include"],
+        ),
+        (
+            "anthropic, forced tool",
+            &AnthropicProvider,
+            anthropic(false),
+            &["system", "tools", "tool_choice"],
+        ),
+        (
+            "anthropic, native output",
+            &AnthropicProvider,
+            anthropic(true),
+            &["system", "tools", "thinking", "output_config"],
+        ),
+    ];
+    for (what, provider, config, expected) in cases {
+        for schema in [false, true] {
+            let plain = body(&sent_with(provider, config.clone(), "key", loaded(schema)).await);
+            let fields = plain.as_object().unwrap();
+            if schema {
+                // The case is loaded: it writes the fields it is here for.
+                for field in expected {
+                    assert!(
+                        fields.contains_key(*field),
+                        "{what}: no `{field}` in {plain}"
+                    );
+                }
+            }
+            let mut extras = config.clone();
+            for field in fields.keys() {
+                extras = extras.with_extra_body(field.clone(), json!("from extra_body"));
+            }
+            let got = body(&sent_with(provider, extras, "key", loaded(schema)).await);
+            assert_eq!(got, plain, "{what}, schema: {schema}");
+        }
+    }
 }
 
 /// An empty map is not serialized, and a config saved before the field

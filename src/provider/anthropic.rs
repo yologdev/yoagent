@@ -550,6 +550,25 @@ impl StreamProvider for AnthropicProvider {
 // Anthropic API request/response types
 // ---------------------------------------------------------------------------
 
+/// The top-level request fields this provider writes: never taken from
+/// `ModelConfig::extra_body`, on any request.
+///
+/// A new top-level key written by `build_request_body` must be added here
+/// and to the list on `ModelConfig::extra_body` (`tests/extra_body_test.rs`
+/// fails otherwise).
+const EXTRA_BODY_RESERVED: &[&str] = &[
+    "model",
+    "max_tokens",
+    "stream",
+    "messages",
+    "system",
+    "tools",
+    "tool_choice",
+    "thinking",
+    "output_config",
+    "temperature",
+];
+
 pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde_json::Value {
     let mut messages: Vec<serde_json::Value> = Vec::new();
 
@@ -1069,21 +1088,6 @@ fn start_block(block: serde_json::Value) -> StartedBlock {
 }
 
 const KNOWN_BLOCK_TYPES: &[&str] = &["text", "thinking", "redacted_thinking", "tool_use"];
-
-/// The top-level request fields this provider writes: never taken from
-/// `ModelConfig::extra_body`, on any request.
-const EXTRA_BODY_RESERVED: &[&str] = &[
-    "model",
-    "max_tokens",
-    "stream",
-    "messages",
-    "system",
-    "tools",
-    "tool_choice",
-    "thinking",
-    "output_config",
-    "temperature",
-];
 
 /// Log `message` the first time `key` is seen in this stream.
 fn warn_once(warned: &mut HashSet<String>, key: String, message: impl FnOnce() -> String) {

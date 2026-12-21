@@ -1302,13 +1302,17 @@ pub struct ModelConfig {
     ///
     /// Sent by the Chat Completions, Responses (OpenAI and Azure) and
     /// Anthropic Messages providers. Gemini, Vertex and Bedrock do not send
-    /// it, and say so once in a `warn!`.
+    /// it, and say so once in a `warn!`. Any other [`StreamProvider`]
+    /// (a custom one, the mock) sees the field on the config and sends it
+    /// only if it chooses to.
+    ///
+    /// [`StreamProvider`]: crate::provider::StreamProvider
     ///
     /// **A field the provider writes itself is never taken from here**,
     /// whether or not it wrote it for this request, so a field it leaves out
     /// on purpose (`temperature` for a model that refuses it) cannot come
     /// back this way. Such an entry is not sent, with a `warn!` once per
-    /// key. The fields, per provider:
+    /// provider and key for the process. The fields, per provider:
     ///
     /// - Chat Completions: `model`, `stream`, `stream_options`, `messages`,
     ///   `max_tokens`, `max_completion_tokens`, `thinking`, `tools`,
@@ -1325,8 +1329,9 @@ pub struct ModelConfig {
     ///
     /// Everything else goes out as given, unchecked: a field the endpoint
     /// does not know may fail the request, and one that changes how the
-    /// model answers is yours to get right (a `tool_choice` that forces a
-    /// tool on every turn keeps the run going until its turn limit).
+    /// model answers is yours to get right (on Chat Completions or
+    /// Responses, a `tool_choice` that forces a tool on every turn keeps the
+    /// run going until its turn limit).
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
     /// OpenAI quirk flags. The Chat Completions provider (`OpenAiCompletions`)

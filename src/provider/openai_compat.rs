@@ -304,6 +304,10 @@ struct ToolCallBuffer {
 /// The top-level request fields this provider writes: never taken from
 /// `ModelConfig::extra_body`, on any request. Also `n`: the stream reader
 /// folds every choice into one message, so two completions would be merged.
+///
+/// A new top-level key written by `build_request_body` must be added here
+/// and to the list on `ModelConfig::extra_body` (`tests/extra_body_test.rs`
+/// fails otherwise).
 const EXTRA_BODY_RESERVED: &[&str] = &[
     "model",
     "stream",

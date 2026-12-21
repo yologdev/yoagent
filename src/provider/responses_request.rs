@@ -55,6 +55,10 @@ pub(crate) const INCLUDE_ENCRYPTED_REASONING: &str = "reasoning.encrypted_conten
 /// `ModelConfig::extra_body`, on any request. Also `previous_response_id`
 /// and `conversation`: the loop sends the whole history every turn, and
 /// server-side state on top of it would repeat that history.
+///
+/// A new top-level key written by `build_request_body` must be added here
+/// and to the list on `ModelConfig::extra_body` (`tests/extra_body_test.rs`
+/// fails otherwise).
 const EXTRA_BODY_RESERVED: &[&str] = &[
     "model",
     "stream",

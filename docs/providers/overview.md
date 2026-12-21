@@ -102,7 +102,7 @@ let config = ModelConfig::openai_compat(base_url, "some-model", "my-gateway", Op
 
 - **Who sends it:** the Chat Completions, Responses (OpenAI and Azure) and
   Anthropic Messages providers. Gemini, Vertex and Bedrock do not, and say so
-  once in a `warn!`.
+  once in a `warn!`. A custom `StreamProvider` sends it only if it chooses to.
 - **What it cannot set:** a field the provider writes itself (`model`,
   `messages`, `tools`, `temperature`, the max-tokens fields, `thinking`,
   `reasoning`, …; the full list per provider is on
@@ -110,7 +110,8 @@ let config = ModelConfig::openai_compat(base_url, "some-model", "my-gateway", Op
   field out of this request: it leaves `temperature` out for a model that
   refuses it, and that must not come back through here. Nor can it set a
   field the loop cannot work with (`n`, `previous_response_id`,
-  `conversation`). Such an entry is not sent, with a `warn!` once per key.
+  `conversation`). Such an entry is not sent, with a `warn!` once per provider and key
+  for the process.
 - Everything else is sent as given, unchecked.
 
 ## ProviderRegistry
