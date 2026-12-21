@@ -352,7 +352,7 @@ pub(crate) async fn parse_stream(
                                 let detail = candidate
                                     .finish_message
                                     .as_deref()
-                                    .map(|m| format!(": {m}"))
+                                    .map(|m| format!(": {}", redactor.redact(m)))
                                     .unwrap_or_default();
                                 warn!(
                                     "Gemini tool call failed (finishReason={}){}",

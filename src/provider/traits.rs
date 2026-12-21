@@ -285,29 +285,28 @@ pub(crate) struct Redactor {
 }
 
 impl Redactor {
-    /// The secrets of a request built from `config`: its API key (whole,
-    /// and each `:`-separated part — Bedrock's `access:secret[:token]`),
-    /// the value of every credential header in `ModelConfig::headers`
-    /// (whole, and the credential after a scheme such as `Bearer`), and the
-    /// base URL's path, query and userinfo pieces.
+    /// The secrets of a request built from `config`: its API key, the
+    /// value of every credential header in `ModelConfig::headers`
+    /// ([`is_provider_credential_name`]; whole, and the credential after a
+    /// scheme such as `Bearer`), and the credentials in the base URL (its
+    /// userinfo and key-named query parameters — never its path).
+    ///
+    /// [`is_provider_credential_name`]: crate::secrets::is_provider_credential_name
     pub(crate) fn for_config(config: &StreamConfig) -> Self {
         let mut values: Vec<&str> = vec![&config.api_key];
-        if config.api_key.contains(':') {
-            values.extend(config.api_key.split(':'));
-        }
         let mut base_url = "";
         if let Some(model) = &config.model_config {
-            base_url = model.base_url.trim_end_matches('/');
+            base_url = &model.base_url;
             values.extend(
                 model
                     .headers
                     .iter()
-                    .filter(|(name, _)| crate::secrets::is_credential_header_name(name))
+                    .filter(|(name, _)| crate::secrets::is_provider_credential_name(name))
                     .map(|(_, value)| value.as_str()),
             );
         }
         Self {
-            secrets: crate::secrets::UrlSecrets::of(base_url).with_values(values),
+            secrets: crate::secrets::UrlSecrets::of_provider_url(base_url).with_values(values),
         }
     }
 
@@ -1202,44 +1201,45 @@ mod tests {
         assert!(config_with("sys", vec![]).cache_session_key().is_some());
     }
 
-    /// What a request's `Redactor` replaces: the key (and each `:` part),
-    /// credential header values (and the credential after a scheme), and
-    /// the base URL's key-like pieces — nothing under eight characters, no
-    /// other header, and no word that merely follows "Bearer".
+    /// What a request's `Redactor` replaces: the key, credential header
+    /// values (and the credential after a scheme), and the base URL's
+    /// userinfo and key-named query values — nothing under eight
+    /// characters, no other header, no URL path segment or other query
+    /// value, and no word that merely follows "Bearer".
     #[test]
     fn a_redactor_replaces_only_the_requests_own_credentials() {
         let mut model = ModelConfig::custom(
             crate::provider::ApiProtocol::OpenAiCompletions,
             "gateway",
-            "https://gw.example/v1/tenant-key-12345678?api_key=query-key-12345678",
+            "https://user-name-1:pass-word-12@gw.example/openai/deployments/my-deployment-1\
+             ?api-version=2024-10-21&api_key=query-key-12345678",
             "some-model",
             "Some model",
         );
-        model
-            .headers
-            .insert("Authorization".into(), "Bearer header-secret-1".into());
-        model
-            .headers
-            .insert("X-Session-Id".into(), "session-secret-1".into());
-        model
-            .headers
-            .insert("X-Trace".into(), "trace-visible-1".into());
-        let mut config = StreamConfig::new(
-            "some-model",
-            "AKIDEXAMPLE1:aws-secret-key-1:aws-session-token-1",
-        );
+        for (name, value) in [
+            ("Authorization", "Bearer header-secret-1"),
+            ("X-Goog-Api-Key", "goog-secret-12"),
+            ("x-amz-security-token", "session-token-1"),
+            ("X-Trace", "trace-visible-1"),
+            ("x-portkey-provider", "anthropic"),
+            ("Helicone-Session-Name", "production-run"),
+            ("x-tokenizer", "cl100k_base"),
+        ] {
+            model.headers.insert(name.into(), value.into());
+        }
+        let mut config = StreamConfig::new("some-model", "  sk-secret-key-123  ");
         config.model_config = Some(model);
         let redactor = Redactor::for_config(&config);
 
         for secret in [
-            "AKIDEXAMPLE1:aws-secret-key-1:aws-session-token-1",
-            "aws-secret-key-1",
-            "aws-session-token-1",
+            "sk-secret-key-123",
             "Bearer header-secret-1",
             "header-secret-1",
-            "session-secret-1",
-            "tenant-key-12345678",
+            "goog-secret-12",
+            "session-token-1",
             "query-key-12345678",
+            "user-name-1",
+            "pass-word-12",
         ] {
             let got = redactor.redact(&format!("echo {secret} end"));
             assert_eq!(got, "echo [redacted] end", "{secret}");
@@ -1248,7 +1248,11 @@ mod tests {
             "trace-visible-1",
             "some-model",
             "using Bearer auth (i.e. Authorization: Bearer YOUR_KEY)",
-            "/v1/chat/completions",
+            "The deployment `my-deployment-1` under /openai/deployments was not found",
+            "api-version=2024-10-21 is not supported",
+            "anthropic.claude-x on api.anthropic.com",
+            "production-run",
+            "cl100k_base",
         ] {
             assert_eq!(redactor.redact(kept), kept);
         }
@@ -1258,6 +1262,44 @@ mod tests {
             let redactor = Redactor::for_config(&StreamConfig::new("m", key));
             let text = "max_tokens exceeds the latest test limit; EMPTY x 1234567";
             assert_eq!(redactor.redact(text), text, "{key:?}");
+        }
+    }
+
+    /// Which header and query names count as a credential's for a provider.
+    #[test]
+    fn provider_credential_names_end_in_a_credential_word() {
+        use crate::secrets::is_provider_credential_name as is;
+        for name in [
+            "Authorization",
+            "proxy-authorization",
+            "Cookie",
+            "x-api-key",
+            "api-key",
+            "API_KEY",
+            "key",
+            "x-goog-api-key",
+            "x-amz-security-token",
+            "x-portkey-api-key",
+            "helicone-auth",
+            "ocp-apim-subscription-key",
+            "client_secret",
+            "x-signature",
+        ] {
+            assert!(is(name), "{name}");
+        }
+        for name in [
+            "x-portkey-provider",
+            "x-portkey-trace-id",
+            "helicone-session-name",
+            "x-session-affinity",
+            "x-tokenizer",
+            "x-author",
+            "api-version",
+            "content-type",
+            "user-agent",
+            "x-keyboard",
+        ] {
+            assert!(!is(name), "{name}");
         }
     }
 

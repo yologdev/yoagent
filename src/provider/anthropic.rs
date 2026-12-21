@@ -131,7 +131,9 @@ impl StreamProvider for AnthropicProvider {
         let url = request_url(&config);
         debug!(
             "Anthropic request: model={}, url={}, oauth={}",
-            config.model, url, is_oauth
+            config.model,
+            redactor.redact(&url),
+            is_oauth
         );
         let client = super::http_client()?;
         let mut builder = client
@@ -244,7 +246,10 @@ impl StreamProvider for AnthropicProvider {
                                             StartedBlock::Skipped { key, reason } => {
                                                 skipped.insert(idx);
                                                 warn_once(&mut warned, key, || {
-                                                    format!("Anthropic: skipping content block {idx}: {reason}")
+                                                    format!(
+                                                        "Anthropic: skipping content block {idx}: {}",
+                                                        redactor.redact(&reason)
+                                                    )
                                                 });
                                             }
                                         }

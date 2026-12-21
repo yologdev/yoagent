@@ -63,6 +63,38 @@ impl UrlSecrets {
         Self(all)
     }
 
+    /// The credentials in a provider's base URL: its userinfo, and the value
+    /// of each query parameter whose name is a credential's
+    /// ([`is_provider_credential_name`]: `?api_key=…`, `?token=…`) — eight
+    /// characters or more, raw and percent-decoded. Never a path segment or
+    /// another parameter: a provider URL's path is ordinary words
+    /// (`deployments`, a project id, a region) that its errors quote back,
+    /// and `api-version=2024-10-21` is no secret.
+    pub(crate) fn of_provider_url(url: &str) -> Self {
+        let Ok(url) = reqwest::Url::parse(url) else {
+            return Self::default();
+        };
+        let mut pieces: Vec<String> = Vec::new();
+        if let Some(query) = url.query() {
+            for pair in query.split('&') {
+                if let Some((name, value)) = pair.split_once('=') {
+                    if is_provider_credential_name(&percent_decoded(name)) {
+                        pieces.push(value.to_owned());
+                        pieces.push(percent_decoded(value));
+                    }
+                }
+            }
+        }
+        for part in [Some(url.username()), url.password()].into_iter().flatten() {
+            pieces.push(part.to_owned());
+            pieces.push(percent_decoded(part));
+        }
+        pieces.retain(|piece| piece.chars().count() >= Self::MIN_PIECE);
+        pieces.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        pieces.dedup();
+        Self(pieces)
+    }
+
     /// These secrets plus `values` (credentials the caller set or an
     /// MCP `AuthorizationSource` handed out): each whole value and, after an
     /// auth scheme (`Bearer xyz`), its credential — pieces of 8 or more
@@ -134,11 +166,44 @@ pub(crate) fn is_credential_header(name: &reqwest::header::HeaderName) -> bool {
 }
 
 /// [`is_credential_header`] for a name as text, in any case.
-pub(crate) fn is_credential_header_name(name: &str) -> bool {
+fn is_credential_header_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.as_str();
     matches!(name, "authorization" | "proxy-authorization" | "cookie")
         || ["key", "token", "secret", "auth", "session"]
             .iter()
             .any(|part| name.contains(part))
+}
+
+/// Whether a provider request's header or query parameter `name` carries a
+/// credential: `authorization`, `proxy-authorization`, `cookie`, or a name
+/// whose last word (split at `-` and `_`) is `key`, `apikey`, `token`,
+/// `secret`, `auth`, `password`, `credential(s)` or `signature` —
+/// `x-api-key`, `x-goog-api-key`, `x-amz-security-token`, `api_key`.
+///
+/// Stricter than [`is_credential_header`], which matches those words
+/// anywhere in the name: MCP's caller sets few headers, while a gateway's
+/// routing headers (`x-portkey-provider: anthropic`, a session name) carry
+/// ordinary words that an error must be able to quote.
+pub(crate) fn is_provider_credential_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "authorization" | "proxy-authorization" | "cookie"
+    ) {
+        return true;
+    }
+    let last = name.rsplit(['-', '_']).next().unwrap_or("");
+    matches!(
+        last,
+        "key"
+            | "apikey"
+            | "token"
+            | "secret"
+            | "auth"
+            | "password"
+            | "credential"
+            | "credentials"
+            | "signature"
+    )
 }

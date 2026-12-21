@@ -258,6 +258,52 @@ async fn short_keys_and_ordinary_words_are_left_alone() {
     }
 }
 
+/// A provider URL's path and a gateway's routing headers are ordinary
+/// words: an error that quotes them stays readable, while a key in the
+/// query is replaced.
+#[tokio::test]
+async fn url_paths_and_routing_headers_stay_readable() {
+    logs();
+    let api = ApiProtocol::OpenAiCompletions;
+    let said = "The deployment my-deployment-name under /openai/deployments was not found \
+                for provider anthropic (trace trace-visible-1, api-version 2024-10-21); \
+                key query-key-12345678";
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(404).set_body_raw(
+            format!(r#"{{"error": {{"message": "{said}"}}}}"#),
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let mut config = config(api, &server.uri());
+    config.base_url = format!(
+        "{}/openai/deployments/my-deployment-name?api-version=2024-10-21&api_key=query-key-12345678",
+        server.uri()
+    );
+    config
+        .headers
+        .insert("x-portkey-provider".into(), "anthropic".into());
+    config
+        .headers
+        .insert("x-trace".into(), "trace-visible-1".into());
+    let mut stream = StreamConfig::new(config.id.clone(), key_for(api, "paths"));
+    stream.messages = vec![Message::user("hi")];
+    stream.model_config = Some(config);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let text = provider(api)
+        .stream(stream, tx, CancellationToken::new())
+        .await
+        .expect_err("404")
+        .to_string();
+    let kept = said.replace("query-key-12345678", "[redacted]");
+    assert!(text.contains(&kept), "{text}");
+    assert!(
+        !logs().contains("query-key-12345678"),
+        "the query key is in the logs"
+    );
+}
+
 /// One secret that begins another: the longer goes first, so no tail of it
 /// is left behind.
 #[tokio::test]
