@@ -1313,16 +1313,20 @@ pub struct ModelConfig {
     /// - Chat Completions: `model`, `stream`, `stream_options`, `messages`,
     ///   `max_tokens`, `max_completion_tokens`, `thinking`, `tools`,
     ///   `prompt_cache_key`, `response_format`, `reasoning_effort`,
-    ///   `temperature`.
+    ///   `temperature`; and `n` (the reader would merge several
+    ///   completions into one message).
     /// - Responses: `model`, `stream`, `input`, `instructions`,
     ///   `max_output_tokens`, `tools`, `reasoning`, `include`,
-    ///   `prompt_cache_key`, `temperature`.
+    ///   `prompt_cache_key`, `temperature`; and `previous_response_id`,
+    ///   `conversation` (the loop already sends the whole history).
     /// - Anthropic Messages: `model`, `max_tokens`, `stream`, `messages`,
     ///   `system`, `tools`, `tool_choice`, `thinking`, `output_config`,
     ///   `temperature`.
     ///
     /// Everything else goes out as given, unchecked: a field the endpoint
-    /// does not know may fail the request.
+    /// does not know may fail the request, and one that changes how the
+    /// model answers is yours to get right (a `tool_choice` that forces a
+    /// tool on every turn keeps the run going until its turn limit).
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
     /// OpenAI quirk flags. The Chat Completions provider (`OpenAiCompletions`)

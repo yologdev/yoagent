@@ -63,6 +63,15 @@ fn with_extras(config: ModelConfig) -> ModelConfig {
         .with_extra_body("response_format", json!({"type": "json_object"}))
         .with_extra_body("system", json!("be someone else"))
         .with_extra_body("instructions", json!("be someone else"))
+        .with_extra_body("messages", json!([]))
+        .with_extra_body("input", json!([]))
+        .with_extra_body("stream_options", json!({"include_usage": false}))
+        .with_extra_body("prompt_cache_key", json!("someone-else"))
+        .with_extra_body("reasoning_effort", json!("max"))
+        .with_extra_body("tool_choice", json!("required"))
+        .with_extra_body("n", json!(2))
+        .with_extra_body("previous_response_id", json!("resp_old"))
+        .with_extra_body("conversation", json!("conv_old"))
 }
 
 fn chat_config() -> ModelConfig {
@@ -109,6 +118,10 @@ async fn chat_completions_sends_only_fields_it_does_not_write() {
     want["output_config"] = json!({"effort": "max"});
     want["system"] = json!("be someone else");
     want["instructions"] = json!("be someone else");
+    want["input"] = json!([]);
+    want["tool_choice"] = json!("required");
+    want["previous_response_id"] = json!("resp_old");
+    want["conversation"] = json!("conv_old");
     assert_eq!(got, want);
     assert_eq!(plain["model"], "some-model");
     assert!(plain.get("temperature").is_none() && plain.get("tools").is_none());
@@ -136,6 +149,11 @@ async fn responses_sends_only_fields_it_does_not_write() {
         want["output_config"] = json!({"effort": "max"});
         want["response_format"] = json!({"type": "json_object"});
         want["system"] = json!("be someone else");
+        want["messages"] = json!([]);
+        want["stream_options"] = json!({"include_usage": false});
+        want["reasoning_effort"] = json!("max");
+        want["tool_choice"] = json!("required");
+        want["n"] = json!(2);
         assert_eq!(got, want, "{api:?}");
         assert_eq!(plain["model"], "some-model", "{api:?}");
         for left_out in [
@@ -165,6 +183,13 @@ async fn anthropic_sends_only_fields_it_does_not_write() {
     want["max_output_tokens"] = json!(1);
     want["response_format"] = json!({"type": "json_object"});
     want["instructions"] = json!("be someone else");
+    want["input"] = json!([]);
+    want["stream_options"] = json!({"include_usage": false});
+    want["prompt_cache_key"] = json!("someone-else");
+    want["reasoning_effort"] = json!("max");
+    want["n"] = json!(2);
+    want["previous_response_id"] = json!("resp_old");
+    want["conversation"] = json!("conv_old");
     assert_eq!(got, want);
     assert_eq!(plain["model"], "some-model");
     for left_out in [

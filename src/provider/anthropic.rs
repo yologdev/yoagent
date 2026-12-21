@@ -1070,7 +1070,6 @@ fn start_block(block: serde_json::Value) -> StartedBlock {
 
 const KNOWN_BLOCK_TYPES: &[&str] = &["text", "thinking", "redacted_thinking", "tool_use"];
 
-/// Log `message` the first time `key` is seen in this stream.
 /// The top-level request fields this provider writes: never taken from
 /// `ModelConfig::extra_body`, on any request.
 const EXTRA_BODY_RESERVED: &[&str] = &[
@@ -1086,6 +1085,7 @@ const EXTRA_BODY_RESERVED: &[&str] = &[
     "temperature",
 ];
 
+/// Log `message` the first time `key` is seen in this stream.
 fn warn_once(warned: &mut HashSet<String>, key: String, message: impl FnOnce() -> String) {
     if warned.insert(key) {
         warn!("{}", message());
