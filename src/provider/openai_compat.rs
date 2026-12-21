@@ -86,8 +86,8 @@ impl StreamProvider for OpenAiCompatProvider {
                                 Ok(c) => c,
                                 Err(e) => {
                                     debug!(
-                                        "Failed to parse OpenAI chunk {} data={}",
-                                        json_error_location(&e),
+                                        "Failed to parse OpenAI chunk: {} data={}",
+                                        redactor.redact(&e.to_string()),
                                         truncate_body(&redactor.redact(&msg.data))
                                     );
                                     continue;

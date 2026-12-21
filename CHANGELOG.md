@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **A provider's errors and logs no longer carry the request's own credentials.** A gateway or proxy may quote the request back in an error body — the `Authorization` header, the key, the URL — and that text went into the `ProviderError`, the turn's error message and `warn!` lines as received. Every provider (Anthropic, Chat Completions, Responses, Azure, Gemini, Vertex, Bedrock) now replaces the request's credentials with `[redacted]` in server text before it is returned or logged: the API key (and each part of Bedrock's `access:secret:token`, plus credentials read from the environment), the value of every credential header in `ModelConfig::headers` (and the credential after a scheme such as `Bearer`), and key-like pieces of the base URL. The rules are the ones the MCP HTTP transport already used, now shared: only values the request was configured with, eight characters or longer, longest first — so a placeholder key (`x`, `test`, `EMPTY`) rewrites nothing, and ordinary text about "Bearer auth" stays readable. How an error is classified does not change, and the public `ProviderError::classify*` / `classify_sse_error_event` functions return the text as given. Not a guarantee about text a server derives from a credential (a hash, a prefix, another encoding) (#487, contributed by @smohekey).
+
 ## 0.28.2 (2026-12-18)
 
 A host can add root certificates for the HTTPS clients the crate builds, a price table's limits reach gateway configs, and `search`'s `grep` fallback reads the usual regex operators as ripgrep does. No breaking change; one behaviour change: a Claude id from 4.7 on behind a prefix (`us.anthropic.…`, `anthropic/…`) given to a first-party constructor is no longer sent a temperature.

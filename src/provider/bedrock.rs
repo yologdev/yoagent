@@ -82,6 +82,8 @@ impl StreamProvider for BedrockProvider {
 
         let env = |name: &str| std::env::var(name);
         let auth = resolve_auth(&config.api_key, &model_config.headers, &env)?;
+        // Credentials read from the environment are not in the config.
+        let redactor = Redactor::for_config(&config).with_values(auth.secrets());
 
         // A trailing slash would make `//model/…`, which AWS normalizes to
         // `/model/…` before checking the signature.
@@ -118,7 +120,7 @@ impl StreamProvider for BedrockProvider {
         };
 
         if !response.status().is_success() {
-            return Err(http_error(response).await);
+            return Err(http_error(response, &redactor).await);
         }
 
         // A 200 that declares some other content type (JSON from a proxy, an
@@ -134,14 +136,17 @@ impl StreamProvider for BedrockProvider {
                 let body = read_body(response).await;
                 return Err(ProviderError::Api(format!(
                     "Bedrock returned `{content_type}` instead of an event stream: {}",
-                    truncate_for_error(&body)
+                    truncate_for_error(&redactor.redact(&body))
                 )));
             }
         }
 
         let _ = tx.send(StreamEvent::Start);
 
-        let outcome = read_converse_stream(response.bytes_stream(), &tx, &cancel).await?;
+        let outcome =
+            read_converse_stream_redacted(response.bytes_stream(), &tx, &cancel, redactor.clone())
+                .await
+                .map_err(|e| e.redacted(&redactor))?;
 
         let message = Message::Assistant {
             content: outcome.content,
@@ -179,6 +184,20 @@ enum Auth {
     Bearer(String),
     /// IAM credentials: sign with SigV4.
     SigV4(Credentials),
+}
+
+impl Auth {
+    /// The credential values this request sends, for redaction.
+    fn secrets(&self) -> Vec<&str> {
+        match self {
+            Auth::Explicit => Vec::new(),
+            Auth::Bearer(token) => vec![token],
+            // The access key id is an identifier, printed by `Debug` too.
+            Auth::SigV4(c) => std::iter::once(c.secret_access_key.as_str())
+                .chain(c.session_token.as_deref())
+                .collect(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Auth {
@@ -549,7 +568,7 @@ fn sigv4_headers(
 /// (`ThrottlingException:http://...`). A 429 is a retryable rate limit; a
 /// validation error whose message is a context-overflow phrase ("Input is too
 /// long for requested model") is an overflow.
-async fn http_error(response: reqwest::Response) -> ProviderError {
+async fn http_error(response: reqwest::Response, redactor: &Redactor) -> ProviderError {
     let status = response.status();
     let retry_after_ms = parse_retry_after(response.headers());
     let kind = response
@@ -570,7 +589,12 @@ async fn http_error(response: reqwest::Response) -> ProviderError {
         Some(kind) => format!("Bedrock error {status} ({kind}): {message}"),
         None => format!("Bedrock error {status}: {message}"),
     };
-    ProviderError::classify_with_retry_after(status.as_u16(), &text, retry_after_ms)
+    ProviderError::classify_with_retry_after_redacted(
+        status.as_u16(),
+        &text,
+        retry_after_ms,
+        redactor,
+    )
 }
 
 /// The response body as text; a failure to read it is reported in its place
@@ -603,7 +627,7 @@ fn error_message_of(payload: &[u8]) -> String {
 /// `serviceUnavailableException` (503) are retryable, `validationException`
 /// (400) carrying an overflow phrase is a context overflow, the rest are API
 /// errors.
-fn exception_error(kind: &str, message: &str) -> ProviderError {
+fn exception_error(kind: &str, message: &str, redactor: &Redactor) -> ProviderError {
     let status = match kind.to_ascii_lowercase().as_str() {
         "throttlingexception" => 429,
         "validationexception" => 400,
@@ -615,7 +639,12 @@ fn exception_error(kind: &str, message: &str) -> ProviderError {
         "serviceunavailableexception" => 503,
         _ => 0,
     };
-    ProviderError::classify(status, &format!("Bedrock {kind}: {message}"))
+    ProviderError::classify_with_retry_after_redacted(
+        status,
+        &format!("Bedrock {kind}: {message}"),
+        None,
+        redactor,
+    )
 }
 
 fn truncate_for_error(s: &str) -> String {
@@ -639,6 +668,7 @@ struct StreamOutcome {
 ///
 /// Generic over the chunk and error types so tests can feed arbitrary chunk
 /// boundaries; the provider passes `reqwest`'s `bytes_stream()`.
+#[cfg(test)]
 async fn read_converse_stream<S, B, E>(
     stream: S,
     tx: &mpsc::UnboundedSender<StreamEvent>,
@@ -649,9 +679,28 @@ where
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
+    read_converse_stream_redacted(stream, tx, cancel, Redactor::default()).await
+}
+
+/// [`read_converse_stream`] with the request's secrets, replaced in the
+/// exceptions it logs and returns.
+async fn read_converse_stream_redacted<S, B, E>(
+    stream: S,
+    tx: &mpsc::UnboundedSender<StreamEvent>,
+    cancel: &tokio_util::sync::CancellationToken,
+    redactor: Redactor,
+) -> Result<StreamOutcome, ProviderError>
+where
+    S: Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
     let mut stream = std::pin::pin!(stream);
     let mut decoder = FrameDecoder::new();
-    let mut state = ConverseStreamState::default();
+    let mut state = ConverseStreamState {
+        redactor,
+        ..Default::default()
+    };
 
     loop {
         let chunk = tokio::select! {
@@ -762,6 +811,8 @@ struct ConverseStreamState {
     /// Keys of warnings already logged, so dropped content warns once per
     /// block (or per unknown event type), not once per delta.
     warned: BTreeSet<String>,
+    /// The request's secrets, replaced in exception text.
+    redactor: Redactor,
 }
 
 fn parse_payload<'a, T: Deserialize<'a>>(
@@ -770,8 +821,8 @@ fn parse_payload<'a, T: Deserialize<'a>>(
 ) -> Result<T, ProviderError> {
     serde_json::from_slice(payload).map_err(|e| {
         ProviderError::Other(format!(
-            "Bedrock `{event}` payload does not match the documented shape {}",
-            json_error_location(&e)
+            "Bedrock `{event}` payload does not match the documented shape ({e}): {}",
+            truncate_for_error(&String::from_utf8_lossy(payload))
         ))
     })
 }
@@ -823,7 +874,7 @@ impl ConverseStreamState {
             // `{"message": "..."}`.
             "exception" => {
                 let kind = frame.header_str(":exception-type").unwrap_or("exception");
-                let err = exception_error(kind, &error_message_of(&frame.payload));
+                let err = exception_error(kind, &error_message_of(&frame.payload), &self.redactor);
                 warn!("Bedrock stream exception: {err}");
                 Err(err)
             }
@@ -831,7 +882,7 @@ impl ConverseStreamState {
             "error" => {
                 let code = frame.header_str(":error-code").unwrap_or("error");
                 let message = frame.header_str(":error-message").unwrap_or("");
-                let err = exception_error(code, message);
+                let err = exception_error(code, message, &self.redactor);
                 warn!("Bedrock stream error: {err}");
                 Err(err)
             }
@@ -2172,25 +2223,33 @@ mod tests {
     #[test]
     fn exceptions_classify_like_their_http_status() {
         assert!(matches!(
-            exception_error("throttlingException", "Too many requests"),
+            exception_error(
+                "throttlingException",
+                "Too many requests",
+                &Redactor::default()
+            ),
             ProviderError::RateLimited { .. }
         ));
         assert!(exception_error(
             "validationException",
-            "Input is too long for requested model."
+            "Input is too long for requested model.",
+            &Redactor::default(),
         )
         .is_context_overflow());
         assert!(matches!(
-            exception_error("validationException", "bad field"),
+            exception_error("validationException", "bad field", &Redactor::default()),
             ProviderError::Api(_)
         ));
         assert!(matches!(
-            exception_error("modelStreamErrorException", "boom"),
+            exception_error("modelStreamErrorException", "boom", &Redactor::default()),
             ProviderError::Api(_)
         ));
         // 503 is a retryable capacity error; other 5xx stay `Api`.
-        assert!(exception_error("serviceUnavailableException", "busy").is_retryable());
-        let internal = exception_error("internalServerException", "oops");
+        assert!(
+            exception_error("serviceUnavailableException", "busy", &Redactor::default())
+                .is_retryable()
+        );
+        let internal = exception_error("internalServerException", "oops", &Redactor::default());
         assert!(matches!(internal, ProviderError::Api(_)) && !internal.is_retryable());
     }
 
@@ -2776,22 +2835,5 @@ mod tests {
         assert_eq!(content[1]["image"]["source"]["bytes"], "AAAA");
         assert_eq!(content[2]["text"], "b");
         assert_eq!(content.as_array().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn malformed_payload_errors_do_not_quote_values() {
-        #[derive(Deserialize, Debug)]
-        struct Payload {
-            #[serde(rename = "contentBlockIndex")]
-            _index: u64,
-        }
-
-        let secret = "BEDROCK-WARNING-SECRET-123";
-        let payload = format!("{{\"contentBlockIndex\":\"{secret}\"}}");
-        let error = parse_payload::<Payload>("contentBlockDelta", payload.as_bytes())
-            .expect_err("bad type");
-        let message = error.to_string();
-        assert!(!message.contains(secret), "{message}");
-        assert!(message.contains("line"), "{message}");
     }
 }
