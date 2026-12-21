@@ -4,6 +4,11 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`ModelConfig::extra_body` / `with_extra_body(key, value)`: extra top-level request fields for a gateway's own options.** A gateway may take fields the crate has no setting for (a routing object, a data-policy flag). An entry added here is sent with every request built from the config by the Chat Completions, Responses (OpenAI and Azure) and Anthropic Messages providers. A field the provider writes itself is never taken from it — `model`, `messages`, `tools`, `temperature`, the max-tokens fields, `thinking`, `reasoning` and the rest of a fixed list per provider, on the field's rustdoc — whether or not the provider wrote it for that request, so a field it leaves out on purpose (`temperature` for a model that refuses it, `thinking` beside a forced tool) cannot come back this way; such an entry is not sent, with a `warn!` once per key. Gemini, Vertex and Bedrock do not send the field and `warn!` once. Empty by default, and not serialized when empty, so stored configs are unchanged (#486, contributed by @smohekey).
+- **The Anthropic provider sends no auth header for an empty key.** With an empty `api_key` and no `authorization` header of the caller's, it sent `x-api-key:` (or `authorization: Bearer ` with `AnthropicCompat::bearer_auth`) with an empty value; a caller who set `x-api-key` in `ModelConfig::headers` got that header twice. It now sends neither, as the Azure and Gemini providers already do, so a keyless local endpoint works. **Behaviour change:** against an endpoint that needs a key, the 401 now reports a missing header rather than an invalid key (#486, contributed by @smohekey).
+
 ## 0.28.2 (2026-12-18)
 
 A host can add root certificates for the HTTPS clients the crate builds, a price table's limits reach gateway configs, and `search`'s `grep` fallback reads the usual regex operators as ripgrep does. No breaking change; one behaviour change: a Claude id from 4.7 on behind a prefix (`us.anthropic.…`, `anthropic/…`) given to a first-party constructor is no longer sent a temperature.

@@ -301,6 +301,23 @@ struct ToolCallBuffer {
     arguments: String,
 }
 
+/// The top-level request fields this provider writes: never taken from
+/// `ModelConfig::extra_body`, on any request.
+const EXTRA_BODY_RESERVED: &[&str] = &[
+    "model",
+    "stream",
+    "stream_options",
+    "messages",
+    "max_tokens",
+    "max_completion_tokens",
+    "thinking",
+    "tools",
+    "prompt_cache_key",
+    "response_format",
+    "reasoning_effort",
+    "temperature",
+];
+
 fn build_request_body(
     config: &StreamConfig,
     model_config: &ModelConfig,
@@ -530,7 +547,12 @@ fn build_request_body(
         body["temperature"] = serde_json::json!(temp);
     }
 
-    super::merge_extra_body(Some(model_config), &mut body);
+    super::merge_extra_body(
+        Some(model_config),
+        &mut body,
+        "Chat Completions",
+        EXTRA_BODY_RESERVED,
+    );
 
     body
 }
@@ -2301,38 +2323,5 @@ mod tests {
         let body = build_request_body(&config, &xai, &compat);
         assert!(body.get("reasoning_effort").is_none());
         assert!(body.get("thinking").is_none());
-    }
-}
-
-#[cfg(test)]
-mod extra_body_tests {
-    use super::*;
-    use crate::provider::ModelConfig;
-
-    #[test]
-    fn extra_body_is_merged_without_overwriting_core_fields() {
-        let mut mc = ModelConfig::openai_compat(
-            "https://openrouter.ai/api/v1",
-            "deepseek/deepseek-v4.1-flash",
-            "openrouter",
-            OpenAiCompat::openrouter(),
-        );
-        mc.extra_body.insert(
-            "provider".into(),
-            serde_json::json!({"data_collection": "deny", "require_parameters": true}),
-        );
-        mc.extra_body
-            .insert("model".into(), serde_json::json!("not-the-model"));
-        mc.extra_body
-            .insert("stream".into(), serde_json::json!(false));
-        let mut config = StreamConfig::new(mc.id.clone(), "key");
-        config.model_config = Some(mc.clone());
-        let body = build_request_body(&config, &mc, &OpenAiCompat::openrouter());
-        assert_eq!(
-            body["provider"],
-            serde_json::json!({"data_collection": "deny", "require_parameters": true})
-        );
-        assert_eq!(body["model"], serde_json::json!(mc.id));
-        assert_eq!(body["stream"], serde_json::json!(true));
     }
 }

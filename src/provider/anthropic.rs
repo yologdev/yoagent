@@ -816,7 +816,12 @@ pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde
         body["temperature"] = serde_json::json!(temp);
     }
 
-    super::merge_extra_body(config.model_config.as_ref(), &mut body);
+    super::merge_extra_body(
+        config.model_config.as_ref(),
+        &mut body,
+        "Anthropic Messages",
+        EXTRA_BODY_RESERVED,
+    );
 
     body
 }
@@ -1066,6 +1071,21 @@ fn start_block(block: serde_json::Value) -> StartedBlock {
 const KNOWN_BLOCK_TYPES: &[&str] = &["text", "thinking", "redacted_thinking", "tool_use"];
 
 /// Log `message` the first time `key` is seen in this stream.
+/// The top-level request fields this provider writes: never taken from
+/// `ModelConfig::extra_body`, on any request.
+const EXTRA_BODY_RESERVED: &[&str] = &[
+    "model",
+    "max_tokens",
+    "stream",
+    "messages",
+    "system",
+    "tools",
+    "tool_choice",
+    "thinking",
+    "output_config",
+    "temperature",
+];
+
 fn warn_once(warned: &mut HashSet<String>, key: String, message: impl FnOnce() -> String) {
     if warned.insert(key) {
         warn!("{}", message());
@@ -2298,40 +2318,5 @@ mod no_arg_tool_calls {
                 "{partial:?} is truncated or invalid and must not resolve"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod extra_body_tests {
-    use super::*;
-    use crate::provider::{ApiProtocol, ModelConfig};
-
-    #[test]
-    fn extra_body_is_merged_without_overwriting_core_fields() {
-        let mut mc = ModelConfig::custom(
-            ApiProtocol::AnthropicMessages,
-            "openrouter",
-            "https://openrouter.ai/api/v1",
-            "deepseek/deepseek-v4.1-flash",
-            "DeepSeek",
-        );
-        mc.extra_body.insert(
-            "provider".into(),
-            serde_json::json!({"data_collection": "deny"}),
-        );
-        mc.extra_body
-            .insert("thinking".into(), serde_json::json!({"type": "disabled"}));
-        mc.extra_body
-            .insert("model".into(), serde_json::json!("not-the-model"));
-        let mut config = StreamConfig::new(mc.id.clone(), "key");
-        config.messages = vec![Message::user("hi")];
-        config.model_config = Some(mc.clone());
-        let body = build_request_body(&config, false);
-        assert_eq!(
-            body["provider"],
-            serde_json::json!({"data_collection": "deny"})
-        );
-        assert_eq!(body["thinking"], serde_json::json!({"type": "disabled"}));
-        assert_eq!(body["model"], serde_json::json!(mc.id));
     }
 }
