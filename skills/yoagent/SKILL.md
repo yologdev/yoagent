@@ -5,7 +5,7 @@ description: Use when building, extending or upgrading an agent on the yoagent R
 
 # yoagent: which feature for which job
 
-Written for **yoagent 0.28.2** (and yoagent-rutis 0.14.0); the recipes
+Written for **yoagent 0.28.3** (and yoagent-rutis 0.14.0); the recipes
 below are compiled by `tests/skill_test.rs`, line for line. Check what you
 build against: `cargo tree -p yoagent` or `Cargo.lock`. If you are on an
 older version, read [What changed](#what-changed) first.
@@ -61,6 +61,8 @@ Before writing loop code of your own, find the hook below.
 | read a model's context window and max output | `ModelLimits::of(provider, id)` (bundled; no prices needed) | `docs/concepts/pricing.md#limits` |
 | give a gateway config its model's limits | `config.with_limits_from(&table)` after `with_prices(&table)` (the table must state `context_window` + `max_output`; lower `max_tokens` after the call) | `docs/concepts/pricing.md#re-pricing-a-config` |
 | reach HTTPS from an image without CA certificates, or behind a private CA | `yoagent::tls::add_root_certificates(pem)?` once at startup (native; PEM certificates only) | `docs/providers/overview.md#root-certificates` |
+| send a gateway's own request field (a routing object, a data-policy flag) | `config.with_extra_body("provider", json!({…}))`; sent by Chat Completions, Responses/Azure and Anthropic, never over a field the provider writes itself (`thinking`, `temperature`, `tools`, …), ignored with a warning by Gemini, Vertex and Bedrock | `docs/providers/overview.md#extra-request-fields` |
+| keep reasoning across turns on a gateway's Responses API that returns it without `encrypted_content` | `config.with_reasoning_item_replay(true)` (opt-in; not for OpenAI or Azure themselves, where `with_encrypted_reasoning(true)` is the setting) | `docs/providers/openai-responses.md#whole-reasoning-items-gateways` |
 | keep API keys from processes it starts | MCP stdio: `StdioOptions::new().env_remove_all(provider::api_key_variables())` (unset, not `""`); elsewhere unset or blank each of `provider::api_key_variables()` | `docs/providers/overview.md` |
 | record runs to a git repo (GASP) | `gasp::GaspRecorder` + `recording_sender` (feature `gasp`, native) | `docs/concepts/gasp.md` |
 | test without a network | `MockProvider` + `Agent::from_provider` | `docs/guides/testing.md` |
@@ -302,6 +304,18 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
+- **0.28.3** — provider errors and logs no longer carry the request's
+  own credentials: where a server quotes the API key, a credential
+  header's value, or the base URL's userinfo or a key-named query value
+  (`?api_key=…`), the text reads
+  `[redacted]` (configured values of 8+ characters only; classification
+  unchanged), so do not look for the key in an error.
+  `ModelConfig::with_extra_body(key, value)` adds a top-level request
+  field for a gateway's own options; it never replaces or re-adds a field
+  the provider writes itself.
+  `ModelConfig::with_reasoning_item_replay(true)` keeps
+  whole reasoning items for gateway Responses APIs (opt-in, unverified
+  live). The Anthropic provider sends no auth header for an empty key.
 - **0.28.2** — `yoagent::tls::add_root_certificates(pem)` adds root
   certificates to every HTTPS client the crate builds afterwards
   (providers, decision models, MCP, price fetches, OpenAPI), beside the
