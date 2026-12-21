@@ -485,6 +485,41 @@ pub struct OpenAiCompat {
     /// and Azure providers.
     #[serde(default)]
     pub encrypted_reasoning: bool,
+    /// Responses API only: keep each reasoning output item whole, as the
+    /// server sent it — its plain `content` / `summary`, a `signature`, any
+    /// `encrypted_content` — and send it back in place on later requests.
+    /// For an endpoint that expects reasoning items echoed and returns them
+    /// without `encrypted_content` (some gateways' Responses APIs).
+    ///
+    /// Off by default, and not yet verified against a live endpoint. An
+    /// item is sent back only to the endpoint and model that produced it:
+    /// after a model switch, or with this off, it stays out of the request.
+    /// Separate from [`encrypted_reasoning`](Self::encrypted_reasoning),
+    /// which asks OpenAI for encrypted reasoning and replays only that;
+    /// this asks the server for nothing. With it on, each reasoning item is
+    /// part of every later request, so requests grow with the reasoning.
+    ///
+    /// Things to know:
+    /// - "The endpoint" is the base URL's scheme, host, port and path;
+    ///   "the model" is the id as written. Change either and the reasoning
+    ///   stored so far is no longer sent (each skip is a `debug!` line).
+    /// - With both settings on, `include` is still sent but only whole
+    ///   items are replayed.
+    /// - Not for OpenAI's or Azure's own API: there a reasoning item is
+    ///   kept even when the item after it came without an id, which OpenAI
+    ///   rejects on every later request. Use `encrypted_reasoning` there.
+    /// - "As the server sent it" has two exceptions: `type` is always
+    ///   `reasoning`, and fields named `call_ids`, `message_id` or
+    ///   `yoagent_origin` are this crate's and are not sent back.
+    /// - History written with this on should not be replayed by a yoagent
+    ///   from before this setting existed with `encrypted_reasoning` on: it
+    ///   does not know the origin mark and would send a gateway's item to
+    ///   OpenAI.
+    ///
+    /// Set it with
+    /// [`ModelConfig::with_reasoning_item_replay`](crate::provider::ModelConfig::with_reasoning_item_replay).
+    #[serde(default)]
+    pub replays_reasoning_items: bool,
     /// The highest reasoning-effort rung the model accepts; see
     /// [`ReasoningEffortCeiling`]. Defaults to `High`.
     ///
@@ -492,7 +527,8 @@ pub struct OpenAiCompat {
     /// [`supports_reasoning_effort`](Self::supports_reasoning_effort) is set)
     /// **and** by the OpenAI Responses and Azure OpenAI providers, which take
     /// it from `ModelConfig::compat` and otherwise read only
-    /// [`encrypted_reasoning`](Self::encrypted_reasoning). Not
+    /// [`encrypted_reasoning`](Self::encrypted_reasoning) and
+    /// [`replays_reasoning_items`](Self::replays_reasoning_items). Not
     /// read on the DeepSeek ladder
     /// ([`supports_thinking_control`](Self::supports_thinking_control)), which
     /// has its own `low`/`high`/`max` mapping.
@@ -515,6 +551,7 @@ impl Default for OpenAiCompat {
             supports_prompt_cache_key: false,
             replays_reasoning_content: false,
             encrypted_reasoning: false,
+            replays_reasoning_items: false,
             max_reasoning_effort: ReasoningEffortCeiling::High,
         }
     }
@@ -1335,11 +1372,13 @@ pub struct ModelConfig {
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
     /// OpenAI quirk flags. The Chat Completions provider (`OpenAiCompletions`)
-    /// reads all of them except [`OpenAiCompat::encrypted_reasoning`]; the
-    /// OpenAI Responses and Azure OpenAI providers read only
+    /// reads all of them except [`OpenAiCompat::encrypted_reasoning`] and
+    /// [`OpenAiCompat::replays_reasoning_items`]; the OpenAI Responses and
+    /// Azure OpenAI providers read only
     /// [`OpenAiCompat::max_reasoning_effort`] (the reasoning-effort ceiling)
-    /// and [`OpenAiCompat::encrypted_reasoning`], and ignore the rest. `None` means `OpenAiCompat::default()`
-    /// on Chat Completions and a `high` ceiling on Responses/Azure.
+    /// and those two, and ignore the rest. `None` means
+    /// `OpenAiCompat::default()` on Chat Completions and a `high` ceiling on
+    /// Responses/Azure.
     #[serde(default)]
     pub compat: Option<OpenAiCompat>,
     /// Anthropic Messages quirk flags (only for AnthropicMessages protocol).
@@ -1550,6 +1589,17 @@ impl ModelConfig {
     /// ```
     pub fn takes_sampling_params(id: &str) -> bool {
         takes_sampling_params(id)
+    }
+
+    /// Turn [`OpenAiCompat::replays_reasoning_items`] on or off (Responses
+    /// API): keep each reasoning item whole and send it back, to the
+    /// endpoint and model that produced it, on later requests. Off by
+    /// default, and not yet verified against a live endpoint.
+    pub fn with_reasoning_item_replay(mut self, on: bool) -> Self {
+        self.compat
+            .get_or_insert_with(OpenAiCompat::default)
+            .replays_reasoning_items = on;
+        self
     }
 
     /// Turn [`OpenAiCompat::encrypted_reasoning`] on or off (OpenAI
@@ -2882,7 +2932,8 @@ impl ModelConfig {
     /// (`ThinkingLevel::Off` always omits it). For a model with a higher
     /// ceiling, set `compat` to an [`OpenAiCompat`] carrying
     /// [`max_reasoning_effort`](OpenAiCompat::max_reasoning_effort) — the
-    /// Responses provider reads that field and `encrypted_reasoning`, and
+    /// Responses provider reads that field, `encrypted_reasoning` and
+    /// `replays_reasoning_items`, and
     /// ignores the rest.
     ///
     /// **`reasoning` is inferred from the id.** It is `false` for OpenAI's

@@ -83,8 +83,8 @@ context-tier selection still uses the full prompt size.
 `ThinkingLevel` becomes `reasoning.effort`. How high it goes is the model's
 declared capability, read from `ModelConfig::compat`:
 `OpenAiCompat::max_reasoning_effort` (`High` / `XHigh` / `Max`). This provider
-reads that field and `encrypted_reasoning` (see below), and ignores the rest of
-`OpenAiCompat`.
+reads that field, `encrypted_reasoning` and `replays_reasoning_items` (both
+below), and ignores the rest of `OpenAiCompat`.
 
 `ThinkingLevel::Off` omits `reasoning` entirely, on every model. That runs a
 reasoning model at its default effort (`medium` on most OpenAI models), not
@@ -172,6 +172,43 @@ whole history on every request and never uses `previous_response_id`, which is
 the stateless pattern the encrypted content exists for; OpenAI returns
 `encrypted_content` by default only in stateless mode (`store: false`, or Zero
 Data Retention) and otherwise on this `include`.
+
+## Whole reasoning items (gateways)
+
+**Opt-in, off by default, and not yet verified against a live endpoint.** Some
+gateways' Responses APIs return reasoning items without `encrypted_content` (a
+plain `content`, a `signature`) and expect each one echoed on later requests.
+The encrypted replay above keeps only OpenAI's form, so those items are
+dropped. Turn whole-item replay on per config:
+
+```rust
+let config = ModelConfig::custom(
+    ApiProtocol::OpenAiResponses,
+    "my-gateway",
+    "https://gateway.example/api/v1",
+    "vendor/model",
+    "Vendor model",
+)
+.with_reasoning_item_replay(true);
+```
+
+Each finished reasoning item is then stored as the server sent it and sent
+back in place on later requests, including before an output item that came
+without an id. Nothing extra is requested from the server.
+
+- **Only where it came from.** An item goes back only to the endpoint (the
+  base URL's scheme, host, port and path) and model id that produced it. After
+  a model switch, a changed base URL or with the setting off it is left out;
+  each skip is a `debug!` line. Nor does it reach OpenAI through the encrypted
+  replay above, and OpenAI's own encrypted items are not sent to such an
+  endpoint.
+- **Not for OpenAI's or Azure's own API.** There a reasoning item is kept even
+  when the item after it has no id, which OpenAI rejects on every later
+  request. Use `with_encrypted_reasoning` there.
+- **Requests grow.** Every reasoning item is part of each later request.
+- **Older versions.** History written with this on should not be replayed by a
+  yoagent from before this setting existed with `encrypted_reasoning` on: it
+  does not know the origin mark.
 
 ## Prompt caching
 
