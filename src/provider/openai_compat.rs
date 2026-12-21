@@ -302,7 +302,8 @@ struct ToolCallBuffer {
 }
 
 /// The top-level request fields this provider writes: never taken from
-/// `ModelConfig::extra_body`, on any request.
+/// `ModelConfig::extra_body`, on any request. Also `n`: the stream reader
+/// folds every choice into one message, so two completions would be merged.
 const EXTRA_BODY_RESERVED: &[&str] = &[
     "model",
     "stream",
@@ -316,6 +317,7 @@ const EXTRA_BODY_RESERVED: &[&str] = &[
     "response_format",
     "reasoning_effort",
     "temperature",
+    "n",
 ];
 
 fn build_request_body(

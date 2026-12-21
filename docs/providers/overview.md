@@ -108,8 +108,9 @@ let config = ModelConfig::openai_compat(base_url, "some-model", "my-gateway", Op
   `reasoning`, …; the full list per provider is on
   `ModelConfig::extra_body`). This holds even when the provider left the
   field out of this request: it leaves `temperature` out for a model that
-  refuses it, and that must not come back through here. Such an entry is not
-  sent, with a `warn!` once per key.
+  refuses it, and that must not come back through here. Nor can it set a
+  field the loop cannot work with (`n`, `previous_response_id`,
+  `conversation`). Such an entry is not sent, with a `warn!` once per key.
 - Everything else is sent as given, unchecked.
 
 ## ProviderRegistry

@@ -51,11 +51,10 @@ use tracing::{debug, warn};
 /// The `include` value that asks for encrypted reasoning.
 pub(crate) const INCLUDE_ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
 
-/// Build the Responses request body. `protocol` is the API the request goes
-/// to: only encrypted reasoning that came from that same protocol is
-/// replayed (OpenAI's and Azure's are separate services).
 /// The top-level request fields this builder writes: never taken from
-/// `ModelConfig::extra_body`, on any request.
+/// `ModelConfig::extra_body`, on any request. Also `previous_response_id`
+/// and `conversation`: the loop sends the whole history every turn, and
+/// server-side state on top of it would repeat that history.
 const EXTRA_BODY_RESERVED: &[&str] = &[
     "model",
     "stream",
@@ -67,8 +66,13 @@ const EXTRA_BODY_RESERVED: &[&str] = &[
     "include",
     "prompt_cache_key",
     "temperature",
+    "previous_response_id",
+    "conversation",
 ];
 
+/// Build the Responses request body. `protocol` is the API the request goes
+/// to: only encrypted reasoning that came from that same protocol is
+/// replayed (OpenAI's and Azure's are separate services).
 pub(crate) fn build_request_body(config: &StreamConfig, protocol: ApiProtocol) -> Value {
     // The effort capability comes from `ModelConfig::compat` (see
     // `OpenAiCompat::max_reasoning_effort`); `None` means a `high` ceiling.
