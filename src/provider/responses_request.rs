@@ -331,19 +331,30 @@ fn release_reasoning(pending: &mut Vec<Value>, paired: bool, input: &mut Vec<Val
 }
 
 /// Where a reasoning item kept whole comes from, and the only place it is
-/// sent back to: the endpoint's origin (scheme, host, port — never the path
-/// or query, which may hold a key) and the model id. `None` unless
-/// [`OpenAiCompat::replays_reasoning_items`] is on.
+/// sent back to: the endpoint's scheme, host and port, a digest of its path
+/// (deployments on one host differ by path; the path itself may hold a key,
+/// and this is stored in the history), and the model id. The query is left
+/// out. `None` — no whole-item replay — unless
+/// [`OpenAiCompat::replays_reasoning_items`] is on and the base URL parses
+/// to a real origin.
 pub(crate) fn reasoning_origin(config: &StreamConfig) -> Option<String> {
+    use sha2::Digest;
     let model = config.model_config.as_ref()?;
     if !model.compat.as_ref()?.replays_reasoning_items {
         return None;
     }
-    let endpoint = match reqwest::Url::parse(&model.base_url) {
-        Ok(url) => url.origin().ascii_serialization(),
-        Err(_) => model.base_url.clone(),
-    };
-    Some(format!("{endpoint} {}", config.model))
+    let url = reqwest::Url::parse(&model.base_url).ok()?;
+    let origin = url.origin();
+    if !origin.is_tuple() {
+        return None;
+    }
+    let path = sha2::Sha256::digest(url.path().trim_end_matches('/').as_bytes());
+    let path: String = path.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Some(format!(
+        "{}#{path} {}",
+        origin.ascii_serialization(),
+        config.model
+    ))
 }
 
 /// A stored reasoning item read back for replay.

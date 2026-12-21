@@ -699,6 +699,15 @@ impl ResponsesStreamState {
             stored.insert("type".into(), serde_json::json!("reasoning"));
             stored.insert(ORIGIN_KEY.into(), serde_json::json!(origin));
             serde_json::Value::Object(stored)
+        } else if self.replay_origin.is_some() {
+            // Whole-item mode keeps whole items only: one that did not
+            // arrive as an object is never stored in the three-field form,
+            // which would let it reach OpenAI's encrypted replay later.
+            debug!(
+                "{}: reasoning item that is not a JSON object; it will not be replayed",
+                self.label
+            );
+            return;
         } else {
             let (Some(encrypted), Some(id)) = (encrypted, item.id) else {
                 debug!(
@@ -1375,9 +1384,6 @@ mod tests {
         assert_eq!(input[1], item, "{input:?}");
     }
 
-    /// A completed response without usage reports zero tokens (and warns
-    /// with `usage_missing`, not asserted: log capture is racy in the shared
-    /// unit-test binary); with usage, the usage is read.
     /// A Responses endpoint with whole-item reasoning replay switched on.
     fn replay_model(id: &str) -> crate::provider::ModelConfig {
         let mut mc = crate::provider::ModelConfig::custom(
@@ -1444,7 +1450,15 @@ mod tests {
     fn a_whole_reasoning_item_is_replayed_only_where_it_came_from() {
         let (content, _, _) = stream_with_reasoning_replay(&plain_reasoning_then_message());
         let stored_item = stored(&content, 0).expect("stored");
-        assert_eq!(stored_item[ORIGIN_KEY], "https://gw.example some/model");
+        let origin = stored_item[ORIGIN_KEY].as_str().unwrap();
+        // Scheme, host and port as text, the path only as a digest, the
+        // query not at all, then the model.
+        assert!(origin.starts_with("https://gw.example#"), "{origin}");
+        assert!(origin.ends_with(" some/model"), "{origin}");
+        assert!(
+            !origin.contains("api/v1") && !origin.contains("not-part"),
+            "{origin}"
+        );
 
         let same = request_after(content.clone(), replay_model("some/model"));
         assert_eq!(reasoning_items(&same).len(), 1);
@@ -1460,6 +1474,12 @@ mod tests {
         elsewhere.base_url = "https://other.example/api/v1".into();
         let elsewhere = request_after(content.clone(), elsewhere);
         assert!(reasoning_items(&elsewhere).is_empty(), "{elsewhere}");
+
+        // Another deployment on the same host (the path differs).
+        let mut tenant = replay_model("some/model");
+        tenant.base_url = "https://gw.example/tenant-b/v1".into();
+        let tenant = request_after(content.clone(), tenant);
+        assert!(reasoning_items(&tenant).is_empty(), "{tenant}");
 
         let off = replay_model("some/model").with_reasoning_item_replay(false);
         let off = request_after(content.clone(), off);
@@ -1505,9 +1525,11 @@ mod tests {
     /// never a panic.
     #[test]
     fn a_reasoning_item_that_is_not_an_object_is_not_kept() {
+        // An array reads as the item struct field by field: this one has
+        // an id and encrypted content, enough for the three-field form.
         let odd = serde_json::json!({
             "type": "response.output_item.done", "output_index": 0,
-            "item": ["reasoning", "rs_odd"]
+            "item": ["reasoning", "rs_odd", null, null, null, [], [], "blob"]
         });
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut config = crate::provider::StreamConfig::new("some/model", "key");
@@ -1530,6 +1552,42 @@ mod tests {
             )),
             "{content:?}"
         );
+    }
+
+    /// An item that is not replayed leaves the items after it without their
+    /// ids: an id is only sent beside the reasoning it was paired with.
+    #[test]
+    fn items_after_reasoning_that_is_not_replayed_get_no_id() {
+        let events = [
+            serde_json::json!({
+                "type": "response.output_item.done", "output_index": 0,
+                "item": {"type": "reasoning", "id": "rs_plain", "summary": [],
+                         "content": [{"type": "reasoning_text", "text": "Think"}]}
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done", "output_index": 1,
+                "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                         "name": "read_file", "arguments": "{}"}
+            }),
+            completed(),
+        ];
+        let (content, _, _) = stream_with_reasoning_replay(&events);
+        let call = |body: &serde_json::Value| {
+            body["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["type"] == "function_call")
+                .cloned()
+                .expect("the call is sent")
+        };
+        let same = request_after(content.clone(), replay_model("some/model"));
+        assert_eq!(reasoning_items(&same).len(), 1);
+        assert_eq!(call(&same)["id"], "fc_1");
+
+        let other = request_after(content, replay_model("other/model"));
+        assert!(reasoning_items(&other).is_empty(), "{other}");
+        assert!(call(&other).get("id").is_none(), "{other}");
     }
 
     /// Without whole-item replay a finished item's `content` text is not
@@ -1695,6 +1753,9 @@ mod tests {
         assert!(input[call_index].get("id").is_none(), "{input:?}");
     }
 
+    /// A completed response without usage reports zero tokens (and warns
+    /// with `usage_missing`, not asserted: log capture is racy in the shared
+    /// unit-test binary); with usage, the usage is read.
     #[test]
     fn a_response_without_usage_reports_zero() {
         let done = serde_json::json!({"type": "response.completed",
