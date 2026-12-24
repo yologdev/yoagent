@@ -384,9 +384,11 @@ impl ProviderError {
         //
         // 529 (Anthropic "overloaded") and 503 ("service unavailable") mean
         // the provider is out of capacity for now: back off and retry, like a
-        // rate limit. Other 5xx stay `Api` — a server bug that fails the same
-        // way every time should not be re-sent.
-        if matches!(status, 429 | 503 | 529) {
+        // rate limit. So do 502 and 504: a proxy in front of the model could
+        // not reach it or gave up waiting, which says nothing about the
+        // request (#495). Other 5xx stay `Api` — a server bug that fails the
+        // same way every time should not be re-sent.
+        if matches!(status, 429 | 502 | 503 | 504 | 529) {
             // `RateLimited` has no message: keep the server's explanation
             // ("Overloaded", "model is loading") in the log, redacted.
             let message = redactor.redact(message);
@@ -610,12 +612,13 @@ fn is_rate_limit_payload(message: &str) -> bool {
                 Some(serde_json::Value::String(s)) => {
                     RATE_LIMIT_CODES.contains(&s.to_ascii_lowercase().as_str())
                 }
-                // A numeric overload code (Gemini `{"code":503,…}`, OpenRouter
-                // `{"code":503|529,…}`). 429 is deliberately not read: Gemini's
+                // A numeric overload or gateway code (Gemini `{"code":503,…}`,
+                // OpenRouter `{"code":502|503|504|529,…}`), the HTTP statuses
+                // retried above. 429 is deliberately not read: Gemini's
                 // in-stream 429 (`RESOURCE_EXHAUSTED`) is often an exhausted
                 // quota, kept as `Api` so its message survives.
                 Some(serde_json::Value::Number(n)) if *key == "code" => {
-                    matches!(n.as_u64(), Some(503 | 529))
+                    matches!(n.as_u64(), Some(502 | 503 | 504 | 529))
                 }
                 _ => false,
             })
@@ -907,8 +910,8 @@ mod tests {
     }
 
     #[test]
-    fn overloaded_and_unavailable_are_retried_other_5xx_are_not() {
-        for status in [529, 503] {
+    fn overloaded_and_gateway_errors_are_retried_other_5xx_are_not() {
+        for status in [529, 503, 502, 504] {
             let err = ProviderError::classify_with_retry_after(status, "Overloaded", Some(1500));
             assert!(
                 matches!(
@@ -921,7 +924,14 @@ mod tests {
             );
             assert!(err.is_retryable());
         }
-        for status in [500, 502, 504] {
+        // An empty body, as a proxy sends it, is retried too.
+        for status in [502, 504] {
+            assert!(
+                ProviderError::classify(status, "").is_retryable(),
+                "{status}"
+            );
+        }
+        for status in [500, 501, 505] {
             let err = ProviderError::classify(status, "Internal server error");
             assert!(matches!(err, ProviderError::Api(_)), "{status}: {err:?}");
             assert!(!err.is_retryable());

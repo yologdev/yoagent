@@ -47,10 +47,10 @@ pub struct OpenAiCompat {
 | Provider | Constructor | Key Differences |
 |----------|-------------|-----------------|
 | OpenAI | `OpenAiCompat::openai()` | `developer` role, `max_completion_tokens`, `store`, `reasoning_effort` |
-| xAI (Grok) | `OpenAiCompat::xai()` | `reasoning` field for thinking (not `reasoning_content`); effort ceiling `xhigh` |
+| xAI (Grok) | `OpenAiCompat::xai()` | Effort ceiling `xhigh` |
 | Groq | `OpenAiCompat::groq()` | Standard defaults |
 | Cerebras | `OpenAiCompat::cerebras()` | Standard defaults |
-| OpenRouter | `OpenAiCompat::openrouter()` | `max_completion_tokens` |
+| OpenRouter | `OpenAiCompat::openrouter()` | `max_completion_tokens`, `reasoning_effort`; effort ceiling `max` |
 | Mistral | `OpenAiCompat::mistral()` | `max_tokens` field |
 | DeepSeek | `OpenAiCompat::deepseek()` | `max_tokens`, `thinking`, `reasoning_effort`, 1M context window |
 | MiniMax | `OpenAiCompat::minimax()` | Standard defaults, 1M context window |
@@ -140,11 +140,12 @@ as `high` there too and only `Max` selects DeepSeek's `max` rung.
 The OpenAI Responses and Azure OpenAI providers apply the same ceiling
 columns, read from `ModelConfig::compat`.
 
-The `ThinkingFormat` enum controls how reasoning content is parsed from streams:
-
-- `ThinkingFormat::OpenAi` — Uses `reasoning_content` field (DeepSeek, default)
-- `ThinkingFormat::Xai` — Uses `reasoning` field (Grok)
-- `ThinkingFormat::Qwen` — Uses `reasoning_content` field (Qwen)
+Streamed reasoning text is read the same way for every preset, from the first
+of these a chunk carries: `delta.reasoning_content` (DeepSeek, Qwen),
+`delta.reasoning` (xAI, OpenRouter), then the `reasoning.text` entries of
+`delta.reasoning_details` (OpenRouter). A server that sends the same text in
+two of them is read once. `ThinkingFormat` no longer selects the field; it is
+kept so stored configs still load.
 
 ## Local Servers (LM Studio, Ollama, llama.cpp, vLLM)
 

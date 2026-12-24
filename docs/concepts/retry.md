@@ -1,6 +1,6 @@
 # Retry with Backoff
 
-When an LLM provider returns a transient error — a rate limit (HTTP 429), an overload (503, 529) or a network failure — yoagent automatically retries with exponential backoff and jitter. No configuration required; it works out of the box.
+When an LLM provider returns a transient error — a rate limit (HTTP 429), an overload or gateway error (502, 503, 504, 529) or a network failure — yoagent automatically retries with exponential backoff and jitter. No configuration required; it works out of the box.
 
 ## How it works
 
@@ -21,17 +21,19 @@ Request → Error? → Retryable? → Wait (backoff + jitter) → Retry → ...
 
 | Error Type | Retried? | Why |
 |------------|----------|-----|
-| `RateLimited` (429, and 503 / 529 overloaded) | ✅ Yes | Temporary — provider will accept requests again soon |
+| `RateLimited` (429, 503 / 529 overloaded, 502 / 504 gateway errors) | ✅ Yes | Temporary — provider will accept requests again soon |
 | `Network` | ✅ Yes | Transient — connection resets, timeouts, DNS failures |
 | `Auth` (401/403) | ❌ No | Permanent — wrong API key won't fix itself |
-| `Api` (400, 500, 502, …) | ❌ No | Permanent — a bad request or a server bug fails the same way again |
+| `Api` (400, 500, …) | ❌ No | Permanent — a bad request or a server bug fails the same way again |
 | `Cancelled` | ❌ No | User-initiated — respect the cancellation |
 
 HTTP 503 ("service unavailable") and 529 (Anthropic's "overloaded") are
 `RateLimited` too: the provider is out of capacity for now, and any
-`Retry-After` it sends is honoured. An in-stream overload is retried the same
+`Retry-After` it sends is honoured. So are 502 ("bad gateway") and 504
+("gateway timeout"): a proxy in front of the model could not reach it, which
+says nothing about the request. An in-stream overload is retried the same
 way: Anthropic's `overloaded_error`, a `status` of `UNAVAILABLE`, or a numeric
-`code` of 503 / 529. Other 5xx responses stay `Api`. `RateLimited` carries no
+`code` of 502 / 503 / 504 / 529. Other 5xx responses stay `Api`. `RateLimited` carries no
 message, so the server's explanation is logged at `WARN` when the error is
 classified.
 

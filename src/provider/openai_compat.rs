@@ -6,7 +6,7 @@
 //!
 //! Behavioral differences are handled via `OpenAiCompat` flags in ModelConfig.
 
-use super::model::{MaxTokensField, ModelConfig, OpenAiCompat, ThinkingFormat};
+use super::model::{MaxTokensField, ModelConfig, OpenAiCompat};
 use super::tool_args::finalize_tool_arguments;
 use super::traits::*;
 use crate::types::*;
@@ -115,11 +115,8 @@ impl StreamProvider for OpenAiCompatProvider {
                                 let delta = &choice.delta;
 
                                 // Handle reasoning/thinking content
-                                let reasoning = match compat.thinking_format {
-                                    ThinkingFormat::Xai => delta.reasoning.as_deref(),
-                                    _ => delta.reasoning_content.as_deref(),
-                                };
-                                if let Some(reasoning_text) = reasoning {
+                                let reasoning = delta.reasoning_text();
+                                if let Some(reasoning_text) = reasoning.as_deref() {
                                     // Find or create thinking block
                                     let thinking_idx = content.iter().position(|c| matches!(c, Content::Thinking { .. }));
                                     let idx = match thinking_idx {
@@ -682,6 +679,31 @@ struct OpenAiChunk {
     usage: Option<OpenAiUsage>,
 }
 
+impl OpenAiDelta {
+    /// This chunk's reasoning text, from the first field that carries any:
+    /// `reasoning_content` (DeepSeek, Qwen), `reasoning` (xAI, OpenRouter),
+    /// then the `reasoning.text` entries of `reasoning_details` (OpenRouter).
+    /// One field per chunk, so a server that sends the text in two of them is
+    /// not read twice (#497).
+    fn reasoning_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        fn given(text: &Option<String>) -> Option<&str> {
+            text.as_deref().filter(|t| !t.is_empty())
+        }
+        if let Some(text) = given(&self.reasoning_content).or_else(|| given(&self.reasoning)) {
+            return Some(Cow::Borrowed(text));
+        }
+        let details: String = self
+            .reasoning_details
+            .iter()
+            .flatten()
+            .filter(|entry| entry.get("type").and_then(|t| t.as_str()) == Some("reasoning.text"))
+            .filter_map(|entry| entry.get("text").and_then(|t| t.as_str()))
+            .collect();
+        (!details.is_empty()).then_some(Cow::Owned(details))
+    }
+}
+
 #[derive(Deserialize)]
 struct OpenAiChoice {
     delta: OpenAiDelta,
@@ -697,6 +719,10 @@ struct OpenAiDelta {
     reasoning_content: Option<String>,
     #[serde(default)]
     reasoning: Option<String>,
+    /// OpenRouter's structured form of the same text. Lenient: an entry of
+    /// any other shape is ignored.
+    #[serde(default)]
+    reasoning_details: Option<Vec<serde_json::Value>>,
     /// A model refusal, streamed in place of `content` (openai-python
     /// `ChoiceDelta.refusal`), followed by `finish_reason: "stop"`.
     #[serde(default)]
@@ -1502,6 +1528,35 @@ mod tests {
         })
     }
 
+    /// #496: OpenRouter takes every rung and fits it to the routed model, so
+    /// the preset sends the level as asked; `Off` sends nothing.
+    #[test]
+    fn the_openrouter_preset_sends_the_effort_up_to_max() {
+        let mc = ModelConfig::openai_compat(
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4.1-flash",
+            "openrouter",
+            OpenAiCompat::openrouter(),
+        );
+        for (level, sent) in [
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::Minimal, Some("low")),
+            (ThinkingLevel::Low, Some("low")),
+            (ThinkingLevel::Medium, Some("medium")),
+            (ThinkingLevel::High, Some("high")),
+            (ThinkingLevel::XHigh, Some("xhigh")),
+            (ThinkingLevel::Max, Some("max")),
+        ] {
+            let (config, compat) = thinking_config(&mc, level);
+            let body = build_request_body(&config, &mc, &compat);
+            assert_eq!(
+                body.get("reasoning_effort").and_then(|e| e.as_str()),
+                sent,
+                "{level:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_presets_without_effort_caps_send_byte_identical_bodies() {
         // Near-miss guard for #176: the capability is opt-in. Every preset
@@ -1521,7 +1576,6 @@ mod tests {
             ModelConfig::mistral("mistral-large-latest", "Mistral"),
             ModelConfig::ollama("http://localhost:11434/v1", "m"),
             ModelConfig::local("http://localhost:1234/v1", "m"),
-            ModelConfig::openai_compat("http://h/v1", "m", "p", OpenAiCompat::openrouter()),
             ModelConfig::openai_compat("http://h/v1", "m", "p", OpenAiCompat::cerebras()),
         ];
         for mc in &unchanged {

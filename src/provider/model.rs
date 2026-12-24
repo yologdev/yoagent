@@ -367,6 +367,10 @@ pub enum MaxTokensField {
 }
 
 /// How a provider formats thinking/reasoning output.
+///
+/// The stream reader no longer depends on it: every format's reasoning text
+/// is read from `delta.reasoning_content`, else `delta.reasoning`, else the
+/// `reasoning.text` entries of `delta.reasoning_details`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingFormat {
@@ -444,7 +448,8 @@ pub struct OpenAiCompat {
     /// Must insert an assistant message after tool results.
     #[serde(default)]
     pub requires_assistant_after_tool_result: bool,
-    /// How thinking/reasoning content is formatted in streaming.
+    /// How thinking/reasoning content is formatted in streaming. Kept for
+    /// stored configs; see [`ThinkingFormat`].
     pub thinking_format: ThinkingFormat,
     /// Accepts OpenAI's `prompt_cache_key` for routing cache lookups.
     ///
@@ -740,10 +745,18 @@ impl OpenAiCompat {
     }
 
     /// Compat flags for OpenRouter.
+    ///
+    /// A [`ThinkingLevel`] is sent as `reasoning_effort`, up to `max`:
+    /// OpenRouter takes every rung and fits it to the routed model. `Off`
+    /// sends nothing, since some routed models cannot run without reasoning.
+    /// For a model that answers `xhigh` or `max` with an error, lower
+    /// [`max_reasoning_effort`](Self::max_reasoning_effort).
     pub fn openrouter() -> Self {
         Self {
             supports_usage_in_streaming: true,
             max_tokens_field: MaxTokensField::MaxCompletionTokens,
+            supports_reasoning_effort: true,
+            max_reasoning_effort: ReasoningEffortCeiling::Max,
             ..Default::default()
         }
     }

@@ -535,7 +535,7 @@ async fn a_mid_stream_error_object_is_an_error() {
         [
             chunk(r#"{"choices":[{"delta":{"content":"Partial"},"index":0}]}"#),
             chunk(
-                r#"{"error":{"code":502,"message":"Provider disconnected"},"choices":[{"delta":{"content":""},"finish_reason":"error","index":0}]}"#,
+                r#"{"error":{"code":500,"message":"Provider disconnected"},"choices":[{"delta":{"content":""},"finish_reason":"error","index":0}]}"#,
             ),
             "data: [DONE]\n\n".into(),
         ]
@@ -547,6 +547,105 @@ async fn a_mid_stream_error_object_is_an_error() {
         .expect_err("a mid-stream error must not end as a finished answer");
     assert!(err.to_string().contains("Provider disconnected"), "{err}");
     assert!(!err.is_retryable());
+}
+
+/// A gateway error reported inside the stream (OpenRouter sends it as the
+/// first chunk when the routed provider is down) is retried like the HTTP
+/// status would be (#495).
+#[tokio::test]
+async fn a_mid_stream_gateway_error_is_retryable() {
+    for code in [502, 504] {
+        let server = serve(
+            [
+                chunk(&format!(
+                    r#"{{"choices":[],"error":{{"code":{code},"message":"Provider returned error","metadata":{{"error_type":"provider_unavailable"}}}}}}"#
+                )),
+                "data: [DONE]\n\n".into(),
+            ]
+            .concat(),
+        )
+        .await;
+        let err = run_stream(stream_config(&server.uri())).await.unwrap_err();
+        assert!(err.is_retryable(), "{code}: {err:?}");
+    }
+}
+
+/// A 502 or 504 answer is retried; a 500 is not.
+#[tokio::test]
+async fn gateway_statuses_are_retryable() {
+    for (status, retried) in [(502, true), (504, true), (500, false)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let err = run_stream(stream_config(&server.uri())).await.unwrap_err();
+        assert_eq!(err.is_retryable(), retried, "{status}: {err:?}");
+    }
+}
+
+/// Reasoning text is read from whichever field the server uses (#497), for
+/// any preset, into one thinking block, and never twice when a server sends
+/// it in two fields.
+#[tokio::test]
+async fn reasoning_is_read_from_every_field_a_server_uses() {
+    let done = r#"{"choices":[{"delta":{"content":"4"},"finish_reason":"stop","index":0}]}"#;
+    let cases = [
+        // DeepSeek, Qwen.
+        (
+            r#"{"choices":[{"delta":{"reasoning_content":"Two "},"index":0}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"plus two."},"index":0}]}"#,
+        ),
+        // xAI; OpenRouter's string form.
+        (
+            r#"{"choices":[{"delta":{"reasoning":"Two "},"index":0}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"plus two."},"index":0}]}"#,
+        ),
+        // OpenRouter sends the string and the structured form together.
+        (
+            r#"{"choices":[{"delta":{"reasoning":"Two ","reasoning_details":[{"type":"reasoning.text","text":"Two ","index":0}]},"index":0}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"plus two.","reasoning_details":[{"type":"reasoning.text","text":"plus two.","index":0}]},"index":0}]}"#,
+        ),
+        // The structured form alone; an entry without text is skipped.
+        (
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"xx"},{"type":"reasoning.text","text":"Two ","index":0}]},"index":0}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"","reasoning_details":[{"type":"reasoning.text","text":"plus two.","index":0}]},"index":0}]}"#,
+        ),
+    ];
+    for (first, second) in cases {
+        let server = serve(
+            [
+                chunk(first),
+                chunk(second),
+                chunk(done),
+                "data: [DONE]\n\n".into(),
+            ]
+            .concat(),
+        )
+        .await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let message = OpenAiCompatProvider
+            .stream(stream_config(&server.uri()), tx, CancellationToken::new())
+            .await
+            .unwrap();
+        let Message::Assistant { content, .. } = &message else {
+            panic!("expected an assistant message");
+        };
+        assert_eq!(content.len(), 2, "{first}: {content:?}");
+        assert!(
+            matches!(&content[0], Content::Thinking { thinking, .. } if thinking == "Two plus two."),
+            "{first}: {content:?}"
+        );
+        assert!(matches!(&content[1], Content::Text { text } if text == "4"));
+        let mut streamed = String::new();
+        while let Ok(event) = rx.try_recv() {
+            if let yoagent::provider::StreamEvent::ThinkingDelta { delta, .. } = event {
+                streamed.push_str(&delta);
+            }
+        }
+        assert_eq!(streamed, "Two plus two.", "{first}");
+    }
 }
 
 /// A structured rate limit inside the stream is retryable.
