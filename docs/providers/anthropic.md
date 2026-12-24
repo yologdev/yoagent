@@ -48,9 +48,39 @@ Sonnet 5 reject budget-based thinking with a 400). The level maps to an
 | `XHigh` | `xhigh` |
 | `Max` | `max` |
 
-Effort is passed through, not clamped: the ladder varies by model and the
-crate has no per-model table of it. `xhigh` arrived with Opus 4.7, so Opus 4.6
-and Sonnet 4.6 accept `max` but reject `xhigh`.
+The two top levels are not on every model: per Anthropic's effort guide,
+Claude 4.7 and later take both, while Opus 4.6, Sonnet 4.6 and Mythos Preview
+take `max` but not `xhigh`. `AnthropicCompat` declares this with two flags,
+`supports_xhigh_effort` and `supports_max_effort` (both on by default), and a
+level the model lacks is sent as the nearest one below it — never a higher
+one, so `XHigh` on Opus 4.6 is `high`, not `max`:
+
+| Model | `XHigh` sent as | `Max` sent as |
+|-------|-----------------|---------------|
+| Claude 4.7 and later | `xhigh` | `max` |
+| Opus 4.6, Sonnet 4.6, Mythos Preview | `high` (clamped) | `max` |
+
+`ModelConfig::anthropic(id, ..)` and the OpenCode constructors infer the
+flags from the id (`AnthropicCompat::for_claude_id`), and the `claude_*`
+presets carry the same values. A config with no `AnthropicCompat` (a custom
+gateway, or a Claude id with a vendor prefix such as
+`anthropic/claude-opus-4-6`) keeps both on, and so does a config stored by a
+version before the flags existed. Set them yourself there:
+
+```rust
+use yoagent::provider::AnthropicCompat;
+use yoagent::ThinkingLevel;
+
+// A model that takes `max` but not `xhigh`.
+let compat = AnthropicCompat::default().with_xhigh_effort(false);
+assert_eq!(compat.effort(ThinkingLevel::XHigh), Some("high"));
+```
+
+A clamp is logged once per model and clamp with `tracing::warn!`. To know
+before sending, ask `AnthropicCompat::effort(level)`: it returns the effort
+string a request that thinks will carry (`None` for `Off` and for
+budget-based thinking). `effort(ThinkingLevel::XHigh)` other than `"xhigh"`,
+or `effort(ThinkingLevel::Max)` other than `"max"`, is a clamp.
 
 **`ThinkingLevel::Off` does not always mean no thinking.** `Off` omits the
 `thinking` field; it never sends `{"type": "disabled"}`. On Claude Opus 5.5 and

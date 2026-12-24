@@ -127,9 +127,11 @@ pub enum ThinkingLevel {
 
 Where a provider's ladder is shorter, the upper levels are clamped to the
 highest value this crate knows the provider accepts, rather than sent as a
-value it would reject — except Anthropic's adaptive
-effort, which is passed through unclamped: Opus 4.6 / Sonnet 4.6 have no
-`xhigh` rung and reject it.
+value it would reject. On Anthropic the ladder is per model, and a level the
+model lacks is sent as the nearest one below it: Opus 4.6, Sonnet 4.6 and
+Mythos Preview take `max` but not `xhigh`, so `XHigh` is sent as `high`
+there (`AnthropicCompat::supports_xhigh_effort` / `supports_max_effort`; see
+[Anthropic](../providers/anthropic.md)).
 
 | Level | Anthropic effort | Anthropic legacy / Bedrock budget | OpenAI-compat¹ / Responses / Azure effort, by ceiling² | DeepSeek effort³ | Gemini 2.x / Vertex budget⁴ |
 |-------|------|------|------|------|------|
@@ -137,8 +139,8 @@ effort, which is passed through unclamped: Opus 4.6 / Sonnet 4.6 have no
 | `Minimal`, `Low` | `low` | 1,024 | `low` | `low` | 1,024 |
 | `Medium` | `medium` | 2,048 | `medium` | `medium` | 8,192 |
 | `High` | `high` | 8,192 | `high` | `high` | 24,576 |
-| `XHigh` | `xhigh` | 16,384 | `High`: `high` (clamped) · `XHigh`/`Max`: `xhigh` | `high` (clamped) | 24,576 (clamped) |
-| `Max` | `max` | 30,720 | `High`: `high` (clamped) · `XHigh`: `xhigh` (clamped) · `Max`: `max` | `max` | 24,576 (clamped) |
+| `XHigh` | `xhigh`; `high` (clamped) on a model without it | 16,384 | `High`: `high` (clamped) · `XHigh`/`Max`: `xhigh` | `high` (clamped) | 24,576 (clamped) |
+| `Max` | `max`; `xhigh`, else `high` (clamped) on a model without it | 30,720 | `High`: `high` (clamped) · `XHigh`: `xhigh` (clamped) · `Max`: `max` | `max` | 24,576 (clamped) |
 
 **`Off` sends nothing, and that is not always "no thinking".** No provider
 receives a thinking or effort field for `Off` (DeepSeek's explicit
@@ -158,7 +160,7 @@ except for `Off`.
 `ModelConfig::compat` too. Presets: `gpt_6_astra` / `gpt_6_sol` /
 `gpt_6_1_sol` / `gpt_6_1_terra` / `gpt_6_luna` — `Max`; `gpt_5_5` — `XHigh`; `OpenAiCompat::xai()` — `XHigh`
 (Grok treats `xhigh` as `high` where it lacks the rung); everything else
-`High`. A clamp is logged once per process with `tracing::warn!`.
+`High`. A clamp is logged once per model and clamp with `tracing::warn!`.
 
 ³ The DeepSeek column applies when both `supports_thinking_control` and
 `supports_reasoning_effort` are set. DeepSeek maps a requested `xhigh` to

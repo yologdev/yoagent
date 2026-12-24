@@ -1,6 +1,8 @@
 //! A reasoning effort clamped to a model's declared ceiling is never silent:
-//! one `WARN` per model and clamp, naming the model, however many requests
-//! repeat it (#198: replacing `warn_effort_clamp` with `()` went unnoticed).
+//! one `WARN` per model and clamp, naming the model and the setting behind
+//! the clamp, however many requests repeat it (#198: replacing
+//! `warn_effort_clamp` with `()` went unnoticed). Both families: the OpenAI
+//! ceiling and Anthropic's per-model effort flags (#498).
 //!
 //! Its own test binary: it installs the process's global subscriber, once —
 //! a scoped one races other tests that hit the same `warn!` callsite.
@@ -14,31 +16,54 @@ use tracing_subscriber::layer::SubscriberExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use yoagent::provider::model::ReasoningEffortCeiling;
-use yoagent::provider::{ModelConfig, OpenAiCompatProvider, StreamConfig, StreamProvider};
+use yoagent::provider::{
+    AnthropicProvider, ModelConfig, OpenAiCompatProvider, StreamConfig, StreamProvider,
+};
 use yoagent::types::*;
 
-/// The `model` field of every `WARN` event, process-wide.
+/// The `model` field and the message of every `WARN` event that names a
+/// model, process-wide.
 #[derive(Clone, Default)]
-struct Warns(Arc<Mutex<Vec<String>>>);
+struct Warns(Arc<Mutex<Vec<(String, String)>>>);
+
+impl Warns {
+    /// The warnings naming `model`: their messages.
+    fn about(&self, model: &str) -> Vec<String> {
+        let warns = self.0.lock().unwrap();
+        warns
+            .iter()
+            .filter(|(m, _)| m == model)
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+}
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warns {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         if *event.metadata().level() != tracing::Level::WARN {
             return;
         }
-        struct Model(Option<String>);
-        impl tracing::field::Visit for Model {
+        #[derive(Default)]
+        struct Fields {
+            model: Option<String>,
+            message: String,
+        }
+        impl tracing::field::Visit for Fields {
             fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
                 if field.name() == "model" {
-                    self.0 = Some(value.to_string());
+                    self.model = Some(value.to_string());
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.message = format!("{value:?}");
+                }
+            }
         }
-        let mut model = Model(None);
-        event.record(&mut model);
-        if let Some(model) = model.0 {
-            self.0.lock().unwrap().push(model);
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if let Some(model) = fields.model {
+            self.0.lock().unwrap().push((model, fields.message));
         }
     }
 }
@@ -70,6 +95,33 @@ async fn send(server: &MockServer, mc: &ModelConfig, level: ThinkingLevel) -> Va
     body["reasoning_effort"].clone()
 }
 
+fn messages_sse() -> String {
+    "event: message_start\n\
+     data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}\n\n\
+     event: message_delta\n\
+     data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":0}}\n\n\
+     event: message_stop\n\
+     data: {\"type\":\"message_stop\"}\n\n"
+        .to_string()
+}
+
+/// One Anthropic Messages request at `level`; the `output_config.effort` it
+/// sent.
+async fn send_messages(server: &MockServer, mc: &ModelConfig, level: ThinkingLevel) -> Value {
+    let mut config = StreamConfig::new(mc.id.clone(), "test-key");
+    config.messages = vec![Message::user("hi")];
+    config.thinking_level = level;
+    config.model_config = Some(mc.clone());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    AnthropicProvider
+        .stream(config, tx, CancellationToken::new())
+        .await
+        .expect("the request succeeds");
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+    body["output_config"]["effort"].clone()
+}
+
 #[tokio::test]
 async fn a_clamped_effort_warns_once_naming_the_model() {
     let warns = Warns::default();
@@ -93,9 +145,78 @@ async fn a_clamped_effort_warns_once_naming_the_model() {
         assert_eq!(send(&server, &mc, ThinkingLevel::XHigh).await, "high");
     }
     assert_eq!(send(&server, &mc, ThinkingLevel::High).await, "high");
+    let openai = warns.about("clamp-log-test-model");
     assert_eq!(
-        *warns.0.lock().unwrap(),
-        ["clamp-log-test-model"],
-        "three clamped requests warn once, naming the model; an unclamped one not at all"
+        openai.len(),
+        1,
+        "three clamped requests warn once, naming the model; an unclamped one not at all: {openai:?}"
     );
+    assert!(
+        openai[0].contains("OpenAiCompat::max_reasoning_effort"),
+        "names the setting: {}",
+        openai[0]
+    );
+
+    // Anthropic's effort flags (#498): the same promise on the Messages
+    // path. The id is one the OpenAI path never saw, and — below — one it
+    // did, since each family keeps its own record.
+    let anthropic = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(messages_sse(), "text/event-stream"))
+        .mount(&anthropic)
+        .await;
+    let at = |id: &str| {
+        let mut mc = ModelConfig::anthropic(id, "Clamp");
+        mc.base_url = anthropic.uri();
+        mc
+    };
+    let opus_4_6 = at("claude-opus-4-6");
+    for _ in 0..3 {
+        assert_eq!(
+            send_messages(&anthropic, &opus_4_6, ThinkingLevel::XHigh).await,
+            "high"
+        );
+    }
+    // Levels the model takes do not warn.
+    assert_eq!(
+        send_messages(&anthropic, &opus_4_6, ThinkingLevel::Max).await,
+        "max"
+    );
+    assert_eq!(
+        send_messages(&anthropic, &opus_4_6, ThinkingLevel::High).await,
+        "high"
+    );
+    let about = warns.about("claude-opus-4-6");
+    assert_eq!(about.len(), 1, "one warning for three clamps: {about:?}");
+    assert!(
+        about[0].contains("AnthropicCompat::supports_xhigh_effort is off")
+            && about[0].contains("ThinkingLevel::Max"),
+        "names the flag and the level the model does take: {}",
+        about[0]
+    );
+
+    // A model that takes the level: nothing.
+    let opus_4_7 = at("claude-opus-4-7");
+    assert_eq!(
+        send_messages(&anthropic, &opus_4_7, ThinkingLevel::XHigh).await,
+        "xhigh"
+    );
+    assert!(warns.about("claude-opus-4-7").is_empty());
+
+    // The id the OpenAI path already warned about, clamped the same way on
+    // this protocol: its own warning, naming this protocol's setting.
+    let mut shared = at("clamp-log-test-model");
+    shared.anthropic = Some(
+        yoagent::provider::AnthropicCompat::default()
+            .with_xhigh_effort(false)
+            .with_max_effort(false),
+    );
+    assert_eq!(
+        send_messages(&anthropic, &shared, ThinkingLevel::XHigh).await,
+        "high"
+    );
+    let both = warns.about("clamp-log-test-model");
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both[1].contains("AnthropicCompat::supports_xhigh_effort is off"));
+    assert!(!both[1].contains("ThinkingLevel::Max"), "{}", both[1]);
 }

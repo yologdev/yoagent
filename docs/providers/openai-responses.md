@@ -92,7 +92,8 @@ without reasoning; the crate never sends OpenAI's `none` rung, which several
 models (GPT-6 Astra, gpt-5, the o-series) reject with HTTP 400.
 
 `openai_responses(..)` sets `compat: None` — ceiling `high`, so `XHigh` and
-`Max` are sent as `high` (logged once per process with `tracing::warn!`). The
+`Max` are sent as `high` (logged once per model and clamp with
+`tracing::warn!`). The
 GPT-6 presets declare `max`, so `XHigh` sends `xhigh` and `Max` sends `max`.
 For another model, declare it:
 

@@ -110,8 +110,8 @@ How far up the ladder it goes is the model's declared
 model — it runs at the model's default, `medium` — and xAI's Grok cannot
 disable reasoning at all (default `high`). The crate never sends OpenAI's
 `none` rung, which several models (GPT-6 Astra, gpt-5, the o-series) reject
-with HTTP 400. A clamped `XHigh`/`Max` is logged once per process with
-`tracing::warn!`.
+with HTTP 400. A clamped `XHigh`/`Max` is logged once per model and clamp
+with `tracing::warn!`.
 
 A model rejects an effort string it does not know rather than rounding it,
 which is why the ceiling is declared per model and never guessed from the id.
