@@ -161,16 +161,19 @@ With a window set, for each turn:
   limited: the server asked to wait 120.0s, longer than the 45.0s left of the 300.0s allowed by
   rate_limit_window; not retried").
 - A rate limit that names no wait, or a wait of zero, backs off by `initial_delay_ms`,
-  `backoff_multiplier` and `max_delay_ms` as usual, cut to what is left of the window. When the
-  window is used up the turn fails ("still rate limited after the 300.0s allowed by
+  `backoff_multiplier` and `max_delay_ms` as usual (never under 100 ms), cut to what is left of
+  the window. When the window is used up the turn fails ("still rate limited after the 300.0s allowed by
   rate_limit_window").
 - `max_retry_after` still judges each wait first, so the two can bound one wait and the total
   separately.
 - A `ProviderRetry` for a rate limit reports `max_attempts` as `attempt + 1`: the bound is time,
   not a count.
 
-The window is per turn, so a long run can wait that long more than once; `ExecutionLimits`'
-duration still bounds the run as a whole. Off by default. Also
+The window starts when the turn's first rate limit is seen, and the time the requests themselves
+take counts toward it: a window of exactly twice the wait a server names has room for one such
+wait, not two. It is per turn, so a long run can wait that long more than once.
+`ExecutionLimits` are checked between turns, so a turn waiting out a rate limit can outrun
+`max_duration` by up to the window. Off by default. Also
 `SubAgentTool::with_rate_limit_window` and the `AgentLoopConfig::rate_limit_window` field.
 
 ## Observability

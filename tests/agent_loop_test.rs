@@ -5740,7 +5740,7 @@ impl StreamProvider for ErrorsThenText {
 
 /// Runs one prompt against a provider that fails with `errors` in turn and
 /// then answers, under `configure`d retry settings (defaults: one retry,
-/// 30 ms backoff capped at 50 ms); returns the run's last assistant message
+/// 300 ms backoff capped at 500 ms); returns the run's last assistant message
 /// (stop reason, error text), every `ProviderRetry` as (attempt,
 /// max_attempts, delay_ms), and how many requests the provider got.
 async fn run_through_errors(
@@ -5756,9 +5756,9 @@ async fn run_through_errors(
     config.api_key = "test".into();
     config.retry_config = yoagent::RetryConfig {
         max_retries: 1,
-        initial_delay_ms: 30,
+        initial_delay_ms: 300,
         backoff_multiplier: 1.0,
-        max_delay_ms: 50,
+        max_delay_ms: 500,
     };
     configure(&mut config);
     let mut context = AgentContext {
@@ -5810,7 +5810,7 @@ fn rate_limits(n: usize, retry_after_ms: Option<u64>) -> Vec<ProviderError> {
 
 /// #499: under `rate_limit_window`, rate limits are bounded by time, not by
 /// `max_retries` (1 here), and a wait the server names is made in full
-/// rather than capped at `max_delay_ms` (50 ms here).
+/// rather than capped at `max_delay_ms` (500 ms here).
 #[tokio::test(start_paused = true)]
 async fn a_rate_limit_window_outlasts_max_retries_and_waits_as_asked() {
     let started = tokio::time::Instant::now();
@@ -5825,7 +5825,7 @@ async fn a_rate_limit_window_outlasts_max_retries_and_waits_as_asked() {
         (1..=6).map(|n| (n, n + 1, 20_000)).collect::<Vec<_>>(),
         "each wait as the server asked; one more attempt is all that is announced"
     );
-    assert!(started.elapsed() >= std::time::Duration::from_secs(120));
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(120));
 }
 
 /// Without the setting nothing changes: the second rate limit uses up
@@ -5836,8 +5836,10 @@ async fn without_a_rate_limit_window_rate_limits_share_max_retries() {
         run_through_errors(rate_limits(6, Some(20_000)), |_| {}).await;
     assert_eq!(stop, StopReason::Error);
     assert_eq!(calls, 2);
-    assert_eq!(retries, [(1, 2, 50)]);
-    assert!(error.unwrap().contains("Rate limited"));
+    assert_eq!(retries, [(1, 2, 500)]);
+    let error = error.unwrap();
+    assert!(error.contains("Rate limited"), "{error}");
+    assert!(!error.contains("not retried"), "{error}");
 }
 
 /// A named wait that does not fit what is left of the window ends the turn
@@ -5868,25 +5870,27 @@ async fn a_wait_that_does_not_fit_the_rate_limit_window_fails_the_turn() {
 async fn an_unnamed_rate_limit_backs_off_until_the_window_is_used_up() {
     for wait in [None, Some(0)] {
         let (stop, error, retries, calls) = run_through_errors(rate_limits(100, wait), |config| {
-            config.rate_limit_window = Some(std::time::Duration::from_millis(200));
+            config.rate_limit_window = Some(std::time::Duration::from_millis(2000));
         })
         .await;
         assert_eq!(stop, StopReason::Error, "{wait:?}");
-        // 30 ms ± 20% per wait, the last one cut to what is left of 200 ms.
-        assert!((6..=10).contains(&calls), "{wait:?}: {calls} requests");
+        // 300 ms ± 20% per wait, the last one cut to what is left of 2 s.
+        assert!((7..=10).contains(&calls), "{wait:?}: {calls} requests");
         assert_eq!(retries.len(), calls - 1, "{wait:?}");
         assert!(
-            retries.iter().all(|(_, _, delay)| (1..=36).contains(delay)),
+            retries
+                .iter()
+                .all(|(_, _, delay)| (1..=360).contains(delay)),
             "{wait:?}: {retries:?}"
         );
         assert_eq!(
             retries.iter().map(|(_, _, delay)| delay).sum::<u64>(),
-            200,
+            2000,
             "{wait:?}: the waits add up to the window: {retries:?}"
         );
         let error = error.unwrap();
         assert!(
-            error.contains("still rate limited after the 0.2s allowed by rate_limit_window"),
+            error.contains("still rate limited after the 2.0s allowed by rate_limit_window"),
             "{error}"
         );
     }
@@ -5900,6 +5904,9 @@ async fn network_errors_keep_their_own_count_under_a_rate_limit_window() {
     let window = |config: &mut AgentLoopConfig| {
         config.rate_limit_window = Some(std::time::Duration::from_secs(300));
     };
+    let counts = |retries: &[(usize, usize, u64)]| -> Vec<(usize, usize)> {
+        retries.iter().map(|r| (r.0, r.1)).collect()
+    };
 
     // Three rate limits, then the one network retry `max_retries` allows.
     let mut errors = rate_limits(3, Some(1_000));
@@ -5908,19 +5915,250 @@ async fn network_errors_keep_their_own_count_under_a_rate_limit_window() {
     assert_eq!(stop, StopReason::Stop);
     assert_eq!(calls, 5);
     // The network retry is announced with what is left: this attempt (the
-    // 4th) and one more.
-    assert_eq!(retries[3].0, 4);
-    assert_eq!(retries[3].1, 5);
+    // 4th) and one more. Its delay is the backoff, 300 ms ± 20%.
+    assert_eq!(retries[..3], [(1, 2, 1_000), (2, 3, 1_000), (3, 4, 1_000)]);
+    assert_eq!(counts(&retries), [(1, 2), (2, 3), (3, 4), (4, 5)]);
+    assert!((240..=360).contains(&retries[3].2), "{retries:?}");
 
     // A second network error is one too many, window or not.
-    let (stop, error, _, calls) = run_through_errors(
+    let (stop, error, retries, calls) = run_through_errors(
         vec![network(), rate_limited(Some(1_000)), network()],
         window,
     )
     .await;
     assert_eq!(stop, StopReason::Error);
     assert_eq!(calls, 3);
+    assert_eq!(counts(&retries), [(1, 2), (2, 3)]);
     assert!(error.unwrap().contains("connection reset"));
+
+    // More network retries allowed: each is announced with the attempts made
+    // plus the retries left, rate limits in between not counted.
+    let (stop, _, retries, calls) = run_through_errors(
+        vec![
+            rate_limited(Some(1_000)),
+            network(),
+            rate_limited(Some(1_000)),
+            network(),
+        ],
+        |config| {
+            window(config);
+            config.retry_config.max_retries = 3;
+        },
+    )
+    .await;
+    assert_eq!(stop, StopReason::Stop);
+    assert_eq!(calls, 5);
+    assert_eq!(counts(&retries), [(1, 2), (2, 5), (3, 4), (4, 6)]);
+
+    // No network retries at all (`RetryConfig::none()`): rate limits are
+    // still waited out, since the window is their budget.
+    let (stop, _, _, calls) = run_through_errors(rate_limits(2, Some(1_000)), |config| {
+        window(config);
+        config.retry_config = yoagent::RetryConfig::none();
+    })
+    .await;
+    assert_eq!(stop, StopReason::Stop);
+    assert_eq!(calls, 3);
+}
+
+/// A wait exactly as long as what is left of the window fits. The window
+/// starts at the first rate limit, so 40 s has room for two 20 s waits when
+/// the requests take no time, and the third rate limit finds nothing left.
+#[tokio::test(start_paused = true)]
+async fn a_wait_equal_to_what_is_left_of_the_rate_limit_window_is_made() {
+    let (stop, error, retries, calls) =
+        run_through_errors(rate_limits(6, Some(20_000)), |config| {
+            config.rate_limit_window = Some(std::time::Duration::from_secs(40));
+        })
+        .await;
+    assert_eq!(stop, StopReason::Error);
+    assert_eq!(calls, 3);
+    assert_eq!(retries, [(1, 2, 20_000), (2, 3, 20_000)]);
+    let error = error.unwrap();
+    assert!(
+        error.contains("longer than the 0.0s left of the 40.0s"),
+        "{error}"
+    );
+
+    // The same for a window of zero: nothing fits, named or not.
+    for wait in [Some(1), None] {
+        let (stop, error, retries, calls) = run_through_errors(rate_limits(2, wait), |config| {
+            config.rate_limit_window = Some(std::time::Duration::ZERO);
+        })
+        .await;
+        assert_eq!(stop, StopReason::Error, "{wait:?}");
+        assert_eq!(calls, 1, "{wait:?}");
+        assert!(retries.is_empty(), "{wait:?}");
+        assert!(error.unwrap().contains("rate_limit_window"), "{wait:?}");
+    }
+}
+
+/// An unnamed rate limit's backoff grows by `RetryConfig` with the number of
+/// rate limits, is capped at `max_delay_ms`, and is never under 100 ms — a
+/// config with no backoff must not re-send as fast as the server answers.
+#[tokio::test(start_paused = true)]
+async fn a_rate_limit_windows_backoff_grows_is_capped_and_has_a_floor() {
+    let (stop, _, retries, _) = run_through_errors(rate_limits(4, None), |config| {
+        config.rate_limit_window = Some(std::time::Duration::from_secs(300));
+        config.retry_config = yoagent::RetryConfig {
+            max_retries: 0,
+            initial_delay_ms: 1_000,
+            backoff_multiplier: 2.0,
+            max_delay_ms: 4_000,
+        };
+    })
+    .await;
+    assert_eq!(stop, StopReason::Stop);
+    let bands = [(800, 1_200), (1_600, 2_400), (3_200, 4_800), (3_200, 4_800)];
+    assert_eq!(retries.len(), bands.len());
+    for ((_, _, delay), (low, high)) in retries.iter().zip(bands) {
+        assert!((low..=high).contains(delay), "{retries:?}");
+    }
+
+    let (stop, _, retries, calls) = run_through_errors(rate_limits(1_000, None), |config| {
+        config.rate_limit_window = Some(std::time::Duration::from_secs(1));
+        config.retry_config = yoagent::RetryConfig {
+            max_retries: 0,
+            initial_delay_ms: 0,
+            backoff_multiplier: 2.0,
+            max_delay_ms: 0,
+        };
+    })
+    .await;
+    assert_eq!(stop, StopReason::Error);
+    assert_eq!(calls, 11, "ten 100 ms waits fill the second");
+    assert!(retries.iter().all(|(_, _, delay)| *delay == 100));
+}
+
+/// Takes `latency` to answer each request, streams some text, then fails as
+/// rate limited naming `wait_ms`.
+struct SlowRateLimits {
+    latency: std::time::Duration,
+    wait_ms: u64,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl StreamProvider for SlowRateLimits {
+    async fn stream(
+        &self,
+        _config: StreamConfig,
+        tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<yoagent::Message, ProviderError> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(self.latency).await;
+        let _ = tx.send(StreamEvent::Start);
+        let _ = tx.send(StreamEvent::TextDelta {
+            content_index: 0,
+            delta: format!("partial-{call}"),
+        });
+        Err(rate_limited(Some(self.wait_ms)))
+    }
+}
+
+/// The window is wall-clock time from the turn's first rate limit: the time
+/// requests take counts (so not the sum of the waits), and time before the
+/// first rate limit does not (so not from the turn's start). Also: under a
+/// window, the failed attempt is closed with the same count its
+/// `ProviderRetry` announces.
+#[tokio::test(start_paused = true)]
+async fn the_rate_limit_window_is_wall_clock_time_from_the_first_rate_limit() {
+    let provider = std::sync::Arc::new(SlowRateLimits {
+        latency: std::time::Duration::from_secs(8),
+        wait_ms: 10_000,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut config = AgentLoopConfig::new(provider.clone(), "mock");
+    config.api_key = "test".into();
+    config.rate_limit_window = Some(std::time::Duration::from_secs(30));
+    let (lifecycle, messages) = run_failing(&config).await;
+    // First rate limit at 8 s (window open until 38 s); wait to 18 s, answer
+    // at 26 s: 12 s left, the wait fits; wait to 36 s, answer at 44 s:
+    // nothing left. Counting only the waits would allow a third retry;
+    // counting from the turn's start would allow one.
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    let closing = |n: usize| {
+        format!(
+            "end:Error:attempt {n} of {} failed and will be retried: Rate limited, retry after 10000ms",
+            n + 1
+        )
+    };
+    assert_eq!(
+        lifecycle[..8],
+        [
+            "start",
+            "delta:partial-0",
+            &closing(1),
+            "retry:1/2",
+            "start",
+            "delta:partial-1",
+            &closing(2),
+            "retry:2/3",
+        ],
+        "{lifecycle:?}"
+    );
+    let Some(AgentMessage::Llm(Message::Assistant { error_message, .. })) = messages.last() else {
+        panic!("expected an assistant message");
+    };
+    let error = error_message.as_deref().unwrap();
+    assert!(
+        error.contains("wait 10.0s, longer than the 0.0s left of the 30.0s"),
+        "{error}"
+    );
+}
+
+/// A long wait under a window is still interrupted by a cancel: the turn
+/// ends aborted at once, not after the wait.
+#[tokio::test(start_paused = true)]
+async fn cancelling_during_a_rate_limit_window_wait_aborts_the_turn() {
+    let provider = std::sync::Arc::new(ErrorsThenText {
+        errors: std::sync::Mutex::new(rate_limits(3, Some(120_000)).into()),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        inner: MockProvider::text("never reached"),
+    });
+    let mut config = AgentLoopConfig::new(provider.clone(), "mock");
+    config.api_key = "test".into();
+    config.rate_limit_window = Some(std::time::Duration::from_secs(300));
+    let failed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = failed.clone();
+    config.on_error = Some(std::sync::Arc::new(move |_: &str| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let mut context = AgentContext {
+        system_prompt: "test".into(),
+        messages: Vec::new(),
+        tools: Vec::new(),
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let canceller = cancel.clone();
+    tokio::spawn(async move {
+        while let Some(e) = rx.recv().await {
+            if matches!(e, AgentEvent::ProviderRetry { .. }) {
+                canceller.cancel();
+            }
+        }
+    });
+    let started = tokio::time::Instant::now();
+    let messages = agent_loop(
+        vec![AgentMessage::Llm(Message::user("hi"))],
+        &mut context,
+        &config,
+        tx,
+        cancel,
+    )
+    .await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(120),
+        "the wait was not interrupted"
+    );
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let Some(AgentMessage::Llm(Message::Assistant { stop_reason, .. })) = messages.last() else {
+        panic!("expected an assistant message");
+    };
+    assert_eq!(*stop_reason, StopReason::Aborted);
+    assert_eq!(failed.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 /// `max_retry_after` still judges each wait first: a wait over it ends the
