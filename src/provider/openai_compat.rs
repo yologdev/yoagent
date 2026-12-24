@@ -1483,16 +1483,54 @@ mod tests {
         // DeepSeek's ladder is its own: even with an OpenAI ceiling
         // declared on it, Off stays `thinking: disabled` with no effort,
         // XHigh stays `high` and Max stays `max`.
-        let deepseek = with_effort_caps(
-            ModelConfig::deepseek("deepseek-v4-pro", "DeepSeek V4 Pro"),
+        for ceiling in [
+            ReasoningEffortCeiling::High,
             ReasoningEffortCeiling::XHigh,
-        );
-        assert_eq!(effort_for(&deepseek, ThinkingLevel::XHigh), "high");
-        assert_eq!(effort_for(&deepseek, ThinkingLevel::Max), "max");
-        let (config, compat) = thinking_config(&deepseek, ThinkingLevel::Off);
-        let body = build_request_body(&config, &deepseek, &compat);
-        assert!(body.get("reasoning_effort").is_none());
-        assert_eq!(body["thinking"]["type"], "disabled");
+            ReasoningEffortCeiling::Max,
+        ] {
+            let deepseek = with_effort_caps(
+                ModelConfig::deepseek("deepseek-v4-pro", "DeepSeek V4 Pro"),
+                ceiling,
+            );
+            assert_eq!(effort_for(&deepseek, ThinkingLevel::XHigh), "high");
+            assert_eq!(effort_for(&deepseek, ThinkingLevel::Max), "max");
+            let (config, compat) = thinking_config(&deepseek, ThinkingLevel::Off);
+            let body = build_request_body(&config, &deepseek, &compat);
+            assert!(body.get("reasoning_effort").is_none());
+            assert_eq!(body["thinking"]["type"], "disabled");
+        }
+    }
+
+    /// Thinking control without effort support: `thinking` is written and
+    /// `reasoning_effort` never is — a provider that did not declare the
+    /// field would reject it. Whatever the ceiling.
+    #[test]
+    fn thinking_control_without_effort_support_sends_no_effort() {
+        for ceiling in [
+            ReasoningEffortCeiling::High,
+            ReasoningEffortCeiling::XHigh,
+            ReasoningEffortCeiling::Max,
+        ] {
+            let compat = OpenAiCompat {
+                supports_thinking_control: true,
+                max_reasoning_effort: ceiling,
+                ..OpenAiCompat::default()
+            };
+            assert!(!compat.supports_reasoning_effort);
+            let mc = ModelConfig::openai_compat("http://h/v1", "m", "p", compat);
+            for level in ALL_LEVELS {
+                let (config, compat) = thinking_config(&mc, level);
+                let body = build_request_body(&config, &mc, &compat);
+                assert!(body.get("reasoning_effort").is_none(), "{level:?}");
+                let thinking = if level == ThinkingLevel::Off {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                assert_eq!(body["thinking"]["type"], thinking, "{level:?}");
+                assert_eq!(compat.chat_effort(level), None, "{level:?}");
+            }
+        }
     }
 
     /// The mapping every provider used before `max_reasoning_effort`
@@ -1552,10 +1590,10 @@ mod tests {
     }
 
     /// #502: `OpenAiCompat::chat_effort` is what the request carries, for
-    /// every preset, both ladders and every ceiling — so a host asking it
+    /// every preset listed here, both ladders and every ceiling — so a host asking it
     /// before sending gets the wire value, `None` meaning no field. This
     /// pins the builder to the method; the ladders' values are pinned by
-    /// the tests around it.
+    /// the tests around it and by `effort_ladders_by_value` in `model.rs`.
     #[test]
     fn chat_effort_is_what_the_request_carries() {
         let mut compats = vec![

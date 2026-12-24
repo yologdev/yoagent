@@ -675,21 +675,27 @@ impl OpenAiCompat {
     /// warning, so a host can tell a clamp before sending —
     /// `responses_effort(ThinkingLevel::XHigh)` is not `"xhigh"`, or
     /// `responses_effort(ThinkingLevel::Max)` is not `"max"`. (`Minimal` is
-    /// sent as `low` everywhere; that is the mapping, not a clamp.) A
-    /// [`ModelConfig`] whose `compat` is `None` is sent with
+    /// sent as `low` everywhere; that is the mapping, not a clamp.)
+    ///
+    /// Which method to ask follows [`ModelConfig::api`]: this one for
+    /// `OpenAiResponses` and `AzureOpenAiResponses`,
+    /// [`chat_effort`](Self::chat_effort) for `OpenAiCompletions`. A
+    /// [`ModelConfig`] whose `compat` is `None` — what
+    /// [`ModelConfig::openai_responses`] builds — is sent with
     /// `OpenAiCompat::default()`: ask that.
     ///
     /// ```
-    /// use yoagent::provider::{ModelConfig, OpenAiCompat};
+    /// use yoagent::provider::ModelConfig;
     /// use yoagent::ThinkingLevel;
     ///
-    /// // GPT-5.5 is declared with an `xhigh` ceiling.
-    /// let compat = ModelConfig::gpt_5_5().compat.unwrap_or_default();
-    /// assert_eq!(compat.responses_effort(ThinkingLevel::XHigh), Some("xhigh"));
-    /// assert_eq!(compat.responses_effort(ThinkingLevel::Max), Some("xhigh"));
-    /// // The default ceiling is `high`.
-    /// let compat = OpenAiCompat::default();
+    /// // No compat: the default ceiling, `high`.
+    /// let config = ModelConfig::openai_responses("gpt-5.4", "GPT-5.4");
+    /// let compat = config.compat.clone().unwrap_or_default();
     /// assert_eq!(compat.responses_effort(ThinkingLevel::Max), Some("high"));
+    /// // GPT-6 Astra is declared with a `max` ceiling.
+    /// let compat = ModelConfig::gpt_6_astra().compat.unwrap_or_default();
+    /// assert_eq!(compat.responses_effort(ThinkingLevel::XHigh), Some("xhigh"));
+    /// assert_eq!(compat.responses_effort(ThinkingLevel::Max), Some("max"));
     /// ```
     pub fn responses_effort(&self, level: ThinkingLevel) -> Option<&'static str> {
         use ReasoningEffortCeiling as Ceiling;
@@ -715,19 +721,26 @@ impl OpenAiCompat {
     ///
     /// Two ladders. With
     /// [`supports_thinking_control`](Self::supports_thinking_control)
-    /// (DeepSeek-style: `low`/`medium`/`high`/`max`), `XHigh` is sent as
-    /// `high` — DeepSeek's own documented mapping of a requested `xhigh`, so
-    /// it never selects the most expensive rung unasked — and only `Max`
-    /// sends `max`; [`max_reasoning_effort`](Self::max_reasoning_effort) is
-    /// not consulted. Otherwise it is the ceiling ladder of
-    /// [`responses_effort`](Self::responses_effort).
+    /// (DeepSeek-style; this crate sends `low`/`medium`/`high`/`max`),
+    /// `XHigh` is sent as `high` — DeepSeek's own documented mapping of a
+    /// requested `xhigh`, so it never selects the most expensive rung
+    /// unasked — and only `Max` sends `max`;
+    /// [`max_reasoning_effort`](Self::max_reasoning_effort) is not consulted,
+    /// and that `XHigh` → `high` is not logged as a clamp. Otherwise it is
+    /// the ceiling ladder of [`responses_effort`](Self::responses_effort).
     ///
     /// Pure, like `responses_effort`: no warning, so a host can ask before
-    /// sending.
+    /// sending. For a config whose [`ModelConfig::api`] is `OpenAiResponses`
+    /// or `AzureOpenAiResponses`, ask `responses_effort` instead.
     ///
     /// ```
-    /// use yoagent::provider::OpenAiCompat;
+    /// use yoagent::provider::{ModelConfig, OpenAiCompat};
     /// use yoagent::ThinkingLevel;
+    ///
+    /// // GPT-5.5 (Chat Completions) is declared with an `xhigh` ceiling.
+    /// let compat = ModelConfig::gpt_5_5().compat.unwrap_or_default();
+    /// assert_eq!(compat.chat_effort(ThinkingLevel::XHigh), Some("xhigh"));
+    /// assert_eq!(compat.chat_effort(ThinkingLevel::Max), Some("xhigh"));
     ///
     /// assert_eq!(OpenAiCompat::deepseek().chat_effort(ThinkingLevel::XHigh), Some("high"));
     /// assert_eq!(OpenAiCompat::deepseek().chat_effort(ThinkingLevel::Max), Some("max"));
@@ -4421,6 +4434,53 @@ mod tests {
         assert!(!first_effort_clamp(b, 0));
         assert!(first_effort_clamp(a, 1));
         assert!(!first_effort_clamp(a, 0) && !first_effort_clamp(a, 1));
+    }
+
+    /// #502: the public effort methods, value by value — not through a
+    /// request builder, which calls them.
+    #[test]
+    fn effort_ladders_by_value() {
+        use ReasoningEffortCeiling as C;
+        use ThinkingLevel::{High, Low, Max, Medium, Minimal, Off, XHigh};
+        let levels = [Off, Minimal, Low, Medium, High, XHigh, Max];
+        let low_to_high = [None, Some("low"), Some("low"), Some("medium"), Some("high")];
+        // (ceiling, what XHigh is sent as, what Max is sent as)
+        for (ceiling, xhigh, max) in [
+            (C::High, "high", "high"),
+            (C::XHigh, "xhigh", "xhigh"),
+            (C::Max, "xhigh", "max"),
+        ] {
+            let mut want = low_to_high.to_vec();
+            want.extend([Some(xhigh), Some(max)]);
+
+            // The ceiling ladder: Responses and Azure always; Chat
+            // Completions when the config sends an effort.
+            let mut compat = OpenAiCompat::openai();
+            compat.max_reasoning_effort = ceiling;
+            assert!(compat.supports_reasoning_effort && !compat.supports_thinking_control);
+            assert_eq!(levels.map(|l| compat.responses_effort(l)).to_vec(), want);
+            assert_eq!(levels.map(|l| compat.chat_effort(l)).to_vec(), want);
+
+            // No effort support: Chat Completions sends nothing, the
+            // Responses ladder is unaffected.
+            let plain = OpenAiCompat {
+                max_reasoning_effort: ceiling,
+                ..OpenAiCompat::default()
+            };
+            assert_eq!(levels.map(|l| plain.responses_effort(l)).to_vec(), want);
+            assert_eq!(levels.map(|l| plain.chat_effort(l)), [None; 7]);
+
+            // The DeepSeek-style ladder ignores the ceiling: `XHigh` is
+            // `high`, only `Max` is `max`.
+            let mut deepseek = OpenAiCompat::deepseek();
+            deepseek.max_reasoning_effort = ceiling;
+            let mut deepseek_want = low_to_high.to_vec();
+            deepseek_want.extend([Some("high"), Some("max")]);
+            assert_eq!(
+                levels.map(|l| deepseek.chat_effort(l)).to_vec(),
+                deepseek_want
+            );
+        }
     }
 
     #[test]

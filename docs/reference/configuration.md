@@ -159,8 +159,11 @@ except for `Off`.
 `High`) is declared per model — the Responses and Azure providers read it from
 `ModelConfig::compat` too. Presets: `gpt_6_astra` / `gpt_6_sol` /
 `gpt_6_1_sol` / `gpt_6_1_terra` / `gpt_6_luna` — `Max`; `gpt_5_5` — `XHigh`; `OpenAiCompat::xai()` — `XHigh`
-(Grok treats `xhigh` as `high` where it lacks the rung); everything else
-`High`. A clamp is logged once per model and clamp with `tracing::warn!`.
+(Grok treats `xhigh` as `high` where it lacks the rung);
+`OpenAiCompat::openrouter()` — `Max`; everything else `High`. A clamp is
+logged once per model and clamp with `tracing::warn!`; to know before sending,
+ask `OpenAiCompat::chat_effort(level)` (Chat Completions) or
+`OpenAiCompat::responses_effort(level)` (Responses, Azure).
 
 ³ The DeepSeek column applies when both `supports_thinking_control` and
 `supports_reasoning_effort` are set. DeepSeek maps a requested `xhigh` to

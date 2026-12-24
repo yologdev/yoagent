@@ -93,7 +93,9 @@ models (GPT-6 Astra, gpt-5, the o-series) reject with HTTP 400.
 
 `openai_responses(..)` sets `compat: None` — ceiling `high`, so `XHigh` and
 `Max` are sent as `high` (logged once per model and clamp with
-`tracing::warn!`). The
+`tracing::warn!`; to know before sending, ask
+`config.compat.clone().unwrap_or_default().responses_effort(level)`, which
+returns the effort the request will carry). The
 GPT-6 presets declare `max`, so `XHigh` sends `xhigh` and `Max` sends `max`.
 For another model, declare it:
 
