@@ -368,7 +368,8 @@ pub enum MaxTokensField {
 
 /// How a provider formats thinking/reasoning output.
 ///
-/// The stream reader no longer depends on it: every format's reasoning text
+/// No longer read by this crate, on either the request or the stream side;
+/// kept so stored configs load. The stream reader does not depend on it: every format's reasoning text
 /// is read from `delta.reasoning_content`, else `delta.reasoning`, else the
 /// `reasoning.text` entries of `delta.reasoning_details`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -747,10 +748,14 @@ impl OpenAiCompat {
     /// Compat flags for OpenRouter.
     ///
     /// A [`ThinkingLevel`] is sent as `reasoning_effort`, up to `max`:
-    /// OpenRouter takes every rung and fits it to the routed model. `Off`
-    /// sends nothing, since some routed models cannot run without reasoning.
-    /// For a model that answers `xhigh` or `max` with an error, lower
-    /// [`max_reasoning_effort`](Self::max_reasoning_effort).
+    /// OpenRouter's API reference lists every rung this crate sends. What a
+    /// routed model without a rung does with it is not documented; for one
+    /// that answers `xhigh` or `max` with an error, lower
+    /// [`max_reasoning_effort`](Self::max_reasoning_effort). `Off` sends
+    /// nothing, as for every preset.
+    ///
+    /// Streamed reasoning is shown as thinking but not sent back on later
+    /// turns (`reasoning_details` is not replayed).
     pub fn openrouter() -> Self {
         Self {
             supports_usage_in_streaming: true,

@@ -64,8 +64,9 @@ impl RetryConfig {
 impl ProviderError {
     /// Whether this error is safe to retry.
     ///
-    /// Retryable: rate limits, overloads and gateway errors (429, 502, 503, 504, 529, and the in-stream
-    /// equivalents) and network/transient errors.
+    /// Retryable: rate limits and overloads (429, 503, 529, and the in-stream
+    /// equivalents) and network/transient errors, which include a gateway's
+    /// 502 or 504.
     /// Not retryable: auth errors, API errors (bad request), cancellation.
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::RateLimited { .. } | Self::Network(_))

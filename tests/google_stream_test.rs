@@ -813,6 +813,35 @@ async fn a_503_is_retryable_with_its_retry_after() {
     );
 }
 
+/// A proxy's 504 is retried and keeps its text; Gemini's own 504
+/// `DEADLINE_EXCEEDED` — the model could not finish this prompt in time, and
+/// would not the next time — is not, over HTTP or in-stream (#495).
+#[tokio::test]
+async fn a_gateway_504_is_retried_a_model_deadline_is_not() {
+    const DEADLINE: &str = r#"{"error":{"code":504,"message":"Deadline expired before operation could complete.","status":"DEADLINE_EXCEEDED"}}"#;
+    for (body, retried) in [("upstream request timeout", true), (DEADLINE, false)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(504).set_body_string(body))
+            .mount(&server)
+            .await;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = GoogleProvider
+            .stream(
+                stream_config(&server.uri(), vec![Message::user("hi")]),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.is_retryable(), retried, "{body}: {err:?}");
+        assert!(err.to_string().contains(&body[..20]), "{err}");
+    }
+    let err = gemini_result(sse(&[DEADLINE])).await.unwrap_err();
+    assert!(!err.is_retryable(), "{err:?}");
+    assert!(err.to_string().contains("Deadline expired"), "{err}");
+}
+
 /// An in-stream overload (numeric 503 / `UNAVAILABLE`) is retried; an
 /// in-stream 429 `RESOURCE_EXHAUSTED` (often an exhausted quota) is not —
 /// see `in_stream_error_payload_fails_the_stream`.

@@ -56,7 +56,7 @@ pub struct OpenAiCompat {
 | MiniMax | `OpenAiCompat::minimax()` | Standard defaults, 1M context window |
 | Meta (Muse Spark, Muse Wonder) | `OpenAiCompat::meta()` | `max_completion_tokens`, `reasoning_effort`, streaming usage |
 | Z.ai (Zhipu) | `OpenAiCompat::zai()` | Standard defaults |
-| Qwen | `OpenAiCompat::qwen()` | Qwen reasoning content format, `max_tokens`, streaming usage |
+| Qwen | `OpenAiCompat::qwen()` | `max_tokens`, streaming usage |
 | Ollama | `OpenAiCompat::ollama()` | Inserts an empty assistant message after tool result runs |
 
 `OpenAiCompat` presets are lower-level quirk flags. A provider is first-class when it also has a `ModelConfig::*` constructor; see [Model Presets](model-presets.md).
@@ -120,8 +120,9 @@ on GPT-5.6 and GPT-6; `xhigh` on those plus GPT-5.5, GPT-5.4, gpt-5.2 and
 gpt-5.1-codex-max; gpt-5 and gpt-5.1 top out at `high`. The `gpt_5_5()`
 preset declares `XHigh`; `OpenAiCompat::xai()` declares `XHigh`, because xAI treats `xhigh`
 as `high` on Grok models without the rung instead of rejecting it;
-`OpenAiCompat::openrouter()` declares `Max`, because OpenRouter's API takes
-every rung for any routed model. For a
+`OpenAiCompat::openrouter()` declares `Max`, because OpenRouter's API
+reference lists every rung; a routed model may still reject one, in which
+case lower the ceiling. For a
 model with no preset:
 
 ```rust
@@ -252,8 +253,9 @@ ended on `length` or `content_filter`. A usage token count sent as explicit
 A failure reported inside the stream is an error, not a finished answer: a
 chunk with an `error` object (OpenRouter and other gateways send one, with a
 string or numeric `code`) and `finish_reason: "error"` both fail the turn. A
-rate limit or overload among them (`rate_limit_exceeded`, a numeric 502/503/504/529,
-…) is retried; anything else is final.
+rate limit or overload among them (`rate_limit_exceeded`, a numeric 503/529,
+…) is retried, and so is a gateway error (a numeric 502/504, unless its text
+names the model's own deadline); anything else is final.
 
 ## Auth
 

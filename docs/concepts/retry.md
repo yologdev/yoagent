@@ -1,6 +1,6 @@
 # Retry with Backoff
 
-When an LLM provider returns a transient error — a rate limit (HTTP 429), an overload or gateway error (502, 503, 504, 529) or a network failure — yoagent automatically retries with exponential backoff and jitter. No configuration required; it works out of the box.
+When an LLM provider returns a transient error — a rate limit (HTTP 429), an overload (503, 529), a gateway error (502, 504) or a network failure — yoagent automatically retries with exponential backoff and jitter. No configuration required; it works out of the box.
 
 ## How it works
 
@@ -21,22 +21,33 @@ Request → Error? → Retryable? → Wait (backoff + jitter) → Retry → ...
 
 | Error Type | Retried? | Why |
 |------------|----------|-----|
-| `RateLimited` (429, 503 / 529 overloaded, 502 / 504 gateway errors) | ✅ Yes | Temporary — provider will accept requests again soon |
-| `Network` | ✅ Yes | Transient — connection resets, timeouts, DNS failures |
+| `RateLimited` (429, and 503 / 529 overloaded) | ✅ Yes | Temporary — provider will accept requests again soon |
+| `Network` (and 502 / 504 from a gateway) | ✅ Yes | Transient — connection resets, timeouts, DNS failures, a proxy that could not reach the model |
 | `Auth` (401/403) | ❌ No | Permanent — wrong API key won't fix itself |
 | `Api` (400, 500, …) | ❌ No | Permanent — a bad request or a server bug fails the same way again |
 | `Cancelled` | ❌ No | User-initiated — respect the cancellation |
 
 HTTP 503 ("service unavailable") and 529 (Anthropic's "overloaded") are
 `RateLimited` too: the provider is out of capacity for now, and any
-`Retry-After` it sends is honoured. So are 502 ("bad gateway") and 504
-("gateway timeout"): a proxy in front of the model could not reach it, which
-says nothing about the request (Google's 504 `DEADLINE_EXCEEDED` is the
-exception: the model ran out of time on this prompt, so it stays `Api`). An in-stream overload is retried the same
+`Retry-After` it sends is honoured. An in-stream overload is retried the same
 way: Anthropic's `overloaded_error`, a `status` of `UNAVAILABLE`, or a numeric
-`code` of 502 / 503 / 504 / 529. Other 5xx responses stay `Api`. `RateLimited` carries no
-message, so the server's explanation is logged at `WARN` when the error is
-classified.
+`code` of 503 / 529. `RateLimited` carries no message, so the server's
+explanation is logged at `WARN` when the error is classified.
+
+HTTP 502 ("bad gateway") and 504 ("gateway timeout") are `Network` errors: a
+proxy in front of the model could not reach it or gave up waiting, which says
+nothing about the request. They are retried with the usual backoff (a
+`Retry-After` on them is not read), and the error keeps the status and the
+proxy's text, so a failure that never clears ends the turn saying what failed.
+An in-stream error with a numeric `code` of 502 or 504 — a router whose
+provider is down — is treated the same way. Two exceptions: a body that reads
+as a context overflow is still an overflow, and one naming the model's own
+deadline (`DEADLINE_EXCEEDED`, Google's 504 for a prompt the model could not
+finish in time) stays `Api`, since the same request would fail the same way.
+Other 5xx responses stay `Api`.
+
+A gateway timeout can follow a request the provider completed and billed. A
+host that would rather not re-send sets `RetryConfig::none()`.
 
 HTTP 429 is always `RateLimited`, even when the body contains a phrase that
 would otherwise read as a context overflow. A mid-stream error event is

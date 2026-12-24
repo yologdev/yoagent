@@ -229,7 +229,7 @@ let qwen_local = ModelConfig::openai_compat(
 );
 ```
 
-If a local serving layer also has its own quirks, combine the compat flags explicitly. For example, Qwen served by Ollama may need both Qwen reasoning parsing and Ollama's tool-result transcript workaround:
+If a local serving layer also has its own quirks, combine the compat flags explicitly. For example, Qwen served by Ollama may need both Qwen's compat flags and Ollama's tool-result transcript workaround:
 
 ```rust
 let mut compat = OpenAiCompat::qwen();

@@ -2270,7 +2270,7 @@ mod tests {
             exception_error("modelStreamErrorException", "boom", &Redactor::default()),
             ProviderError::Api(_)
         ));
-        // 503 is a retryable capacity error; other 5xx stay `Api`.
+        // 503 is a retryable capacity error; a 500 or 424 stays `Api`.
         assert!(
             exception_error("serviceUnavailableException", "busy", &Redactor::default())
                 .is_retryable()

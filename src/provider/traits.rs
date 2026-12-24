@@ -384,18 +384,10 @@ impl ProviderError {
         //
         // 529 (Anthropic "overloaded") and 503 ("service unavailable") mean
         // the provider is out of capacity for now: back off and retry, like a
-        // rate limit. So do 502 and 504: a proxy in front of the model could
-        // not reach it or gave up waiting, which says nothing about the
-        // request (#495). Other 5xx stay `Api` — a server bug that fails the
-        // same way every time should not be re-sent. So does Google's 504
-        // `DEADLINE_EXCEEDED`: the model itself ran out of time on this
-        // prompt, and would again.
-        let retried = match status {
-            429 | 502 | 503 | 529 => true,
-            504 => !message.contains(GOOGLE_DEADLINE_EXCEEDED),
-            _ => false,
-        };
-        if retried {
+        // rate limit. Other 5xx stay `Api` — a server bug that fails the same
+        // way every time should not be re-sent — except the two gateway
+        // statuses below.
+        if matches!(status, 429 | 503 | 529) {
             // `RateLimited` has no message: keep the server's explanation
             // ("Overloaded", "model is loading") in the log, redacted.
             let message = redactor.redact(message);
@@ -407,6 +399,14 @@ impl ProviderError {
             }
         } else if status == 401 || status == 403 {
             Self::Auth(redactor.redact(message))
+        } else if matches!(status, 502 | 504) && !is_model_deadline(message) {
+            // A proxy in front of the model could not reach it, or gave up
+            // waiting: that says nothing about the request, so it is retried
+            // (#495) — as `Network`, which keeps the status and the proxy's
+            // text for the error a run finally ends with. After the overflow
+            // check: a gateway relaying an overflow as a 502 must compact,
+            // not re-send.
+            Self::Network(redactor.redact(message))
         } else {
             Self::Api(redactor.redact(message))
         }
@@ -504,10 +504,13 @@ pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<
 /// A structured rate-limit or overload error — an `error` / `response.error`
 /// / top-level `type`, `code` or `status` such as `rate_limit_error`,
 /// `overloaded_error`, `no_capacity` or `unavailable`, or a numeric `code` of
-/// 502 / 503 / 504 / 529 — is [`ProviderError::RateLimited`], checked
+/// 503 / 529 — is [`ProviderError::RateLimited`], checked
 /// **before** the overflow phrases —
 /// the same order as the HTTP path, for the same reason. Otherwise the text
-/// is checked for known context-overflow patterns. Used by providers that
+/// is checked for known context-overflow patterns, and then for a numeric
+/// `code` of 502 / 504 (a router whose provider is down or timed out), which
+/// is [`ProviderError::Network`] — retried, with the payload kept — unless
+/// the text names the model's own deadline (`DEADLINE_EXCEEDED`). Used by providers that
 /// receive `"error"` events in the SSE stream. A rate limit's
 /// `retry_after_ms` is the wait its message names, if any (see
 /// `wait_named_in`).
@@ -529,9 +532,36 @@ pub(crate) fn classify_sse_error_event_redacted(
         ProviderError::ContextOverflow {
             message: redactor.redact(message),
         }
+    } else if is_gateway_payload(message) {
+        ProviderError::Network(redactor.redact(message))
     } else {
         ProviderError::Api(redactor.redact(message))
     }
+}
+
+/// Whether an in-stream error carries a numeric `code` of 502 or 504 — a
+/// router reporting that the provider behind it is down or timed out
+/// (OpenRouter: `{"error":{"code":502,…}}`) — and is not the model's own
+/// deadline. The in-stream form of the HTTP rule in
+/// [`ProviderError::classify`].
+fn is_gateway_payload(message: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(message) else {
+        return false;
+    };
+    let gateway = [v.get("error"), v.pointer("/response/error"), Some(&v)]
+        .into_iter()
+        .flatten()
+        .any(|e| matches!(e.get("code").and_then(|c| c.as_u64()), Some(502 | 504)));
+    gateway && !is_model_deadline(message)
+}
+
+/// Whether an error's text says the model itself did not finish this prompt
+/// within the server's deadline (Google's 504 has the status
+/// `DEADLINE_EXCEEDED`; a router may quote it). Retrying the same request
+/// fails the same way, so it is not a gateway error. A substring test on
+/// both paths, so a misfire only ever means "not retried".
+fn is_model_deadline(message: &str) -> bool {
+    message.contains("DEADLINE_EXCEEDED")
 }
 
 /// The wait a rate-limit message names, in ms: OpenAI's ends "Please try
@@ -589,7 +619,8 @@ fn wait_named_in(message: &str) -> Option<u64> {
 /// Google's in-stream `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}`
 /// is deliberately not listed: it stays an [`ProviderError::Api`] carrying the
 /// payload, as `google_stream_test` pins. Of numeric codes only the overloads
-/// (503, 529) and the gateway errors (502, 504) are read.
+/// (503, 529) are read here; the gateway codes (502, 504) are
+/// `is_gateway_payload`'s.
 const RATE_LIMIT_CODES: &[&str] = &[
     "too_many_requests",
     "no_capacity",
@@ -619,28 +650,18 @@ fn is_rate_limit_payload(message: &str) -> bool {
                 Some(serde_json::Value::String(s)) => {
                     RATE_LIMIT_CODES.contains(&s.to_ascii_lowercase().as_str())
                 }
-                // A numeric overload or gateway code (Gemini `{"code":503,…}`,
-                // OpenRouter `{"code":502|503|504|529,…}`), the HTTP statuses
-                // retried above. 429 is deliberately not read: Gemini's
+                // A numeric overload code (Gemini `{"code":503,…}`, OpenRouter
+                // `{"code":503|529,…}`). 429 is deliberately not read: Gemini's
                 // in-stream 429 (`RESOURCE_EXHAUSTED`) is often an exhausted
                 // quota, kept as `Api` so its message survives.
-                Some(serde_json::Value::Number(n)) if *key == "code" => match n.as_u64() {
-                    Some(502 | 503 | 529) => true,
-                    // Not Google's own deadline: see the HTTP path.
-                    Some(504) => {
-                        e.get("status").and_then(|s| s.as_str()) != Some(GOOGLE_DEADLINE_EXCEEDED)
-                    }
-                    _ => false,
-                },
+                Some(serde_json::Value::Number(n)) if *key == "code" => {
+                    matches!(n.as_u64(), Some(503 | 529))
+                }
                 _ => false,
             })
     });
     limited
 }
-
-/// The `status` of Google's 504: the model did not finish this prompt within
-/// the server's deadline. Retrying the same request fails the same way.
-const GOOGLE_DEADLINE_EXCEEDED: &str = "DEADLINE_EXCEEDED";
 
 /// A response body short enough for one log line.
 pub(crate) fn truncate_body(body: &str) -> String {
@@ -926,8 +947,8 @@ mod tests {
     }
 
     #[test]
-    fn overloaded_and_gateway_errors_are_retried_other_5xx_are_not() {
-        for status in [529, 503, 502, 504] {
+    fn overloaded_and_unavailable_are_retried_other_5xx_are_not() {
+        for status in [529, 503] {
             let err = ProviderError::classify_with_retry_after(status, "Overloaded", Some(1500));
             assert!(
                 matches!(
@@ -940,29 +961,75 @@ mod tests {
             );
             assert!(err.is_retryable());
         }
-        // An empty body, as a proxy sends it, is retried too.
-        for status in [502, 504] {
-            assert!(
-                ProviderError::classify(status, "").is_retryable(),
-                "{status}"
-            );
-        }
-        // Google's 504: the model ran out of time on this prompt.
-        let deadline = r#"{"error":{"code":504,"message":"Deadline expired before operation could complete.","status":"DEADLINE_EXCEEDED"}}"#;
-        let err = ProviderError::classify(504, deadline);
-        assert!(
-            matches!(&err, ProviderError::Api(text) if text.contains("Deadline expired")),
-            "{err:?}"
-        );
-        let err = classify_sse_error_event(deadline);
-        assert!(
-            matches!(&err, ProviderError::Api(text) if text.contains("Deadline expired")),
-            "{err:?}"
-        );
         for status in [500, 501, 505] {
             let err = ProviderError::classify(status, "Internal server error");
             assert!(matches!(err, ProviderError::Api(_)), "{status}: {err:?}");
             assert!(!err.is_retryable());
+        }
+    }
+
+    /// #495: a 502 or 504 is a proxy that could not reach the model. Retried,
+    /// and as `Network`, so the text a run finally ends with says what failed.
+    #[test]
+    fn gateway_errors_are_retried_and_keep_their_text() {
+        for status in [502, 504] {
+            let err = ProviderError::classify(status, "HTTP 502: upstream connect error");
+            assert!(
+                matches!(&err, ProviderError::Network(text) if text.contains("upstream connect")),
+                "{status}: {err:?}"
+            );
+            assert!(err.is_retryable());
+            // An empty body, as a proxy sends it.
+            assert!(
+                ProviderError::classify(status, "").is_retryable(),
+                "{status}"
+            );
+            // A proxy's `Retry-After` is not carried: the backoff decides.
+            let err = ProviderError::classify_with_retry_after(status, "", Some(0));
+            assert!(
+                matches!(err, ProviderError::Network(_)),
+                "{status}: {err:?}"
+            );
+            // A gateway relaying an overflow must compact, not re-send.
+            let err = ProviderError::classify(status, "maximum context length is 128000 tokens");
+            assert!(err.is_context_overflow(), "{status}: {err:?}");
+        }
+        for payload in [
+            r#"{"choices":[],"error":{"code":502,"message":"Provider returned error","metadata":{"error_type":"provider_unavailable"}}}"#,
+            r#"{"error":{"code":504,"message":"Upstream timed out"}}"#,
+        ] {
+            let err = classify_sse_error_event(payload);
+            assert!(
+                matches!(&err, ProviderError::Network(text) if text.contains("message")),
+                "{payload}: {err:?}"
+            );
+        }
+        let overflow = classify_sse_error_event(
+            r#"{"error":{"code":502,"message":"This endpoint's maximum context length is 128000 tokens"}}"#,
+        );
+        assert!(overflow.is_context_overflow(), "{overflow:?}");
+        // A string code is not a status.
+        let named = classify_sse_error_event(r#"{"error":{"code":"502","message":"x"}}"#);
+        assert!(matches!(named, ProviderError::Api(_)), "{named:?}");
+    }
+
+    /// The model's own deadline (Google's 504 `DEADLINE_EXCEEDED`, or a router
+    /// quoting it) fails the same way again: not retried, text kept.
+    #[test]
+    fn a_model_deadline_is_not_a_gateway_error() {
+        let google = r#"{"error":{"code":504,"message":"Deadline expired before operation could complete.","status":"DEADLINE_EXCEEDED"}}"#;
+        let routed = r#"{"error":{"code":504,"message":"Provider returned error","metadata":{"raw":"504 DEADLINE_EXCEEDED"}}}"#;
+        for payload in [google, routed] {
+            for err in [
+                ProviderError::classify(504, payload),
+                classify_sse_error_event(payload),
+            ] {
+                assert!(
+                    matches!(&err, ProviderError::Api(text) if text.contains("DEADLINE_EXCEEDED")),
+                    "{payload}: {err:?}"
+                );
+                assert!(!err.is_retryable());
+            }
         }
     }
 

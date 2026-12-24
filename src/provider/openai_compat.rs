@@ -682,7 +682,9 @@ struct OpenAiChunk {
 impl OpenAiDelta {
     /// This chunk's reasoning text, from the first field that carries any:
     /// `reasoning_content` (DeepSeek, Qwen), `reasoning` (xAI, OpenRouter),
-    /// then the `reasoning.text` entries of `reasoning_details` (OpenRouter).
+    /// then `reasoning_details` (OpenRouter): the `text` of its
+    /// `reasoning.text` entries and the `summary` of its `reasoning.summary`
+    /// ones; other entries (encrypted data) carry nothing to show.
     /// One field per chunk, so a server that sends the text in two of them is
     /// not read twice (#497).
     fn reasoning_text(&self) -> Option<std::borrow::Cow<'_, str>> {
@@ -699,8 +701,14 @@ impl OpenAiDelta {
             .and_then(|details| details.as_array())
             .into_iter()
             .flatten()
-            .filter(|entry| entry.get("type").and_then(|t| t.as_str()) == Some("reasoning.text"))
-            .filter_map(|entry| entry.get("text").and_then(|t| t.as_str()))
+            .filter_map(|entry| {
+                let key = match entry.get("type")?.as_str()? {
+                    "reasoning.text" => "text",
+                    "reasoning.summary" => "summary",
+                    _ => return None,
+                };
+                entry.get(key)?.as_str()
+            })
             .collect();
         (!details.is_empty()).then_some(Cow::Owned(details))
     }
@@ -1531,16 +1539,27 @@ mod tests {
         })
     }
 
-    /// #496: OpenRouter takes every rung and fits it to the routed model, so
-    /// the preset sends the level as asked; `Off` sends nothing.
+    /// #496: the OpenRouter preset sends every level, up to `max` (`Minimal`
+    /// as `low`, like every preset); `Off` sends nothing. Through
+    /// `ModelConfig::preset` too — a routed DeepSeek id uses OpenRouter's
+    /// ladder, not DeepSeek's own.
     #[test]
     fn the_openrouter_preset_sends_the_effort_up_to_max() {
-        let mc = ModelConfig::openai_compat(
+        let by_hand = ModelConfig::openai_compat(
             "https://openrouter.ai/api/v1",
-            "deepseek/deepseek-v4.1-flash",
+            "some/model",
             "openrouter",
             OpenAiCompat::openrouter(),
         );
+        let preset = ModelConfig::preset("openrouter", "deepseek/deepseek-v4.1-flash")
+            .expect("a routed model with bundled limits");
+        for mc in [by_hand, preset] {
+            assert_openrouter_ladder(&mc);
+        }
+    }
+
+    fn assert_openrouter_ladder(mc: &ModelConfig) {
+        let mc = mc.clone();
         for (level, sent) in [
             (ThinkingLevel::Off, None),
             (ThinkingLevel::Minimal, Some("low")),
@@ -1555,8 +1574,10 @@ mod tests {
             assert_eq!(
                 body.get("reasoning_effort").and_then(|e| e.as_str()),
                 sent,
-                "{level:?}"
+                "{} at {level:?}",
+                mc.id
             );
+            assert!(body.get("thinking").is_none(), "{} at {level:?}", mc.id);
         }
     }
 
