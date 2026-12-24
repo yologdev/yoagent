@@ -111,6 +111,7 @@ pub struct Agent {
     pub tool_execution: ToolExecutionStrategy,
     pub retry_config: crate::retry::RetryConfig,
     max_retry_after: Option<std::time::Duration>,
+    rate_limit_window: Option<std::time::Duration>,
 
     // Lifecycle callbacks
     before_turn: Option<BeforeTurnFn>,
@@ -393,6 +394,7 @@ impl Agent {
             tool_execution: ToolExecutionStrategy::default(),
             retry_config: crate::retry::RetryConfig::default(),
             max_retry_after: None,
+            rate_limit_window: None,
             before_turn: None,
             after_turn: None,
             on_error: None,
@@ -596,6 +598,20 @@ impl Agent {
     /// [`AgentLoopConfig::max_retry_after`](crate::agent_loop::AgentLoopConfig::max_retry_after).
     pub fn with_max_retry_after(mut self, max: std::time::Duration) -> Self {
         self.max_retry_after = Some(max);
+        self
+    }
+
+    /// A time budget for rate limits, separate from
+    /// `retry_config.max_retries`: a turn's rate limits (429, overloads) are
+    /// retried for up to `window` from its first one, a wait the server names
+    /// is made in full when it fits what is left (not capped at
+    /// `max_delay_ms`), and `max_retries` counts only network errors. A named
+    /// wait that does not fit, or a limit that outlasts the window, ends the
+    /// turn as an `Error` saying so. Off by default: rate limits then share
+    /// `max_retries`. See
+    /// [`AgentLoopConfig::rate_limit_window`](crate::agent_loop::AgentLoopConfig::rate_limit_window).
+    pub fn with_rate_limit_window(mut self, window: std::time::Duration) -> Self {
+        self.rate_limit_window = Some(window);
         self
     }
 
@@ -1784,6 +1800,7 @@ impl Agent {
         config.tool_execution = self.tool_execution.clone();
         config.retry_config = self.retry_config.clone();
         config.max_retry_after = self.max_retry_after;
+        config.rate_limit_window = self.rate_limit_window;
         config.get_follow_up_messages = Some(Box::new(move || {
             let mut queue = follow_up_queue.lock().unwrap();
             match follow_up_mode {

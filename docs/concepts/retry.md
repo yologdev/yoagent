@@ -138,6 +138,41 @@ name no wait. The setting only decides whether to give up at once: every wait th
 is still capped at `max_delay_ms` (30 s by default). Off by default. Also
 `SubAgentTool::with_max_retry_after` and the `AgentLoopConfig::max_retry_after` field.
 
+## A separate budget for rate limits
+
+By default rate limits and network errors share `max_retries`, and they want opposite things. A
+rate limit is waited out: the right budget is time, sized by what the server asks. A network error
+can cost a whole stalled request each time: the right budget is a small count. Raising
+`max_retries` for the first makes the second worse. To separate them, give rate limits a time
+window:
+
+```rust
+let agent = Agent::from_config(config)
+    .with_rate_limit_window(Duration::from_secs(300));
+```
+
+With a window set, for each turn:
+
+- Rate limits (429, 503, 529 and their in-stream forms) are retried for up to the window, measured
+  from the turn's first one. They do not use up `max_retries`, which then counts network errors
+  only.
+- A wait the server names is made in full, not capped at `max_delay_ms`, when it fits what is left
+  of the window. One that does not fit ends the turn at once as `StopReason::Error` ("Rate
+  limited: the server asked to wait 120.0s, longer than the 45.0s left of the 300.0s allowed by
+  rate_limit_window; not retried").
+- A rate limit that names no wait, or a wait of zero, backs off by `initial_delay_ms`,
+  `backoff_multiplier` and `max_delay_ms` as usual, cut to what is left of the window. When the
+  window is used up the turn fails ("still rate limited after the 300.0s allowed by
+  rate_limit_window").
+- `max_retry_after` still judges each wait first, so the two can bound one wait and the total
+  separately.
+- A `ProviderRetry` for a rate limit reports `max_attempts` as `attempt + 1`: the bound is time,
+  not a count.
+
+The window is per turn, so a long run can wait that long more than once; `ExecutionLimits`'
+duration still bounds the run as a whole. Off by default. Also
+`SubAgentTool::with_rate_limit_window` and the `AgentLoopConfig::rate_limit_window` field.
+
 ## Observability
 
 ### Events

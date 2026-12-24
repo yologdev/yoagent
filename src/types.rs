@@ -1118,7 +1118,11 @@ pub enum AgentEvent {
     ProviderRetry {
         /// The attempt that failed, 1-based.
         attempt: usize,
-        /// Attempts allowed in total: `RetryConfig::max_retries + 1`.
+        /// Attempts allowed in total: `RetryConfig::max_retries + 1`. Under
+        /// [`rate_limit_window`](crate::agent_loop::AgentLoopConfig::rate_limit_window)
+        /// a rate limit's retries are bounded by time instead, so this is
+        /// `attempt + 1` for one (the next attempt is all that is known), and
+        /// for a network error the attempts made plus the retries left.
         max_attempts: usize,
         /// The provider error, as text.
         error: String,

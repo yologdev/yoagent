@@ -1929,6 +1929,29 @@ impl yoagent::provider::StreamProvider for AskedToWaitAnHour {
     }
 }
 
+/// `Agent::with_rate_limit_window` reaches the loop: an hour does not fit a
+/// minute's window, so the turn fails naming the setting.
+#[tokio::test]
+async fn agent_rate_limit_window_reaches_the_loop() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut agent = Agent::from_provider(AskedToWaitAnHour(calls.clone()), ModelConfig::mock())
+        .with_rate_limit_window(std::time::Duration::from_secs(60));
+    let mut rx = agent.prompt("hi").await;
+    while rx.recv().await.is_some() {}
+    agent.finish().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let Some(AgentMessage::Llm(Message::Assistant { error_message, .. })) = agent.messages().last()
+    else {
+        panic!("expected an assistant message");
+    };
+    assert!(
+        error_message
+            .as_deref()
+            .is_some_and(|e| e.contains("rate_limit_window")),
+        "{error_message:?}"
+    );
+}
+
 /// `Agent::with_max_retry_after` reaches the loop: the hour is not waited
 /// for (even clamped) nor retried.
 #[tokio::test]
