@@ -751,6 +751,7 @@ pub enum CacheStrategy {
 /// [`OpenAiCompat::supports_reasoning_effort`]: crate::provider::OpenAiCompat::supports_reasoning_effort
 /// [`OpenAiCompat::max_reasoning_effort`]: crate::provider::OpenAiCompat::max_reasoning_effort
 /// [`OpenAiCompat::xai`]: crate::provider::OpenAiCompat::xai
+/// [`OpenAiCompat::openrouter`]: crate::provider::OpenAiCompat::openrouter
 /// [`ReasoningEffortCeiling`]: crate::provider::ReasoningEffortCeiling
 /// [`GoogleCompat::thinking_level`]: crate::provider::GoogleCompat::thinking_level
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
