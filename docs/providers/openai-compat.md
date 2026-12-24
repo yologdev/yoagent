@@ -47,16 +47,16 @@ pub struct OpenAiCompat {
 | Provider | Constructor | Key Differences |
 |----------|-------------|-----------------|
 | OpenAI | `OpenAiCompat::openai()` | `developer` role, `max_completion_tokens`, `store`, `reasoning_effort` |
-| xAI (Grok) | `OpenAiCompat::xai()` | `reasoning` field for thinking (not `reasoning_content`); effort ceiling `xhigh` |
+| xAI (Grok) | `OpenAiCompat::xai()` | Effort ceiling `xhigh` |
 | Groq | `OpenAiCompat::groq()` | Standard defaults |
 | Cerebras | `OpenAiCompat::cerebras()` | Standard defaults |
-| OpenRouter | `OpenAiCompat::openrouter()` | `max_completion_tokens` |
+| OpenRouter | `OpenAiCompat::openrouter()` | `max_completion_tokens`, `reasoning_effort`; effort ceiling `max` |
 | Mistral | `OpenAiCompat::mistral()` | `max_tokens` field |
 | DeepSeek | `OpenAiCompat::deepseek()` | `max_tokens`, `thinking`, `reasoning_effort`, 1M context window |
 | MiniMax | `OpenAiCompat::minimax()` | Standard defaults, 1M context window |
 | Meta (Muse Spark, Muse Wonder) | `OpenAiCompat::meta()` | `max_completion_tokens`, `reasoning_effort`, streaming usage |
 | Z.ai (Zhipu) | `OpenAiCompat::zai()` | Standard defaults |
-| Qwen | `OpenAiCompat::qwen()` | Qwen reasoning content format, `max_tokens`, streaming usage |
+| Qwen | `OpenAiCompat::qwen()` | `max_tokens`, streaming usage |
 | Ollama | `OpenAiCompat::ollama()` | Inserts an empty assistant message after tool result runs |
 
 `OpenAiCompat` presets are lower-level quirk flags. A provider is first-class when it also has a `ModelConfig::*` constructor; see [Model Presets](model-presets.md).
@@ -119,7 +119,10 @@ Per OpenAI's model pages and Azure's reasoning guide (2026-09-25): `max` exists
 on GPT-5.6 and GPT-6; `xhigh` on those plus GPT-5.5, GPT-5.4, gpt-5.2 and
 gpt-5.1-codex-max; gpt-5 and gpt-5.1 top out at `high`. The `gpt_5_5()`
 preset declares `XHigh`; `OpenAiCompat::xai()` declares `XHigh`, because xAI treats `xhigh`
-as `high` on Grok models without the rung instead of rejecting it. For a
+as `high` on Grok models without the rung instead of rejecting it;
+`OpenAiCompat::openrouter()` declares `Max`, because OpenRouter's API
+reference lists every rung; a routed model may still reject one, in which
+case lower the ceiling. For a
 model with no preset:
 
 ```rust
@@ -140,11 +143,12 @@ as `high` there too and only `Max` selects DeepSeek's `max` rung.
 The OpenAI Responses and Azure OpenAI providers apply the same ceiling
 columns, read from `ModelConfig::compat`.
 
-The `ThinkingFormat` enum controls how reasoning content is parsed from streams:
-
-- `ThinkingFormat::OpenAi` — Uses `reasoning_content` field (DeepSeek, default)
-- `ThinkingFormat::Xai` — Uses `reasoning` field (Grok)
-- `ThinkingFormat::Qwen` — Uses `reasoning_content` field (Qwen)
+Streamed reasoning text is read the same way for every preset, from the first
+of these a chunk carries: `delta.reasoning_content` (DeepSeek, Qwen),
+`delta.reasoning` (xAI, OpenRouter), then the `reasoning.text` entries of
+`delta.reasoning_details` (OpenRouter). A server that sends the same text in
+two of them is read once. `ThinkingFormat` no longer selects the field; it is
+kept so stored configs still load.
 
 ## Local Servers (LM Studio, Ollama, llama.cpp, vLLM)
 
@@ -250,7 +254,8 @@ A failure reported inside the stream is an error, not a finished answer: a
 chunk with an `error` object (OpenRouter and other gateways send one, with a
 string or numeric `code`) and `finish_reason: "error"` both fail the turn. A
 rate limit or overload among them (`rate_limit_exceeded`, a numeric 503/529,
-…) is retried; anything else is final.
+…) is retried, and so is a gateway error (a numeric 502/504, unless its text
+names the model's own deadline); anything else is final.
 
 ## Auth
 

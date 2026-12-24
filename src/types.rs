@@ -667,9 +667,11 @@ pub enum CacheStrategy {
 /// where a provider's ladder is shorter than this one the upper levels are
 /// **clamped** to the highest value this crate knows the provider accepts
 /// rather than sent as a value it would reject —
-/// with one exception: Anthropic's adaptive `effort` is passed through
+/// with two exceptions: Anthropic's adaptive `effort` is passed through
 /// unclamped, so a model with a shorter effort ladder can reject it (see
-/// below). What each level becomes, per provider:
+/// below), and so is the effort to OpenRouter, whose API lists every rung
+/// while a routed model may not take it. What each level becomes, per
+/// provider:
 ///
 /// | Level     | Anthropic (adaptive) | Anthropic legacy / Bedrock budget | OpenAI-compat `reasoning_effort`¹ / OpenAI Responses / Azure `reasoning.effort`, by ceiling⁴ | DeepSeek `reasoning_effort`² | Gemini 2.x / Vertex `thinkingBudget`³ |
 /// |-----------|----------|--------|----------|--------|--------|
@@ -696,7 +698,8 @@ pub enum CacheStrategy {
 /// Responses and Azure providers read it from `ModelConfig::compat`.
 /// Presets: `gpt_6_astra`, `gpt_6_sol`, `gpt_6_1_sol`, `gpt_6_1_terra`,
 /// `gpt_6_luna` — `Max`; `gpt_5_5` — `XHigh`; [`OpenAiCompat::xai`] — `XHigh` (Grok models without the rung
-/// treat `xhigh` as `high`); every other config `High`.
+/// treat `xhigh` as `high`); [`OpenAiCompat::openrouter`] — `Max` (OpenRouter's
+/// API lists every rung); every other config `High`.
 ///
 /// ² "DeepSeek" means any OpenAI-compat provider with both
 /// [`OpenAiCompat::supports_thinking_control`] and
@@ -750,6 +753,7 @@ pub enum CacheStrategy {
 /// [`OpenAiCompat::supports_reasoning_effort`]: crate::provider::OpenAiCompat::supports_reasoning_effort
 /// [`OpenAiCompat::max_reasoning_effort`]: crate::provider::OpenAiCompat::max_reasoning_effort
 /// [`OpenAiCompat::xai`]: crate::provider::OpenAiCompat::xai
+/// [`OpenAiCompat::openrouter`]: crate::provider::OpenAiCompat::openrouter
 /// [`ReasoningEffortCeiling`]: crate::provider::ReasoningEffortCeiling
 /// [`GoogleCompat::thinking_level`]: crate::provider::GoogleCompat::thinking_level
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
