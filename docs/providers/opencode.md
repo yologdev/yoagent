@@ -17,7 +17,7 @@ Gemini models on Zen are **not supported** — Zen serves them over a Google-nat
 
 Jev models (`jev-*`) are **not supported** either — Zen serves them on its `/systemone` evaluation endpoint. They fall through the same way, with a warning.
 
-`claude-*` ids get the same compat flags as the matching `ModelConfig::claude_*` preset, inferred from the version in the id (`AnthropicCompat::for_claude_id`): budget-based thinking before Claude 4.6 (e.g. Haiku 4.5), adaptive thinking from 4.6, and native structured outputs from 4.5 — so `prompt_structured` works on models that reject forced tool choice, such as Opus 5.5 and Fable 5.1.
+`claude-*` ids get the same compat flags as the matching `ModelConfig::claude_*` preset, inferred from the version in the id (`AnthropicCompat::for_claude_id`): budget-based thinking before Claude 4.6 (e.g. Haiku 4.5), adaptive thinking from 4.6, the effort levels the model takes (`xhigh` from 4.7, `max` from 4.6), and native structured outputs from 4.5 — so `prompt_structured` works on models that reject forced tool choice, such as Opus 5.5 and Fable 5.1.
 
 The routing table mirrors the Zen/Go endpoint docs as of September 2026. OpenCode can change gateway-side routing at any time — if a model errors, verify its protocol against `{base}/models`.
 

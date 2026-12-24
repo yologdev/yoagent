@@ -665,8 +665,9 @@ pub enum CacheStrategy {
 ///
 /// A provider-neutral ladder. Each provider maps it onto its own knob, and
 /// where a provider's ladder is shorter than this one the upper levels are
-/// **clamped** to the highest value this crate knows the provider accepts
-/// rather than sent as a value it would reject —
+/// **clamped** down to the nearest value this crate knows the provider (or,
+/// on Anthropic, the model) accepts rather than sent as a value it would
+/// reject —
 /// with one exception: the effort to OpenRouter is passed through, since its
 /// API lists every rung while a routed model may not take it. What each
 /// level becomes, per provider:
@@ -689,7 +690,7 @@ pub enum CacheStrategy {
 /// and xAI's Grok cannot disable reasoning at all, so `Off` leaves it at its
 /// default (`high`). This crate never sends OpenAI's `none` rung, which some
 /// models reject with HTTP 400. A clamp (`XHigh`/`Max` sent lower) is logged
-/// once per process with `tracing::warn!`.
+/// once per model and clamp with `tracing::warn!`.
 ///
 /// ⁴ The ceiling is [`OpenAiCompat::max_reasoning_effort`], a
 /// [`ReasoningEffortCeiling`] declared per model (default `High`); the
@@ -735,9 +736,10 @@ pub enum CacheStrategy {
 /// [`AnthropicCompat::supports_xhigh_effort`] and
 /// [`AnthropicCompat::supports_max_effort`] (both on by default; inferred
 /// from a Claude id by [`AnthropicCompat::for_claude_id`]): `xhigh` arrived
-/// with Claude 4.7 and `max` with 4.6, so on Opus 4.6 / Sonnet 4.6 `XHigh`
-/// is sent as `high` *(clamped)* and `Max` as `max`. A level the model lacks
-/// goes down, never up, and the clamp is logged once per model;
+/// with Claude 4.7 and `max` with 4.6, so on Opus 4.6 / Sonnet 4.6 (and
+/// Mythos Preview) `XHigh` is sent as `high` *(clamped)* and `Max` as `max`.
+/// A level the model lacks goes down, never up, and the clamp is logged once
+/// per model and clamp;
 /// [`AnthropicCompat::effort`] answers what a level becomes.
 ///
 /// [`AnthropicCompat::supports_xhigh_effort`]: crate::provider::AnthropicCompat::supports_xhigh_effort
@@ -783,14 +785,15 @@ pub enum ThinkingLevel {
     /// Above `High`, below `Max` — Anthropic's and OpenAI's `xhigh`. Where a
     /// provider or model has no `xhigh` rung it is clamped down to that
     /// provider's `High` value (see the table above) — on Anthropic, for a
-    /// model declared without the rung (Opus 4.6 / Sonnet 4.6). Serializes
+    /// model declared without the rung (Opus 4.6 / Sonnet 4.6 / Mythos
+    /// Preview). Serializes
     /// as `"xhigh"`.
     XHigh,
     /// The highest setting this crate sends — Anthropic's, DeepSeek's and
     /// (on GPT-5.6 / GPT-6) OpenAI's `max`. Elsewhere it is clamped to the
     /// highest value this crate knows is accepted — for OpenAI-shaped
-    /// providers, the model's declared `max_reasoning_effort` (see the table
-    /// above).
+    /// providers, the model's declared `max_reasoning_effort`; on Anthropic,
+    /// for a model declared without `max` (see the table above).
     Max,
 }
 

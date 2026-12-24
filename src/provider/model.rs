@@ -573,12 +573,20 @@ impl Default for OpenAiCompat {
 /// names the model whose config needs the change.
 ///
 /// `setting` names the config field(s) that declare the ladder, for the
-/// message.
-fn warn_effort_clamp(model: &str, level: ThinkingLevel, sent: &'static str, setting: &str) {
+/// message. `family` is [`OPENAI_CLAMPS`] or [`ANTHROPIC_CLAMPS`]: each keeps
+/// its own once-per-model record, so one model id used on both protocols
+/// still gets the warning that names the setting of each.
+fn warn_effort_clamp(
+    model: &str,
+    level: ThinkingLevel,
+    sent: &'static str,
+    setting: &str,
+    family: usize,
+) {
     let Some(slot) = effort_clamp_slot(level, sent) else {
         return;
     };
-    if first_effort_clamp(model, slot) {
+    if first_effort_clamp(model, family + slot) {
         tracing::warn!(
             model,
             requested = ?level,
@@ -590,8 +598,15 @@ fn warn_effort_clamp(model: &str, level: ThinkingLevel, sent: &'static str, sett
     }
 }
 
+/// First slot of the OpenAI ceiling's clamps in [`first_effort_clamp`].
+const OPENAI_CLAMPS: usize = 0;
+/// First slot of the Anthropic effort flags' clamps: after the three kinds
+/// [`effort_clamp_slot`] knows.
+const ANTHROPIC_CLAMPS: usize = 3;
+
 /// Records clamp `slot` for `model`; true the first time that pair is seen in
-/// this process. A per-model bitmask of the three clamp kinds: the lookup
+/// this process. A per-model bitmask of the three clamp kinds, per family
+/// ([`OPENAI_CLAMPS`], [`ANTHROPIC_CLAMPS`]): the lookup
 /// borrows the id, so only a model's first clamp allocates, and the path runs
 /// only when a request actually clamps.
 fn first_effort_clamp(model: &str, slot: usize) -> bool {
@@ -675,7 +690,13 @@ impl OpenAiCompat {
                 Ceiling::High => "high",
             },
         };
-        warn_effort_clamp(model, level, effort, "OpenAiCompat::max_reasoning_effort");
+        warn_effort_clamp(
+            model,
+            level,
+            effort,
+            "OpenAiCompat::max_reasoning_effort",
+            OPENAI_CLAMPS,
+        );
         Some(effort)
     }
 
@@ -885,10 +906,14 @@ pub struct AnthropicCompat {
     /// the request.
     ///
     /// `true` by default, and for a persisted config without the field — the
-    /// behaviour before the flag existed. [`for_claude_id`](Self::for_claude_id)
-    /// infers both flags; a clamp is logged once per model with
-    /// `tracing::warn!`, and [`effort`](Self::effort) answers what a level
-    /// becomes.
+    /// behaviour before the flag existed, so a config for a 4.6 model stored
+    /// by an earlier version keeps sending `xhigh` until it is built again.
+    /// [`for_claude_id`](Self::for_claude_id) infers both flags; a clamp is
+    /// logged once per model and clamp with `tracing::warn!`, and
+    /// [`effort`](Self::effort) answers what a level becomes.
+    ///
+    /// Read only with [`adaptive_thinking`](Self::adaptive_thinking):
+    /// budget-based thinking sends no effort, whatever the two flags say.
     pub supports_xhigh_effort: bool,
     /// The model takes `output_config.effort: "max"`. When `false`,
     /// [`ThinkingLevel::Max`] is sent as `xhigh`, or as `high` when
@@ -910,10 +935,14 @@ impl Default for AnthropicCompat {
 }
 
 impl AnthropicCompat {
-    /// Compat flags for pre-4.6 Claude models (budget-based extended thinking).
+    /// Compat flags for pre-4.6 Claude models (budget-based extended
+    /// thinking). Those models have neither `xhigh` nor `max`, so both effort
+    /// flags are off — unread while thinking is budget-based.
     pub fn legacy() -> Self {
         Self {
             adaptive_thinking: false,
+            supports_xhigh_effort: false,
+            supports_max_effort: false,
             ..Self::default()
         }
     }
@@ -930,24 +959,31 @@ impl AnthropicCompat {
         self
     }
 
-    /// Set [`supports_xhigh_effort`](Self::supports_xhigh_effort) and
-    /// [`supports_max_effort`](Self::supports_max_effort).
-    pub fn with_effort_levels(mut self, xhigh: bool, max: bool) -> Self {
-        self.supports_xhigh_effort = xhigh;
-        self.supports_max_effort = max;
+    /// Set [`supports_xhigh_effort`](Self::supports_xhigh_effort).
+    pub fn with_xhigh_effort(mut self, on: bool) -> Self {
+        self.supports_xhigh_effort = on;
         self
     }
 
-    /// The `output_config.effort` a request with `level` carries under these
-    /// flags, or `None` when it carries none: [`ThinkingLevel::Off`], or
-    /// budget-based thinking ([`adaptive_thinking`](Self::adaptive_thinking)
-    /// off).
+    /// Set [`supports_max_effort`](Self::supports_max_effort).
+    pub fn with_max_effort(mut self, on: bool) -> Self {
+        self.supports_max_effort = on;
+        self
+    }
+
+    /// The `output_config.effort` string a request with `level` carries
+    /// under these flags, or `None` when it carries none:
+    /// [`ThinkingLevel::Off`], or budget-based thinking
+    /// ([`adaptive_thinking`](Self::adaptive_thinking) off). (A structured
+    /// output request that forces a tool call sends no thinking and no effort
+    /// either; this does not know about the request.)
     ///
     /// A level the model lacks is sent as the nearest one **below** it that
     /// the model takes, never a higher one: `XHigh` without `xhigh` is
     /// `high` even on a model that takes `max`. So a host can tell a clamp
-    /// before sending: `compat.effort(level)` differs from the level asked
-    /// for.
+    /// before sending: `effort(ThinkingLevel::XHigh)` is not `"xhigh"`, or
+    /// `effort(ThinkingLevel::Max)` is not `"max"`. (`Minimal` is sent as
+    /// `low` on every model; that is the mapping, not a clamp.)
     ///
     /// ```
     /// use yoagent::provider::AnthropicCompat;
@@ -978,12 +1014,17 @@ impl AnthropicCompat {
     /// clamped. What the request builder calls.
     pub(crate) fn effort_or_warn(&self, model: &str, level: ThinkingLevel) -> Option<&'static str> {
         let effort = self.effort(level)?;
-        warn_effort_clamp(
-            model,
-            level,
-            effort,
-            "AnthropicCompat::supports_xhigh_effort / supports_max_effort",
-        );
+        // The flag(s) behind this clamp. `XHigh` on a model that takes `max`
+        // is the common one (Claude 4.6), and has a way up worth naming.
+        let setting = match (level, effort) {
+            (ThinkingLevel::XHigh, _) if self.supports_max_effort => {
+                "AnthropicCompat::supports_xhigh_effort is off; ThinkingLevel::Max is sent as `max`"
+            }
+            (ThinkingLevel::XHigh, _) => "AnthropicCompat::supports_xhigh_effort is off",
+            (ThinkingLevel::Max, "xhigh") => "AnthropicCompat::supports_max_effort is off",
+            _ => "AnthropicCompat::supports_xhigh_effort and supports_max_effort are off",
+        };
+        warn_effort_clamp(model, level, effort, setting, ANTHROPIC_CLAMPS);
         Some(effort)
     }
 
@@ -1005,10 +1046,10 @@ impl AnthropicCompat {
     ///
     /// An id with no recognizable version (a new family name, say) is treated
     /// as current generation: adaptive thinking, native structured outputs,
-    /// every effort level — except `claude-mythos-preview` (with or without
-    /// a suffix), which takes `max` but not `xhigh`.
+    /// every effort level — except an id containing `mythos-preview` (any
+    /// case, any prefix or suffix), which takes `max` but not `xhigh`.
     ///
-    /// The id must start with `claude-`: one with a vendor prefix
+    /// The id must start with `claude-`: a versioned one with a vendor prefix
     /// (`anthropic/claude-opus-4-6`, `us.anthropic.claude-…`) has no version
     /// this reads, so it gets the current-generation flags. Strip the prefix
     /// first.
@@ -1017,7 +1058,7 @@ impl AnthropicCompat {
         if id.to_ascii_lowercase().contains("mythos-preview") {
             return Self::default()
                 .with_native_structured_output(true)
-                .with_effort_levels(false, true);
+                .with_xhigh_effort(false);
         }
         match claude_version(id) {
             Some(v) => {
@@ -1027,7 +1068,8 @@ impl AnthropicCompat {
                     Self::default()
                 };
                 base.with_native_structured_output(v >= (4, 5))
-                    .with_effort_levels(v >= (4, 7), v >= (4, 6))
+                    .with_xhigh_effort(v >= (4, 7))
+                    .with_max_effort(v >= (4, 6))
             }
             None => Self::default().with_native_structured_output(true),
         }
@@ -1038,7 +1080,8 @@ impl AnthropicCompat {
 /// `claude-{family}-{major}[-{minor}][-{date}]` (`claude-haiku-4-5`,
 /// `claude-sonnet-4-20250514`, `claude-opus-4.5`) or the older
 /// `claude-{major}[-{minor}]-{family}` (`claude-3-5-sonnet-20241022`).
-/// A date suffix is not a minor version. A version token may carry a suffix
+/// A date suffix is not a version, minor or major (an id with a family name
+/// and a date only has none). A version token may carry a suffix
 /// after its digits — a context-window tag (`claude-opus-4-6[1m]`), a Vertex
 /// date (`claude-sonnet-4-5@20250929`), a Bedrock revision
 /// (`claude-opus-4-6-v1:0`) — so each token is read by its leading digits; a
@@ -1058,6 +1101,11 @@ fn claude_version(id: &str) -> Option<(u32, u32)> {
         .split(['-', '.'])
         .skip_while(|t| leading_digits(t).is_none());
     let (major, major_suffixed) = leading_digits(tokens.next()?)?;
+    // An 8-digit date is not a version: `claude-mythos-preview-20260407` has
+    // none.
+    if major.len() > 2 {
+        return None;
+    }
     let major: u32 = major.parse().ok()?;
     let minor = if major_suffixed {
         0
@@ -1842,11 +1890,13 @@ impl ModelConfig {
 
     /// Create a new Anthropic model config.
     ///
-    /// For a `claude-…` id, the thinking mode and native structured outputs
-    /// are inferred from it ([`AnthropicCompat::for_claude_id`]). Any other
-    /// id (a model behind a Messages-protocol gateway, say) gets no
-    /// `AnthropicCompat`, so the provider's defaults apply: adaptive thinking
-    /// and tool-forced structured outputs, which every gateway accepts. The
+    /// For a `claude-…` id, the thinking mode, native structured outputs and
+    /// the effort levels the model takes are inferred from it
+    /// ([`AnthropicCompat::for_claude_id`]). Any other id (a model behind a
+    /// Messages-protocol gateway, or a Claude id with a vendor prefix) gets
+    /// no `AnthropicCompat`, so the provider's defaults apply: adaptive
+    /// thinking, tool-forced structured outputs, and every effort level sent
+    /// as asked — set the compat yourself for a model that lacks one. The
     /// context window and output limit are generic (200K / 16K) unless the
     /// bundled limits or a price table state the model's (see
     /// [`prices`](super::prices#limits));
@@ -2032,7 +2082,7 @@ impl ModelConfig {
             anthropic: Some(
                 AnthropicCompat::default()
                     .with_native_structured_output(true)
-                    .with_effort_levels(false, true),
+                    .with_xhigh_effort(false),
             ),
             ..Self::anthropic("claude-sonnet-4-6", "Claude Sonnet 4.6")
         }
@@ -3139,7 +3189,8 @@ impl ModelConfig {
     /// a warning.
     ///
     /// `claude-*` ids get [`AnthropicCompat::for_claude_id`]: budget thinking
-    /// before Claude 4.6, adaptive from 4.6, and native structured outputs
+    /// before Claude 4.6, adaptive from 4.6 (with the effort levels the
+    /// model takes), and native structured outputs
     /// from 4.5 (so `prompt_structured` works on Fable 5.1 and Opus 5.5).
     ///
     /// The routing mirrors the Zen endpoint table as of September 2026; if a model
@@ -4784,9 +4835,10 @@ mod tests {
         }
     }
 
-    /// A named Claude preset sets its compat by hand; it must send the same
-    /// effort as a config built from the bare id (the Sonnet 4.6 preset sent
-    /// `xhigh`, which the model rejects).
+    /// A named Claude preset sets its compat by hand; it must carry the same
+    /// effort flags, and send the same effort, as a config built from the
+    /// bare id (before #498 the Sonnet 4.6 preset sent `xhigh`, which the
+    /// model rejects).
     #[test]
     fn claude_presets_send_the_effort_their_id_implies() {
         let mut seen = 0;
@@ -4800,6 +4852,12 @@ mod tests {
                 .clone()
                 .expect("a Claude preset has compat");
             let want = AnthropicCompat::for_claude_id(&preset.id);
+            assert_eq!(
+                (got.supports_xhigh_effort, got.supports_max_effort),
+                (want.supports_xhigh_effort, want.supports_max_effort),
+                "{}",
+                preset.id
+            );
             for level in [
                 ThinkingLevel::Off,
                 ThinkingLevel::Minimal,
@@ -4868,13 +4926,41 @@ mod tests {
         assert_eq!(zen.effort(XHigh), Some("high"));
         assert_eq!(zen.effort(Max), Some("max"));
 
-        // The clamps are ones the one-time warning knows.
+        // The clamps are ones the one-time warning knows (the warning itself
+        // is asserted in tests/effort_clamp_log_test.rs).
         assert!(effort_clamp_slot(XHigh, "high").is_some());
         assert!(effort_clamp_slot(Max, "xhigh").is_some());
         assert!(effort_clamp_slot(Max, "high").is_some());
 
+        // A dated Mythos Preview id keeps the rest of what its family gets:
+        // its date is not a version (it read as one, far above 4.7).
+        let dated = AnthropicCompat::for_claude_id("claude-mythos-preview-20260407");
+        assert!(dated.adaptive_thinking && dated.native_structured_output);
+        assert_eq!(claude_version("claude-mythos-preview-20260407"), None);
+        assert_eq!(claude_version("claude-nextgen-20270101"), None);
+        assert_eq!(
+            ModelConfig::takes_sampling_params("claude-mythos-preview-20260407"),
+            ModelConfig::takes_sampling_params("claude-mythos-preview"),
+        );
+
+        // The documented limit: a versioned id behind a vendor prefix is not
+        // read, so it keeps every level. Strip the prefix first.
+        let prefixed = AnthropicCompat::for_claude_id("anthropic/claude-opus-4-6");
+        assert_eq!(prefixed.effort(XHigh), Some("xhigh"));
+
+        // The flags survive storage: a stored Sonnet 4.6 config still clamps.
+        let json = serde_json::to_string(&ModelConfig::claude_sonnet_4_6()).unwrap();
+        let back: ModelConfig = serde_json::from_str(&json).unwrap();
+        let back = back.anthropic.expect("compat is stored");
+        assert_eq!(back.effort(XHigh), Some("high"));
+        assert_eq!(back.effort(Max), Some("max"));
+
         // Every combination of the two flags, set by hand.
-        let with = |x, m| AnthropicCompat::default().with_effort_levels(x, m);
+        let with = |x, m| {
+            AnthropicCompat::default()
+                .with_xhigh_effort(x)
+                .with_max_effort(m)
+        };
         assert_eq!(with(false, false).effort(XHigh), Some("high"));
         assert_eq!(with(false, false).effort(Max), Some("high"));
         assert_eq!(with(true, false).effort(XHigh), Some("xhigh"));

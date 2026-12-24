@@ -828,6 +828,7 @@ pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde
             // (`xhigh` arrived with 4.7, `max` with 4.6; #498), with a
             // one-time warning. Not `Off` and adaptive, so always `Some`.
             let effort = compat.effort_or_warn(&config.model, config.thinking_level);
+            debug_assert!(effort.is_some(), "adaptive thinking carries an effort");
             body["thinking"] = serde_json::json!({ "type": "adaptive" });
             if let Some(effort) = effort {
                 output_config.insert("effort".into(), serde_json::json!(effort));
@@ -2122,7 +2123,9 @@ mod tests {
     #[test]
     fn test_adaptive_thinking_xhigh_and_max_pass_through() {
         // Anthropic's effort ladder is low/medium/high/xhigh/max; the two top
-        // rungs were unreachable before XHigh/Max existed (#171).
+        // rungs were unreachable before XHigh/Max existed (#171). `make_config`
+        // has no `model_config`, hence no compat: every level is sent as
+        // asked, whatever the model id (#498 clamps only by the compat flags).
         for (level, effort) in [(ThinkingLevel::XHigh, "xhigh"), (ThinkingLevel::Max, "max")] {
             let mut config = make_config(CacheConfig::default());
             config.thinking_level = level;
@@ -2161,6 +2164,22 @@ mod tests {
                 "xhigh",
             ),
             (ModelConfig::claude_opus_5_5(), ThinkingLevel::Max, "max"),
+            (
+                ModelConfig::anthropic("claude-mythos-preview-20260407", "Mythos Preview"),
+                ThinkingLevel::XHigh,
+                "high",
+            ),
+            // Flags set by hand: `xhigh` without `max`.
+            (
+                {
+                    let mut mc = ModelConfig::anthropic("gateway-model", "Gateway");
+                    mc.anthropic =
+                        Some(crate::provider::AnthropicCompat::default().with_max_effort(false));
+                    mc
+                },
+                ThinkingLevel::Max,
+                "xhigh",
+            ),
         ] {
             let mut config = make_config(CacheConfig::default());
             config.model = mc.id.clone();
@@ -2187,6 +2206,8 @@ mod tests {
             config.model_config = Some(mc.clone());
             let body = build_request_body(&config, false);
             assert_eq!(body["thinking"]["budget_tokens"], budget);
+            // Budget thinking carries no effort, at any level.
+            assert!(body.get("output_config").is_none(), "{level:?}");
             // Raised above the budget, and still inside Opus 4/4.1's 32,000
             // output ceiling (the smallest among budget-thinking models).
             let max_tokens = body["max_tokens"].as_u64().unwrap();

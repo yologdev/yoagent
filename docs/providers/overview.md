@@ -53,7 +53,7 @@ pub struct ModelConfig {
     pub headers: HashMap<String, String>,  // Extra headers
     pub extra_body: serde_json::Map<String, Value>, // Extra request fields (see below)
     pub compat: Option<OpenAiCompat>,      // OpenAI quirk flags (Chat Completions; effort ceiling also read by Responses/Azure)
-    pub anthropic: Option<AnthropicCompat>, // Anthropic Messages quirk flags (thinking mode, bearer auth, native structured output)
+    pub anthropic: Option<AnthropicCompat>, // Anthropic Messages quirk flags (thinking mode, effort levels, bearer auth, native structured output)
     pub google: Option<GoogleCompat>,      // Gemini quirk flags (thinkingLevel vs thinkingBudget override)
 }
 ```

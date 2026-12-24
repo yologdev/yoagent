@@ -63,19 +63,24 @@ one, so `XHigh` on Opus 4.6 is `high`, not `max`:
 `ModelConfig::anthropic(id, ..)` and the OpenCode constructors infer the
 flags from the id (`AnthropicCompat::for_claude_id`), and the `claude_*`
 presets carry the same values. A config with no `AnthropicCompat` (a custom
-gateway) keeps both on, so set them yourself there:
+gateway, or a Claude id with a vendor prefix such as
+`anthropic/claude-opus-4-6`) keeps both on, and so does a config stored by a
+version before the flags existed. Set them yourself there:
 
 ```rust
 use yoagent::provider::AnthropicCompat;
 use yoagent::ThinkingLevel;
 
-let compat = AnthropicCompat::default().with_effort_levels(false, true);
+// A model that takes `max` but not `xhigh`.
+let compat = AnthropicCompat::default().with_xhigh_effort(false);
 assert_eq!(compat.effort(ThinkingLevel::XHigh), Some("high"));
 ```
 
-A clamp is logged once per model with `tracing::warn!`. To know before
-sending, ask `AnthropicCompat::effort(level)`: it returns the effort the
-request will carry (`None` for `Off` and for budget-based thinking).
+A clamp is logged once per model and clamp with `tracing::warn!`. To know
+before sending, ask `AnthropicCompat::effort(level)`: it returns the effort
+string a request that thinks will carry (`None` for `Off` and for
+budget-based thinking). `effort(ThinkingLevel::XHigh)` other than `"xhigh"`,
+or `effort(ThinkingLevel::Max)` other than `"max"`, is a clamp.
 
 **`ThinkingLevel::Off` does not always mean no thinking.** `Off` omits the
 `thinking` field; it never sends `{"type": "disabled"}`. On Claude Opus 5.5 and
