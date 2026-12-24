@@ -148,8 +148,9 @@ To know what a level will be sent as before sending, ask the compat:
 without `supports_reasoning_effort`; the DeepSeek-style column with
 `supports_thinking_control`) and `OpenAiCompat::responses_effort(level)` for
 Responses and Azure (`None` only for `Off`). Both are pure — no warning — and
-return the string in the table above. `XHigh` answered with anything but
-`"xhigh"`, or `Max` with anything but `"max"`, is a clamp:
+return the string in the table above. `None` means no effort field is sent;
+`XHigh` answered with a string other than `"xhigh"`, or `Max` with one other
+than `"max"`, is a clamp:
 
 ```rust
 use yoagent::provider::ModelConfig;

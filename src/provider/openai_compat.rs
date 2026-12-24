@@ -1553,7 +1553,9 @@ mod tests {
 
     /// #502: `OpenAiCompat::chat_effort` is what the request carries, for
     /// every preset, both ladders and every ceiling — so a host asking it
-    /// before sending gets the wire value, `None` meaning no field.
+    /// before sending gets the wire value, `None` meaning no field. This
+    /// pins the builder to the method; the ladders' values are pinned by
+    /// the tests around it.
     #[test]
     fn chat_effort_is_what_the_request_carries() {
         let mut compats = vec![

@@ -554,7 +554,9 @@ mod tests {
 
     /// #502: `OpenAiCompat::responses_effort` is the `reasoning.effort` the
     /// request carries, on both protocols, at every ceiling and with no
-    /// compat at all (`OpenAiCompat::default()`).
+    /// compat at all (`OpenAiCompat::default()`). This pins the builder to
+    /// the method; the ladder's values are pinned by the ceiling tests
+    /// in `model.rs`.
     #[test]
     fn responses_effort_is_what_the_request_carries() {
         let levels = [
