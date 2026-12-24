@@ -658,26 +658,42 @@ fn effort_clamp_slot(level: ThinkingLevel, sent: &str) -> Option<usize> {
 }
 
 impl OpenAiCompat {
-    /// OpenAI's reasoning-effort string for `level`, or `None` to omit the
-    /// field. Shared by the Chat Completions (`reasoning_effort`), Responses
-    /// and Azure (`reasoning.effort`) request builders.
+    /// The `reasoning.effort` string a Responses or Azure OpenAI request
+    /// with `level` carries under these flags, or `None` when it carries
+    /// none ([`ThinkingLevel::Off`]). For Chat Completions, which sends no
+    /// effort without [`supports_reasoning_effort`](Self::supports_reasoning_effort),
+    /// ask [`chat_effort`](Self::chat_effort).
     ///
     /// `Off` omits the effort, so the model runs at its own default — on
     /// OpenAI's reasoning models that is `medium`, not "no reasoning". This
     /// crate never sends `none`: several models reject it with HTTP 400 (GPT-6
     /// Astra, gpt-5, the o-series). `XHigh`/`Max` are capped at
-    /// [`max_reasoning_effort`](Self::max_reasoning_effort), with a one-time
-    /// `tracing::warn!` per `model` id and clamp so a downgrade is never
-    /// completely silent.
-    /// Not the DeepSeek ladder — `openai_compat.rs` handles that before
-    /// reaching here.
-    pub(crate) fn openai_reasoning_effort(
-        &self,
-        model: &str,
-        level: ThinkingLevel,
-    ) -> Option<&'static str> {
+    /// [`max_reasoning_effort`](Self::max_reasoning_effort): a level above
+    /// the ceiling is sent as the ceiling.
+    ///
+    /// Pure: it says what the request builders send, without their one-time
+    /// warning, so a host can tell a clamp before sending —
+    /// `responses_effort(ThinkingLevel::XHigh)` is not `"xhigh"`, or
+    /// `responses_effort(ThinkingLevel::Max)` is not `"max"`. (`Minimal` is
+    /// sent as `low` everywhere; that is the mapping, not a clamp.) A
+    /// [`ModelConfig`] whose `compat` is `None` is sent with
+    /// `OpenAiCompat::default()`: ask that.
+    ///
+    /// ```
+    /// use yoagent::provider::{ModelConfig, OpenAiCompat};
+    /// use yoagent::ThinkingLevel;
+    ///
+    /// // GPT-5.5 is declared with an `xhigh` ceiling.
+    /// let compat = ModelConfig::gpt_5_5().compat.unwrap_or_default();
+    /// assert_eq!(compat.responses_effort(ThinkingLevel::XHigh), Some("xhigh"));
+    /// assert_eq!(compat.responses_effort(ThinkingLevel::Max), Some("xhigh"));
+    /// // The default ceiling is `high`.
+    /// let compat = OpenAiCompat::default();
+    /// assert_eq!(compat.responses_effort(ThinkingLevel::Max), Some("high"));
+    /// ```
+    pub fn responses_effort(&self, level: ThinkingLevel) -> Option<&'static str> {
         use ReasoningEffortCeiling as Ceiling;
-        let effort = match level {
+        Some(match level {
             ThinkingLevel::Off => return None,
             ThinkingLevel::Minimal | ThinkingLevel::Low => "low",
             ThinkingLevel::Medium => "medium",
@@ -689,7 +705,61 @@ impl OpenAiCompat {
                 Ceiling::XHigh => "xhigh",
                 Ceiling::High => "high",
             },
-        };
+        })
+    }
+
+    /// The `reasoning_effort` string a Chat Completions request with `level`
+    /// carries under these flags, or `None` when it carries none:
+    /// [`ThinkingLevel::Off`], or a config without
+    /// [`supports_reasoning_effort`](Self::supports_reasoning_effort).
+    ///
+    /// Two ladders. With
+    /// [`supports_thinking_control`](Self::supports_thinking_control)
+    /// (DeepSeek-style: `low`/`medium`/`high`/`max`), `XHigh` is sent as
+    /// `high` — DeepSeek's own documented mapping of a requested `xhigh`, so
+    /// it never selects the most expensive rung unasked — and only `Max`
+    /// sends `max`; [`max_reasoning_effort`](Self::max_reasoning_effort) is
+    /// not consulted. Otherwise it is the ceiling ladder of
+    /// [`responses_effort`](Self::responses_effort).
+    ///
+    /// Pure, like `responses_effort`: no warning, so a host can ask before
+    /// sending.
+    ///
+    /// ```
+    /// use yoagent::provider::OpenAiCompat;
+    /// use yoagent::ThinkingLevel;
+    ///
+    /// assert_eq!(OpenAiCompat::deepseek().chat_effort(ThinkingLevel::XHigh), Some("high"));
+    /// assert_eq!(OpenAiCompat::deepseek().chat_effort(ThinkingLevel::Max), Some("max"));
+    /// // No `supports_reasoning_effort`: nothing is sent.
+    /// assert_eq!(OpenAiCompat::groq().chat_effort(ThinkingLevel::High), None);
+    /// ```
+    pub fn chat_effort(&self, level: ThinkingLevel) -> Option<&'static str> {
+        if !self.supports_reasoning_effort {
+            return None;
+        }
+        if !self.supports_thinking_control {
+            return self.responses_effort(level);
+        }
+        Some(match level {
+            // `Off` is sent as `thinking: disabled`, not as an effort.
+            ThinkingLevel::Off => return None,
+            ThinkingLevel::Minimal | ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High | ThinkingLevel::XHigh => "high",
+            ThinkingLevel::Max => "max",
+        })
+    }
+
+    /// [`responses_effort`](Self::responses_effort), with the one-time
+    /// `tracing::warn!` per `model` id and clamp, so a downgrade is never
+    /// completely silent. What the Responses and Azure builders call.
+    pub(crate) fn openai_reasoning_effort(
+        &self,
+        model: &str,
+        level: ThinkingLevel,
+    ) -> Option<&'static str> {
+        let effort = self.responses_effort(level)?;
         warn_effort_clamp(
             model,
             level,
@@ -697,6 +767,28 @@ impl OpenAiCompat {
             "OpenAiCompat::max_reasoning_effort",
             OPENAI_CLAMPS,
         );
+        Some(effort)
+    }
+
+    /// [`chat_effort`](Self::chat_effort), with the same warning for a level
+    /// clamped by the ceiling. What the Chat Completions builder calls. The
+    /// DeepSeek-style ladder does not warn: `XHigh` → `high` there is the
+    /// provider's own mapping, not this config's ceiling.
+    pub(crate) fn chat_reasoning_effort(
+        &self,
+        model: &str,
+        level: ThinkingLevel,
+    ) -> Option<&'static str> {
+        let effort = self.chat_effort(level)?;
+        if !self.supports_thinking_control {
+            warn_effort_clamp(
+                model,
+                level,
+                effort,
+                "OpenAiCompat::max_reasoning_effort",
+                OPENAI_CLAMPS,
+            );
+        }
         Some(effort)
     }
 

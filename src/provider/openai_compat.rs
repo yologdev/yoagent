@@ -542,17 +542,11 @@ fn build_request_body(
         });
     }
 
-    if compat.supports_reasoning_effort {
-        let effort = if compat.supports_thinking_control {
-            // DeepSeek: `Off` is already `thinking: disabled` above.
-            (config.thinking_level != ThinkingLevel::Off)
-                .then(|| deepseek_reasoning_effort(config.thinking_level))
-        } else {
-            compat.openai_reasoning_effort(&config.model, config.thinking_level)
-        };
-        if let Some(effort) = effort {
-            body["reasoning_effort"] = serde_json::json!(effort);
-        }
+    // Nothing without `supports_reasoning_effort`; the DeepSeek-style ladder
+    // with `supports_thinking_control` (its `Off` is `thinking: disabled`
+    // above), else the model's declared ceiling. See `OpenAiCompat::chat_effort`.
+    if let Some(effort) = compat.chat_reasoning_effort(&config.model, config.thinking_level) {
+        body["reasoning_effort"] = serde_json::json!(effort);
     }
 
     if let Some(temp) = config.temperature {
@@ -567,30 +561,6 @@ fn build_request_body(
     );
 
     body
-}
-
-/// `reasoning_effort` on the DeepSeek ladder, for a thinking-enabled request.
-///
-/// DeepSeek-style providers ([`OpenAiCompat::supports_thinking_control`])
-/// take `low`/`high`/`max`
-/// (<https://api-docs.deepseek.com/guides/thinking_mode>; `Off` is expressed
-/// as `thinking: disabled`, not as an effort value). `XHigh` is sent as
-/// `high`, matching DeepSeek's own documented mapping of a requested `xhigh`,
-/// so it never silently selects the most expensive rung; only `Max` sends
-/// `max`. [`OpenAiCompat::max_reasoning_effort`] is not consulted here.
-///
-/// Every other provider goes through
-/// [`OpenAiCompat::openai_reasoning_effort`], which caps `XHigh`/`Max` at the
-/// declared [`OpenAiCompat::max_reasoning_effort`] (default `high`, since most
-/// providers reject an unknown string rather than rounding it).
-fn deepseek_reasoning_effort(level: ThinkingLevel) -> &'static str {
-    match level {
-        ThinkingLevel::Minimal | ThinkingLevel::Low => "low",
-        ThinkingLevel::Medium => "medium",
-        ThinkingLevel::High | ThinkingLevel::XHigh => "high",
-        ThinkingLevel::Max => "max",
-        ThinkingLevel::Off => unreachable!(),
-    }
 }
 
 /// An image as a Chat Completions content part.
@@ -1579,6 +1549,69 @@ mod tests {
             );
             assert!(body.get("thinking").is_none(), "{} at {level:?}", mc.id);
         }
+    }
+
+    /// #502: `OpenAiCompat::chat_effort` is what the request carries, for
+    /// every preset, both ladders and every ceiling — so a host asking it
+    /// before sending gets the wire value, `None` meaning no field.
+    #[test]
+    fn chat_effort_is_what_the_request_carries() {
+        let mut compats = vec![
+            OpenAiCompat::default(),
+            OpenAiCompat::openai(),
+            OpenAiCompat::xai(),
+            OpenAiCompat::groq(),
+            OpenAiCompat::cerebras(),
+            OpenAiCompat::openrouter(),
+            OpenAiCompat::mistral(),
+            OpenAiCompat::deepseek(),
+            OpenAiCompat::minimax(),
+            OpenAiCompat::meta(),
+            OpenAiCompat::zai(),
+            OpenAiCompat::qwen(),
+            OpenAiCompat::ollama(),
+        ];
+        // Every ceiling on the plain ladder, and on the DeepSeek-style one
+        // (which ignores it).
+        for ceiling in [
+            ReasoningEffortCeiling::High,
+            ReasoningEffortCeiling::XHigh,
+            ReasoningEffortCeiling::Max,
+        ] {
+            for base in [OpenAiCompat::openai(), OpenAiCompat::deepseek()] {
+                let mut compat = base;
+                compat.max_reasoning_effort = ceiling;
+                compats.push(compat);
+            }
+        }
+        let mut sent_some = 0;
+        for (n, compat) in compats.into_iter().enumerate() {
+            let mc = ModelConfig::openai_compat("http://h/v1", format!("m{n}"), "p", compat);
+            for level in ALL_LEVELS {
+                let (config, compat) = thinking_config(&mc, level);
+                let body = build_request_body(&config, &mc, &compat);
+                let sent = body.get("reasoning_effort").and_then(|e| e.as_str());
+                assert_eq!(sent, compat.chat_effort(level), "compat {n} at {level:?}");
+                sent_some += usize::from(sent.is_some());
+            }
+        }
+        assert!(
+            sent_some > 50,
+            "the comparison is not of `None` with `None`"
+        );
+
+        // The two ladders differ where it matters.
+        let deepseek = OpenAiCompat::deepseek();
+        assert_eq!(deepseek.chat_effort(ThinkingLevel::XHigh), Some("high"));
+        assert_eq!(deepseek.chat_effort(ThinkingLevel::Max), Some("max"));
+        assert_eq!(deepseek.chat_effort(ThinkingLevel::Off), None);
+        let openai = OpenAiCompat::openai();
+        assert_eq!(openai.chat_effort(ThinkingLevel::Max), Some("high"));
+        // No `supports_reasoning_effort`: Chat Completions sends nothing,
+        // while the Responses API always carries an effort.
+        let groq = OpenAiCompat::groq();
+        assert_eq!(groq.chat_effort(ThinkingLevel::High), None);
+        assert_eq!(groq.responses_effort(ThinkingLevel::High), Some("high"));
     }
 
     #[test]
