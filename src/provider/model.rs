@@ -1005,9 +1005,20 @@ impl AnthropicCompat {
     ///
     /// An id with no recognizable version (a new family name, say) is treated
     /// as current generation: adaptive thinking, native structured outputs,
-    /// every effort level — except `claude-mythos-preview`, which takes `max`
-    /// but not `xhigh`.
+    /// every effort level — except `claude-mythos-preview` (with or without
+    /// a suffix), which takes `max` but not `xhigh`.
+    ///
+    /// The id must start with `claude-`: one with a vendor prefix
+    /// (`anthropic/claude-opus-4-6`, `us.anthropic.claude-…`) has no version
+    /// this reads, so it gets the current-generation flags. Strip the prefix
+    /// first.
     pub fn for_claude_id(id: &str) -> Self {
+        // Before the version: a suffix (`-20260407`) would read as one.
+        if id.to_ascii_lowercase().contains("mythos-preview") {
+            return Self::default()
+                .with_native_structured_output(true)
+                .with_effort_levels(false, true);
+        }
         match claude_version(id) {
             Some(v) => {
                 let base = if v < (4, 6) {
@@ -1018,12 +1029,7 @@ impl AnthropicCompat {
                 base.with_native_structured_output(v >= (4, 5))
                     .with_effort_levels(v >= (4, 7), v >= (4, 6))
             }
-            None => {
-                let xhigh = !id.to_ascii_lowercase().contains("mythos-preview");
-                Self::default()
-                    .with_native_structured_output(true)
-                    .with_effort_levels(xhigh, true)
-            }
+            None => Self::default().with_native_structured_output(true),
         }
     }
 }
@@ -4827,6 +4833,9 @@ mod tests {
             ("claude-opus-4-6[1m]", "high", "max"),
             ("claude-opus-4-6-v1:0", "high", "max"),
             ("claude-mythos-preview", "high", "max"),
+            // A suffix must not be read as the model's version.
+            ("claude-mythos-preview-20260407", "high", "max"),
+            ("Claude-Mythos-Preview@20260407", "high", "max"),
             ("claude-opus-4-7", "xhigh", "max"),
             ("claude-opus-4-8", "xhigh", "max"),
             ("claude-sonnet-5", "xhigh", "max"),
@@ -4851,6 +4860,18 @@ mod tests {
         let old = AnthropicCompat::for_claude_id("claude-opus-4-5");
         assert_eq!(old.effort(Max), None);
         assert!(!old.supports_xhigh_effort && !old.supports_max_effort);
+
+        // OpenCode's Anthropic-protocol route infers the same flags.
+        let zen = ModelConfig::opencode_zen("claude-opus-4-6")
+            .anthropic
+            .unwrap();
+        assert_eq!(zen.effort(XHigh), Some("high"));
+        assert_eq!(zen.effort(Max), Some("max"));
+
+        // The clamps are ones the one-time warning knows.
+        assert!(effort_clamp_slot(XHigh, "high").is_some());
+        assert!(effort_clamp_slot(Max, "xhigh").is_some());
+        assert!(effort_clamp_slot(Max, "high").is_some());
 
         // Every combination of the two flags, set by hand.
         let with = |x, m| AnthropicCompat::default().with_effort_levels(x, m);

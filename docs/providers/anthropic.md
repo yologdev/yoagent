@@ -60,8 +60,9 @@ one, so `XHigh` on Opus 4.6 is `high`, not `max`:
 | Claude 4.7 and later | `xhigh` | `max` |
 | Opus 4.6, Sonnet 4.6, Mythos Preview | `high` (clamped) | `max` |
 
-`ModelConfig::anthropic(id, ..)`, the `claude_*` presets and the OpenCode
-constructors infer the flags from the id (`AnthropicCompat::for_claude_id`). A config with no `AnthropicCompat` (a custom
+`ModelConfig::anthropic(id, ..)` and the OpenCode constructors infer the
+flags from the id (`AnthropicCompat::for_claude_id`), and the `claude_*`
+presets carry the same values. A config with no `AnthropicCompat` (a custom
 gateway) keeps both on, so set them yourself there:
 
 ```rust
