@@ -650,8 +650,8 @@ fn exception_error(kind: &str, message: &str, redactor: &Redactor) -> ProviderEr
         "validationexception" => 400,
         "accessdeniedexception" => 403,
         "modelstreamerrorexception" | "modelerrorexception" => 424,
-        // As everywhere in this crate: 503 is a retryable capacity error,
-        // other 5xx stay `Api` (not retried).
+        // 503 is a retryable capacity error; a 500 or 424 stays `Api` (not
+        // retried), as everywhere in this crate.
         "internalserverexception" => 500,
         "serviceunavailableexception" => 503,
         _ => 0,

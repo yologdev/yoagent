@@ -696,7 +696,8 @@ pub enum CacheStrategy {
 /// Responses and Azure providers read it from `ModelConfig::compat`.
 /// Presets: `gpt_6_astra`, `gpt_6_sol`, `gpt_6_1_sol`, `gpt_6_1_terra`,
 /// `gpt_6_luna` — `Max`; `gpt_5_5` — `XHigh`; [`OpenAiCompat::xai`] — `XHigh` (Grok models without the rung
-/// treat `xhigh` as `high`); every other config `High`.
+/// treat `xhigh` as `high`); [`OpenAiCompat::openrouter`] — `Max` (OpenRouter
+/// takes every rung); every other config `High`.
 ///
 /// ² "DeepSeek" means any OpenAI-compat provider with both
 /// [`OpenAiCompat::supports_thinking_control`] and

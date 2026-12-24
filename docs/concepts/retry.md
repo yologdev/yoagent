@@ -31,7 +31,8 @@ HTTP 503 ("service unavailable") and 529 (Anthropic's "overloaded") are
 `RateLimited` too: the provider is out of capacity for now, and any
 `Retry-After` it sends is honoured. So are 502 ("bad gateway") and 504
 ("gateway timeout"): a proxy in front of the model could not reach it, which
-says nothing about the request. An in-stream overload is retried the same
+says nothing about the request (Google's 504 `DEADLINE_EXCEEDED` is the
+exception: the model ran out of time on this prompt, so it stays `Api`). An in-stream overload is retried the same
 way: Anthropic's `overloaded_error`, a `status` of `UNAVAILABLE`, or a numeric
 `code` of 502 / 503 / 504 / 529. Other 5xx responses stay `Api`. `RateLimited` carries no
 message, so the server's explanation is logged at `WARN` when the error is

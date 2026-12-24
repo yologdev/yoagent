@@ -387,8 +387,15 @@ impl ProviderError {
         // rate limit. So do 502 and 504: a proxy in front of the model could
         // not reach it or gave up waiting, which says nothing about the
         // request (#495). Other 5xx stay `Api` — a server bug that fails the
-        // same way every time should not be re-sent.
-        if matches!(status, 429 | 502 | 503 | 504 | 529) {
+        // same way every time should not be re-sent. So does Google's 504
+        // `DEADLINE_EXCEEDED`: the model itself ran out of time on this
+        // prompt, and would again.
+        let retried = match status {
+            429 | 502 | 503 | 529 => true,
+            504 => !message.contains(GOOGLE_DEADLINE_EXCEEDED),
+            _ => false,
+        };
+        if retried {
             // `RateLimited` has no message: keep the server's explanation
             // ("Overloaded", "model is loading") in the log, redacted.
             let message = redactor.redact(message);
@@ -497,7 +504,7 @@ pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<
 /// A structured rate-limit or overload error — an `error` / `response.error`
 /// / top-level `type`, `code` or `status` such as `rate_limit_error`,
 /// `overloaded_error`, `no_capacity` or `unavailable`, or a numeric `code` of
-/// 503 / 529 — is [`ProviderError::RateLimited`], checked
+/// 502 / 503 / 504 / 529 — is [`ProviderError::RateLimited`], checked
 /// **before** the overflow phrases —
 /// the same order as the HTTP path, for the same reason. Otherwise the text
 /// is checked for known context-overflow patterns. Used by providers that
@@ -582,7 +589,7 @@ fn wait_named_in(message: &str) -> Option<u64> {
 /// Google's in-stream `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}`
 /// is deliberately not listed: it stays an [`ProviderError::Api`] carrying the
 /// payload, as `google_stream_test` pins. Of numeric codes only the overloads
-/// (503, 529) are read.
+/// (503, 529) and the gateway errors (502, 504) are read.
 const RATE_LIMIT_CODES: &[&str] = &[
     "too_many_requests",
     "no_capacity",
@@ -617,14 +624,23 @@ fn is_rate_limit_payload(message: &str) -> bool {
                 // retried above. 429 is deliberately not read: Gemini's
                 // in-stream 429 (`RESOURCE_EXHAUSTED`) is often an exhausted
                 // quota, kept as `Api` so its message survives.
-                Some(serde_json::Value::Number(n)) if *key == "code" => {
-                    matches!(n.as_u64(), Some(502 | 503 | 504 | 529))
-                }
+                Some(serde_json::Value::Number(n)) if *key == "code" => match n.as_u64() {
+                    Some(502 | 503 | 529) => true,
+                    // Not Google's own deadline: see the HTTP path.
+                    Some(504) => {
+                        e.get("status").and_then(|s| s.as_str()) != Some(GOOGLE_DEADLINE_EXCEEDED)
+                    }
+                    _ => false,
+                },
                 _ => false,
             })
     });
     limited
 }
+
+/// The `status` of Google's 504: the model did not finish this prompt within
+/// the server's deadline. Retrying the same request fails the same way.
+const GOOGLE_DEADLINE_EXCEEDED: &str = "DEADLINE_EXCEEDED";
 
 /// A response body short enough for one log line.
 pub(crate) fn truncate_body(body: &str) -> String {
@@ -931,6 +947,18 @@ mod tests {
                 "{status}"
             );
         }
+        // Google's 504: the model ran out of time on this prompt.
+        let deadline = r#"{"error":{"code":504,"message":"Deadline expired before operation could complete.","status":"DEADLINE_EXCEEDED"}}"#;
+        let err = ProviderError::classify(504, deadline);
+        assert!(
+            matches!(&err, ProviderError::Api(text) if text.contains("Deadline expired")),
+            "{err:?}"
+        );
+        let err = classify_sse_error_event(deadline);
+        assert!(
+            matches!(&err, ProviderError::Api(text) if text.contains("Deadline expired")),
+            "{err:?}"
+        );
         for status in [500, 501, 505] {
             let err = ProviderError::classify(status, "Internal server error");
             assert!(matches!(err, ProviderError::Api(_)), "{status}: {err:?}");

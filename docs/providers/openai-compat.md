@@ -119,7 +119,9 @@ Per OpenAI's model pages and Azure's reasoning guide (2026-09-25): `max` exists
 on GPT-5.6 and GPT-6; `xhigh` on those plus GPT-5.5, GPT-5.4, gpt-5.2 and
 gpt-5.1-codex-max; gpt-5 and gpt-5.1 top out at `high`. The `gpt_5_5()`
 preset declares `XHigh`; `OpenAiCompat::xai()` declares `XHigh`, because xAI treats `xhigh`
-as `high` on Grok models without the rung instead of rejecting it. For a
+as `high` on Grok models without the rung instead of rejecting it;
+`OpenAiCompat::openrouter()` declares `Max`, because OpenRouter's API takes
+every rung for any routed model. For a
 model with no preset:
 
 ```rust
@@ -250,7 +252,7 @@ ended on `length` or `content_filter`. A usage token count sent as explicit
 A failure reported inside the stream is an error, not a finished answer: a
 chunk with an `error` object (OpenRouter and other gateways send one, with a
 string or numeric `code`) and `finish_reason: "error"` both fail the turn. A
-rate limit or overload among them (`rate_limit_exceeded`, a numeric 503/529,
+rate limit or overload among them (`rate_limit_exceeded`, a numeric 502/503/504/529,
 …) is retried; anything else is final.
 
 ## Auth

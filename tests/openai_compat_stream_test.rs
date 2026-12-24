@@ -612,6 +612,11 @@ async fn reasoning_is_read_from_every_field_a_server_uses() {
             r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"xx"},{"type":"reasoning.text","text":"Two ","index":0}]},"index":0}]}"#,
             r#"{"choices":[{"delta":{"reasoning":"","reasoning_details":[{"type":"reasoning.text","text":"plus two.","index":0}]},"index":0}]}"#,
         ),
+        // A `reasoning_details` of an unexpected shape does not cost the chunk.
+        (
+            r#"{"choices":[{"delta":{"reasoning":"Two ","reasoning_details":{"unexpected":true}},"index":0}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"plus two.","reasoning_details":"text"},"index":0}]}"#,
+        ),
     ];
     for (first, second) in cases {
         let server = serve(

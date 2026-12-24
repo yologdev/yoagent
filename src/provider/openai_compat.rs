@@ -695,7 +695,9 @@ impl OpenAiDelta {
         }
         let details: String = self
             .reasoning_details
-            .iter()
+            .as_ref()
+            .and_then(|details| details.as_array())
+            .into_iter()
             .flatten()
             .filter(|entry| entry.get("type").and_then(|t| t.as_str()) == Some("reasoning.text"))
             .filter_map(|entry| entry.get("text").and_then(|t| t.as_str()))
@@ -719,10 +721,11 @@ struct OpenAiDelta {
     reasoning_content: Option<String>,
     #[serde(default)]
     reasoning: Option<String>,
-    /// OpenRouter's structured form of the same text. Lenient: an entry of
-    /// any other shape is ignored.
+    /// OpenRouter's structured form of the same text. Lenient: a value that
+    /// is not an array, or an entry of any other shape, is ignored (a strict
+    /// type here would fail the whole chunk and lose its text).
     #[serde(default)]
-    reasoning_details: Option<Vec<serde_json::Value>>,
+    reasoning_details: Option<serde_json::Value>,
     /// A model refusal, streamed in place of `content` (openai-python
     /// `ChoiceDelta.refusal`), followed by `finish_reason: "stop"`.
     #[serde(default)]
