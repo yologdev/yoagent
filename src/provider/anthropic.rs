@@ -824,19 +824,14 @@ pub(super) fn build_request_body(config: &StreamConfig, is_oauth: bool) -> serde
             // Current generation (Claude 4.6+ / Fable 5): adaptive thinking with
             // an effort hint. Budget-based thinking is deprecated on 4.6 and
             // rejected with a 400 from 4.7 on.
-            let effort = match config.thinking_level {
-                ThinkingLevel::Minimal | ThinkingLevel::Low => "low",
-                ThinkingLevel::Medium => "medium",
-                ThinkingLevel::High => "high",
-                // Passed through, not clamped: the effort ladder is per model
-                // (`xhigh` arrived with Opus 4.7) and the crate has no table
-                // of it, so a model that lacks a rung rejects it visibly.
-                ThinkingLevel::XHigh => "xhigh",
-                ThinkingLevel::Max => "max",
-                ThinkingLevel::Off => unreachable!(),
-            };
+            // A level the model lacks is clamped down per the compat flags
+            // (`xhigh` arrived with 4.7, `max` with 4.6; #498), with a
+            // one-time warning. Not `Off` and adaptive, so always `Some`.
+            let effort = compat.effort_or_warn(&config.model, config.thinking_level);
             body["thinking"] = serde_json::json!({ "type": "adaptive" });
-            output_config.insert("effort".into(), serde_json::json!(effort));
+            if let Some(effort) = effort {
+                output_config.insert("effort".into(), serde_json::json!(effort));
+            }
         } else {
             body["thinking"] = serde_json::json!({
                 "type": "enabled",
@@ -2134,6 +2129,46 @@ mod tests {
             let body = build_request_body(&config, false);
             assert_eq!(body["thinking"]["type"], "adaptive");
             assert_eq!(body["output_config"]["effort"], effort);
+        }
+    }
+
+    /// #498: Opus 4.6 / Sonnet 4.6 take `max` but not `xhigh`, so a config
+    /// built from such an id sends `XHigh` as `high` instead of a level the
+    /// model rejects; 4.7 and later get the level asked for.
+    #[test]
+    fn an_effort_level_the_model_lacks_is_sent_one_lower() {
+        use crate::provider::ModelConfig;
+        for (mc, level, effort) in [
+            (
+                ModelConfig::claude_sonnet_4_6(),
+                ThinkingLevel::XHigh,
+                "high",
+            ),
+            (ModelConfig::claude_sonnet_4_6(), ThinkingLevel::Max, "max"),
+            (
+                ModelConfig::anthropic("claude-opus-4-6", "Opus 4.6"),
+                ThinkingLevel::XHigh,
+                "high",
+            ),
+            (
+                ModelConfig::anthropic("claude-opus-4-7", "Opus 4.7"),
+                ThinkingLevel::XHigh,
+                "xhigh",
+            ),
+            (
+                ModelConfig::claude_opus_5_5(),
+                ThinkingLevel::XHigh,
+                "xhigh",
+            ),
+            (ModelConfig::claude_opus_5_5(), ThinkingLevel::Max, "max"),
+        ] {
+            let mut config = make_config(CacheConfig::default());
+            config.model = mc.id.clone();
+            config.thinking_level = level;
+            config.model_config = Some(mc);
+            let body = build_request_body(&config, false);
+            assert_eq!(body["thinking"]["type"], "adaptive", "{}", config.model);
+            assert_eq!(body["output_config"]["effort"], effort, "{}", config.model);
         }
     }
 
