@@ -593,7 +593,8 @@ impl Agent {
     /// ends the turn at once as an `Error` naming the wait, instead of
     /// retrying (likely into the same limit); a wait equal to it is retried.
     /// It only decides whether to give up at once: every wait still made is
-    /// capped at `retry_config.max_delay_ms` (30 s by default). Errors that
+    /// capped at `retry_config.max_delay_ms` (30 s by default; not under
+    /// [`with_rate_limit_window`](Self::with_rate_limit_window)). Errors that
     /// name no wait are retried as usual. Off by default. See
     /// [`AgentLoopConfig::max_retry_after`](crate::agent_loop::AgentLoopConfig::max_retry_after).
     pub fn with_max_retry_after(mut self, max: std::time::Duration) -> Self {

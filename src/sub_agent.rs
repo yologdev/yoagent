@@ -416,7 +416,8 @@ impl SubAgentTool {
     /// The longest server-requested wait (a rate limit's `Retry-After`) the
     /// sub-agent's runs retry after; a longer one ends the turn at once as
     /// an error naming the wait. It only decides whether to give up at once:
-    /// every wait still made is capped at `max_delay_ms` (30 s by default).
+    /// every wait still made is capped at `max_delay_ms` (30 s by default;
+    /// not under [`with_rate_limit_window`](Self::with_rate_limit_window)).
     /// Off by default. Mirrors
     /// [`Agent::with_max_retry_after`](crate::Agent::with_max_retry_after).
     pub fn with_max_retry_after(mut self, max: std::time::Duration) -> Self {

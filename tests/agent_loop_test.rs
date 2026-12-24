@@ -5890,7 +5890,10 @@ async fn an_unnamed_rate_limit_backs_off_until_the_window_is_used_up() {
         );
         let error = error.unwrap();
         assert!(
-            error.contains("still rate limited after the 2.0s allowed by rate_limit_window"),
+            error.contains(&format!(
+                "Rate limited: still rate limited after {calls} attempts and the 2.0s allowed \
+                 by rate_limit_window"
+            )) && !error.contains("not retried"),
             "{error}"
         );
     }
@@ -6060,8 +6063,8 @@ impl StreamProvider for SlowRateLimits {
 /// The window is wall-clock time from the turn's first rate limit: the time
 /// requests take counts (so not the sum of the waits), and time before the
 /// first rate limit does not (so not from the turn's start). Also: under a
-/// window, the failed attempt is closed with the same count its
-/// `ProviderRetry` announces.
+/// window, the failed attempt is closed without an "of M" — there is no
+/// total — and its `ProviderRetry` announces one more attempt.
 #[tokio::test(start_paused = true)]
 async fn the_rate_limit_window_is_wall_clock_time_from_the_first_rate_limit() {
     let provider = std::sync::Arc::new(SlowRateLimits {
@@ -6080,8 +6083,7 @@ async fn the_rate_limit_window_is_wall_clock_time_from_the_first_rate_limit() {
     assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     let closing = |n: usize| {
         format!(
-            "end:Error:attempt {n} of {} failed and will be retried: Rate limited, retry after 10000ms",
-            n + 1
+            "end:Error:attempt {n} failed and will be retried: Rate limited, retry after 10000ms"
         )
     };
     assert_eq!(
