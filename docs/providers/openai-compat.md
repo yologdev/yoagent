@@ -143,6 +143,31 @@ as `high` there too and only `Max` selects DeepSeek's `max` rung.
 The OpenAI Responses and Azure OpenAI providers apply the same ceiling
 columns, read from `ModelConfig::compat`.
 
+To know what a level will be sent as before sending, ask the compat. Which
+method depends on the config's `api`: `OpenAiCompat::chat_effort(level)` for
+Chat Completions (`ApiProtocol::OpenAiCompletions`; `None` for `Off` and
+without `supports_reasoning_effort`; the DeepSeek-style column with
+`supports_thinking_control`) and `OpenAiCompat::responses_effort(level)` for
+Responses and Azure (`None` only for `Off`). Both are pure — no warning — and
+return the string in the table above. `None` means no effort field is sent;
+`XHigh` answered with a string other than `"xhigh"`, or `Max` with one other
+than `"max"`, is a clamp (on the DeepSeek-style ladder `XHigh` → `high` is the
+provider's own mapping and is not logged):
+
+```rust
+use yoagent::provider::ModelConfig;
+use yoagent::ThinkingLevel;
+
+// Chat Completions, ceiling not raised: `Max` is clamped to `high`.
+let config = ModelConfig::openai("gpt-5.4", "GPT-5.4");
+let compat = config.compat.clone().unwrap_or_default();
+assert_eq!(compat.chat_effort(ThinkingLevel::Max), Some("high"));
+```
+
+A config whose `compat` is `None` is sent with `OpenAiCompat::default()`, which
+is what `unwrap_or_default()` asks: on Chat Completions that sends no effort at
+all, on Responses and Azure it is a `high` ceiling.
+
 Streamed reasoning text is read the same way for every preset, from the first
 of these a chunk carries: `delta.reasoning_content` (DeepSeek, Qwen),
 `delta.reasoning` (xAI, OpenRouter), then the `reasoning.text` entries of

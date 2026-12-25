@@ -544,3 +544,68 @@ pub(crate) async fn stream_response(
     });
     Ok(message)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::model::ReasoningEffortCeiling;
+    use crate::provider::ModelConfig;
+    use crate::types::{Message, ThinkingLevel};
+
+    /// #502: `OpenAiCompat::responses_effort` is the `reasoning.effort` the
+    /// request carries, on both protocols, at every ceiling and with no
+    /// compat at all (`OpenAiCompat::default()`). This pins the builder to
+    /// the method; the values are pinned by `effort_ladders_by_value`
+    /// in `model.rs`.
+    #[test]
+    fn responses_effort_is_what_the_request_carries() {
+        let levels = [
+            ThinkingLevel::Off,
+            ThinkingLevel::Minimal,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::XHigh,
+            ThinkingLevel::Max,
+        ];
+        let mut compats: Vec<Option<OpenAiCompat>> = vec![None];
+        for ceiling in [
+            ReasoningEffortCeiling::High,
+            ReasoningEffortCeiling::XHigh,
+            ReasoningEffortCeiling::Max,
+        ] {
+            let mut compat = OpenAiCompat::openai();
+            compat.max_reasoning_effort = ceiling;
+            compats.push(Some(compat));
+        }
+        let mut sent_some = 0;
+        for (n, compat) in compats.into_iter().enumerate() {
+            let mut mc = ModelConfig::openai_responses(format!("gpt-test-{n}"), "Test");
+            mc.compat = compat;
+            let asked = mc.compat.clone().unwrap_or_default();
+            for protocol in [
+                ApiProtocol::OpenAiResponses,
+                ApiProtocol::AzureOpenAiResponses,
+            ] {
+                for level in levels {
+                    let mut config = StreamConfig::new(mc.id.clone(), "test-key");
+                    config.messages = vec![Message::user("hi")];
+                    config.thinking_level = level;
+                    config.model_config = Some(mc.clone());
+                    let body = build_request_body(&config, protocol);
+                    let sent = body
+                        .get("reasoning")
+                        .and_then(|r| r.get("effort"))
+                        .and_then(|e| e.as_str());
+                    assert_eq!(
+                        sent,
+                        asked.responses_effort(level),
+                        "compat {n}, {protocol:?}, {level:?}"
+                    );
+                    sent_some += usize::from(sent.is_some());
+                }
+            }
+        }
+        assert_eq!(sent_some, 4 * 2 * 6, "every level but `Off` carries one");
+    }
+}

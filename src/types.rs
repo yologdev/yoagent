@@ -698,7 +698,9 @@ pub enum CacheStrategy {
 /// Presets: `gpt_6_astra`, `gpt_6_sol`, `gpt_6_1_sol`, `gpt_6_1_terra`,
 /// `gpt_6_luna` — `Max`; `gpt_5_5` — `XHigh`; [`OpenAiCompat::xai`] — `XHigh` (Grok models without the rung
 /// treat `xhigh` as `high`); [`OpenAiCompat::openrouter`] — `Max` (OpenRouter's
-/// API lists every rung); every other config `High`.
+/// API lists every rung); every other config `High`. To know what a level
+/// will be sent as, ask [`OpenAiCompat::chat_effort`] (Chat Completions) or
+/// [`OpenAiCompat::responses_effort`] (Responses, Azure).
 ///
 /// ² "DeepSeek" means any OpenAI-compat provider with both
 /// [`OpenAiCompat::supports_thinking_control`] and
@@ -763,6 +765,8 @@ pub enum CacheStrategy {
 /// [`OpenAiCompat::max_reasoning_effort`]: crate::provider::OpenAiCompat::max_reasoning_effort
 /// [`OpenAiCompat::xai`]: crate::provider::OpenAiCompat::xai
 /// [`OpenAiCompat::openrouter`]: crate::provider::OpenAiCompat::openrouter
+/// [`OpenAiCompat::chat_effort`]: crate::provider::OpenAiCompat::chat_effort
+/// [`OpenAiCompat::responses_effort`]: crate::provider::OpenAiCompat::responses_effort
 /// [`ReasoningEffortCeiling`]: crate::provider::ReasoningEffortCeiling
 /// [`GoogleCompat::thinking_level`]: crate::provider::GoogleCompat::thinking_level
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

@@ -17,7 +17,8 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use yoagent::provider::model::ReasoningEffortCeiling;
 use yoagent::provider::{
-    AnthropicProvider, ModelConfig, OpenAiCompatProvider, StreamConfig, StreamProvider,
+    AnthropicProvider, ApiProtocol, AzureOpenAiProvider, ModelConfig, OpenAiCompatProvider,
+    OpenAiResponsesProvider, StreamConfig, StreamProvider,
 };
 use yoagent::types::*;
 
@@ -95,6 +96,39 @@ async fn send(server: &MockServer, mc: &ModelConfig, level: ThinkingLevel) -> Va
     body["reasoning_effort"].clone()
 }
 
+fn responses_sse() -> String {
+    let events = [
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress", "output": []}}),
+        json!({"type": "response.output_text.delta", "output_index": 0, "delta": "ok"}),
+        json!({"type": "response.completed", "response": {"id": "r", "status": "completed",
+               "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+    ];
+    events
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect()
+}
+
+/// One Responses (or Azure) request at `level`; the `reasoning.effort` it
+/// sent.
+async fn send_responses(server: &MockServer, mc: &ModelConfig, level: ThinkingLevel) -> Value {
+    let mut config = StreamConfig::new(mc.id.clone(), "test-key");
+    config.messages = vec![Message::user("hi")];
+    config.thinking_level = level;
+    config.model_config = Some(mc.clone());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let result = if mc.api == ApiProtocol::AzureOpenAiResponses {
+        AzureOpenAiProvider.stream(config, tx, cancel).await
+    } else {
+        OpenAiResponsesProvider.stream(config, tx, cancel).await
+    };
+    result.expect("the request succeeds");
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+    body["reasoning"]["effort"].clone()
+}
+
 fn messages_sse() -> String {
     "event: message_start\n\
      data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}\n\n\
@@ -156,6 +190,70 @@ async fn a_clamped_effort_warns_once_naming_the_model() {
         "names the setting: {}",
         openai[0]
     );
+
+    // The DeepSeek-style ladder sends `XHigh` as `high` too, but that is the
+    // provider's own mapping, not this config's ceiling: no warning, whatever
+    // the ceiling says (#502 made this one condition in the Chat Completions
+    // wrapper).
+    for (id, ceiling) in [
+        ("clamp-log-deepseek-default", None),
+        (
+            "clamp-log-deepseek-high",
+            Some(ReasoningEffortCeiling::High),
+        ),
+    ] {
+        let mut deepseek = ModelConfig::deepseek(id, "DeepSeek");
+        deepseek.base_url = server.uri();
+        if let Some(ceiling) = ceiling {
+            deepseek
+                .compat
+                .as_mut()
+                .expect("deepseek compat")
+                .max_reasoning_effort = ceiling;
+        }
+        assert_eq!(send(&server, &deepseek, ThinkingLevel::XHigh).await, "high");
+        assert_eq!(send(&server, &deepseek, ThinkingLevel::Max).await, "max");
+        assert!(warns.about(id).is_empty(), "{:?}", warns.about(id));
+    }
+
+    // The Responses and Azure builders warn through their own wrapper (#502
+    // split it from Chat Completions'): the same promise there.
+    let responses = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(responses_sse(), "text/event-stream"))
+        .mount(&responses)
+        .await;
+    let mut openai = ModelConfig::openai_responses("clamp-log-responses-model", "Clamp");
+    openai.base_url = responses.uri();
+    let mut azure = ModelConfig::custom(
+        ApiProtocol::AzureOpenAiResponses,
+        "azure",
+        responses.uri(),
+        "clamp-log-azure-model",
+        "Clamp",
+    );
+    azure.compat = openai.compat.clone();
+    for mc in [&openai, &azure] {
+        for _ in 0..3 {
+            assert_eq!(
+                send_responses(&responses, mc, ThinkingLevel::XHigh).await,
+                "high",
+                "{}",
+                mc.id
+            );
+        }
+        assert_eq!(
+            send_responses(&responses, mc, ThinkingLevel::High).await,
+            "high"
+        );
+        let about = warns.about(&mc.id);
+        assert_eq!(about.len(), 1, "{}: {about:?}", mc.id);
+        assert!(
+            about[0].contains("OpenAiCompat::max_reasoning_effort"),
+            "{}",
+            about[0]
+        );
+    }
 
     // Anthropic's effort flags (#498): the same promise on the Messages
     // path. The id is one the OpenAI path never saw, and — below — one it
