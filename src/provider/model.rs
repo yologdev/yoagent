@@ -371,7 +371,8 @@ pub enum MaxTokensField {
 /// No longer read by this crate, on either the request or the stream side;
 /// kept so stored configs load. The stream reader does not depend on it: every format's reasoning text
 /// is read from `delta.reasoning_content`, else `delta.reasoning`, else the
-/// `reasoning.text` entries of `delta.reasoning_details`.
+/// `reasoning.text` and `reasoning.summary` entries of
+/// `delta.reasoning_details`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingFormat {

@@ -310,10 +310,11 @@ Newest first; the full list is `CHANGELOG.md`.
   limits a time budget of their own: they stop using up `max_retries`, and
   a wait the server names is made in full when it fits what is left of the
   window. Reasoning effort: the OpenRouter preset now sends the thinking
-  level (ceiling `max`); a Claude model is sent only the effort levels it
-  takes (`xhigh` from 4.7, `max` from 4.6; a missing level goes down,
-  never up), with `AnthropicCompat::with_xhigh_effort` /
-  `with_max_effort` for a model behind a gateway; and what a level will be
+  level (ceiling `max`); a Claude model built from its id or a preset is
+  sent only the effort levels it takes (`xhigh` from 4.7, `max` from 4.6;
+  a missing level goes down, never up), with
+  `AnthropicCompat::with_xhigh_effort` / `with_max_effort` for a model
+  behind a gateway or a config stored by an earlier version; and what a level will be
   sent as can be asked before sending — `AnthropicCompat::effort(level)`,
   `OpenAiCompat::chat_effort(level)` for Chat Completions,
   `OpenAiCompat::responses_effort(level)` for Responses and Azure.
