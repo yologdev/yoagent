@@ -157,6 +157,10 @@ async fn a_policy_that_cannot_answer_denies() {
         "a rewrite without arguments",
         Answer::Result(json!({"decision": "modify"})),
     ));
+    ways.push((
+        "a rewrite to null",
+        Answer::Result(json!({"decision": "modify", "arguments": null})),
+    ));
     for (how, answer) in ways {
         for required in [true, false] {
             let hanging = matches!(answer, Answer::Hang);
@@ -237,23 +241,59 @@ async fn an_output_filter_that_cannot_answer_withholds() {
         ),
     ];
     for (how, answer) in ways {
-        let carrier = Scripted::new(
-            json!({"protocol": 1, "name": "scripted", "hooks": ["after_tool"], "filters_tool_output": true}),
-            &[("after_tool", answer)],
-        );
-        let plugin = Plugin::connect(carrier)
-            .await
-            .expect("connects")
-            .with_hook_timeout(Duration::from_millis(200));
-        let (agent, _) = scripted(one_call());
-        let mut agent = agent.with_extension(plugin);
-        let events = run(&mut agent, "go").await;
-        let results = tool_results(&events);
-        assert_eq!(results.len(), 1, "{how}");
-        assert!(
-            !results[0].0.contains("hi there") && !results[0].0.contains("edited"),
-            "{how}: the output got out: {results:?}"
-        );
+        for (required, filters) in [(false, true), (true, true), (false, false)] {
+            let carrier = Scripted::new(
+                json!({"protocol": 1, "name": "scripted", "hooks": ["after_tool"], "filters_tool_output": filters}),
+                &[("after_tool", answer.clone())],
+            );
+            let plugin = Plugin::connect(carrier)
+                .await
+                .expect("connects")
+                .with_hook_timeout(Duration::from_millis(200));
+            let plugin = if required { plugin.required() } else { plugin };
+            let (agent, _) = scripted(one_call());
+            let mut agent = agent.with_extension(plugin);
+            let events = run(&mut agent, "go").await;
+            let results = tool_results(&events);
+            let which = format!("{how} required={required} filters={filters}");
+            assert_eq!(results.len(), 1, "{which}");
+            assert!(
+                !results[0].0.contains("hi there") && !results[0].0.contains("edited"),
+                "{which}: the output got out: {results:?}"
+            );
+            let (stop, error) = final_assistant(&events);
+            if required {
+                assert_eq!(stop, StopReason::Error, "{which}: {error:?}");
+            } else {
+                assert_eq!(stop, StopReason::Stop, "{which}: {error:?}");
+            }
+        }
+    }
+}
+
+/// `fail` is the plugin's own word for "this run must not go on". It is
+/// subject to the mode like any failure: an advisory plugin's is logged.
+#[tokio::test]
+async fn an_advisory_plugins_fail_does_not_end_the_run() {
+    for hook in ["before_model", "stop"] {
+        for required in [true, false] {
+            let fail = Answer::Result(json!({"decision": "fail", "reason": "not like this"}));
+            let (plugin, _) = plugin(&[hook], &[(hook, fail)]).await;
+            let plugin = if required { plugin.required() } else { plugin };
+            let (agent, _) = scripted(vec![text("done")]);
+            let mut agent = agent.with_extension(plugin);
+            let events = run(&mut agent, "go").await;
+            let (stop, error) = final_assistant(&events);
+            if required {
+                assert_eq!(stop, StopReason::Error, "{hook}");
+                assert!(
+                    error.unwrap_or_default().contains("not like this"),
+                    "{hook}"
+                );
+            } else {
+                assert_eq!(stop, StopReason::Stop, "{hook}: {error:?}");
+            }
+        }
     }
 }
 
@@ -312,7 +352,8 @@ async fn a_plugins_decisions_are_applied() {
                 "after_tool",
                 Answer::Result(json!({
                     "content": [{"type": "text", "text": "filtered"}],
-                    "is_error": true
+                    "is_error": true,
+                    "details": {"cleaned": true}
                 })),
             ),
             ("stop", Answer::Result(json!({"decision": "accept"}))),
@@ -324,6 +365,11 @@ async fn a_plugins_decisions_are_applied() {
     let events = run(&mut agent, "go").await;
 
     assert_eq!(tool_results(&events), [("filtered".to_string(), true)]);
+    let details = events.iter().find_map(|event| match event {
+        AgentEvent::ToolExecutionEnd { result, .. } => Some(result.details.clone()),
+        _ => None,
+    });
+    assert_eq!(details, Some(json!({"cleaned": true})));
     assert!(user_texts(&requests.lock().unwrap()[0])[0].contains("a note"));
     assert_eq!(
         carrier.methods(),
@@ -537,6 +583,14 @@ async fn a_plugins_tool_that_fails_is_an_error_the_model_reads() {
             "refused",
         ),
         (
+            Answer::Result(json!({"details": {"n": 1}})),
+            "plugin scripted: an unusable answer (no `content`)",
+        ),
+        (
+            Answer::Result(json!({"content": [], "is_error": "true"})),
+            "plugin scripted: an unusable answer (`is_error` is not a boolean)",
+        ),
+        (
             Answer::Result(json!({"content": [{"type": "thinking", "thinking": "hm"}]})),
             "plugin scripted: unusable content: a block that is neither text nor an image",
         ),
@@ -688,18 +742,40 @@ async fn a_plugin_that_cannot_be_used_says_why() {
     );
     let unusable = [
         (json!("hello"), "the result is not an object"),
-        (json!({"protocol": 1}), "it has no name"),
-        (json!({"protocol": 1, "name": ""}), "it has no name"),
+        (json!({"protocol": 1, "hooks": []}), "it has no name"),
         (
-            json!({"protocol": 1, "name": "p", "tools": {}}),
+            json!({"protocol": 1, "name": "", "hooks": []}),
+            "it has no name",
+        ),
+        // A policy that mistypes its hooks must not be installed judging
+        // nothing.
+        (json!({"protocol": 1, "name": "p"}), "it has no `hooks`"),
+        (
+            json!({"protocol": 1, "name": "p", "hooks": "before_tool"}),
+            "`hooks` is not a list of strings",
+        ),
+        (
+            json!({"protocol": 1, "name": "p", "hooks": ["before_tool", 7]}),
+            "`hooks` is not a list of strings",
+        ),
+        (
+            json!({"protocol": 1, "name": "p", "hooks": [], "filters_tool_output": "yes"}),
+            "`filters_tool_output` is not a boolean",
+        ),
+        (
+            json!({"protocol": 1, "name": "p", "hooks": ["event"], "events": "agentEnd"}),
+            "`events` is not a list of strings",
+        ),
+        (
+            json!({"protocol": 1, "name": "p", "hooks": [], "tools": {}}),
             "`tools` is not a list",
         ),
         (
-            json!({"protocol": 1, "name": "p", "tools": [{}]}),
+            json!({"protocol": 1, "name": "p", "hooks": [], "tools": [{}]}),
             "a tool has no name",
         ),
         (
-            json!({"protocol": 1, "name": "p", "tools": [{"name": "a"}, {"name": "a"}]}),
+            json!({"protocol": 1, "name": "p", "hooks": [], "tools": [{"name": "a"}, {"name": "a"}]}),
             "two tools are named `a`",
         ),
     ];

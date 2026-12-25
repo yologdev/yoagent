@@ -18,12 +18,17 @@ The words MUST, SHOULD and MAY are used as in RFC 2119.
 - A **request** has a `method` (a string) and `params` (a JSON object), and
   gets exactly one **reply**: a `result` (a JSON object) or an `error`.
 - A **notification** has a `method` and `params` and gets no reply.
+- Every request has an **id** that no other request from the same side
+  shares while the connection lives. How it is written is the carrier's
+  business; `cancel` names a request by it.
 
 Rules that keep version 1 extensible:
 
 - A receiver MUST ignore object members it does not know.
-- A member documented as optional may be missing or `null`; both mean its
-  default.
+- A member documented as optional (`name?`) may be missing or `null`; both
+  mean its default. A host may send either, so a plugin MUST accept both.
+  An empty list is a value, not a default: `tools: []` offers no tools,
+  `events: []` asks for no events.
 - A request with a method the receiver does not know is answered with error
   `-32601`. A notification with an unknown method is ignored.
 - The host sends a hook request only to a plugin that listed that hook in
@@ -43,6 +48,8 @@ runs may be live at once (sub-agents), and requests of one run may overlap
 plugin MAY answer requests in any order. A plugin that handles one request
 at a time is conformant; a cancel then reaches it late.
 
+A run whose `run/start` failed, or was given up on, gets no `run/end`.
+
 ## Requests from the host
 
 | Method | Sent when | Params | Result |
@@ -54,7 +61,7 @@ at a time is conformant; a cancel then reaches it late.
 | `input` | A prompted run's input, before the model sees it | `run_id`, `text` | `{decision: "pass"}` or `{decision: "reject", reason}` |
 | `before_model` | Before each model request | `run_id`, `model`, `system_prompt`, `tools`, `user_request?`, `messages?` | `decision`: `continue`; `note` with `text`; `stop` with `reason`; `fail` with `reason` |
 | `before_tool` | Before any tool call runs, the agent's own tools included | `run_id`, `call`, `user_request?`, `latest_user_text?` | `decision`: `allow`; `modify` with `arguments`; `deny` with `reason` |
-| `after_tool` | After a tool call ran | `run_id`, `call`, `output` | `{}` to keep the output, or `content` and/or `is_error` to replace them |
+| `after_tool` | After a tool call ran | `run_id`, `call`, `output` | `{}` to keep the output, or any of `content`, `is_error`, `details` to replace that part |
 | `stop` | The model ended its answer | `run_id`, `answer`, `stop_reason`, `continues`, `messages?` | `decision`: `accept`; `continue` with `text`; `fail` with `reason` |
 
 ### `initialize`
@@ -65,8 +72,7 @@ Params:
 |---|---|---|
 | `protocol` | integer | The newest protocol version the host speaks. |
 | `host` | `{name, version}` | Who is asking. Informational. |
-| `tools_only` | boolean, optional | `true`: the host will use this plugin's tools and send none of its hooks, whatever it declares. A plugin that exists to enforce a policy SHOULD answer with an error instead of running without effect. |
-| `host_functions` | list of strings, optional | Names of the [host functions](#host-functions) this plugin may call. |
+| `tools_only` | boolean, optional | `true`: the host will use this plugin's tools and send none of its hooks, whatever it declares: no `run/start` or `run/end` either, so its tools are the ones `initialize` lists. A plugin that exists to enforce a policy SHOULD answer with an error instead of running without effect. |
 
 Result:
 
@@ -75,10 +81,10 @@ Result:
 | `protocol` | integer | The version the plugin will speak: the host's, or an older one. The host ends the connection when it does not speak it. |
 | `name` | string, not empty | Names the plugin in logs and failure messages. |
 | `version` | string, optional | The plugin's own version. Informational. |
-| `hooks` | list of strings | The hooks it wants: any of `run`, `input`, `before_model`, `before_tool`, `after_tool`, `stop`, `event`. Unknown names are ignored. |
+| `hooks` | list of strings | The hooks it wants: any of `run`, `input`, `before_model`, `before_tool`, `after_tool`, `stop`, `event`; `[]` for none. Unknown names are ignored. Required: a host refuses a plugin whose `hooks` is missing or not a list of strings, since it would judge nothing without saying so. |
 | `tools` | list of [tools](#tool), optional | The tools it offers to every run. |
 | `filters_tool_output` | boolean, optional | Its `after_tool` removes something that must not get out. The host then withholds partial tool output, and withholds a result this hook could not filter. |
-| `rechecks_modified_calls` | boolean, optional | Its `before_tool` is asked again when a later extension rewrote the arguments. A `deny` on that second look wins; a `modify` there is ignored. |
+| `rechecks_modified_calls` | boolean, optional | Its `before_tool` is asked again when a later extension rewrote the arguments: a second request with the same `call.id` and the new arguments, not marked as a second look. A `deny` there wins; a `modify` there is ignored. |
 | `messages` | boolean, optional | Send the conversation with `before_model` and `stop`. |
 | `events` | list of strings, optional | With the `event` hook: the [event](#event) types to send. Missing: all. |
 
@@ -100,14 +106,16 @@ ended it), `rejected` (its input was refused), `cancelled`, `failed`.
 not know.
 
 `run/end` is not guaranteed: a host that crashes or drops the run sends
-none. Correctness must not depend on it.
+none. Correctness must not depend on it. A host may bound it more tightly
+than other requests, since the run is already over.
 
 ### Values
 
 #### Tool
 
-`{name, description, parameters, source?}`. `parameters` is a JSON Schema
-object; missing means no parameters. `source` names what inside the plugin
+`{name, description?, parameters?, source?}`. `parameters` is a JSON Schema
+object; missing means no parameters. Names are not empty and no two tools
+of one list share one; a host refuses a list that breaks this. `source` names what inside the plugin
 offers the tool (a package, a file) when one plugin hosts several; the host
 reports it and gives it no meaning.
 
@@ -131,9 +139,15 @@ block it does not know as a failed request.
 
 `tool/call` answers `{content, details?, is_error?}`. `details` is any JSON
 value for the host's user interface; the model does not see it. With
-`is_error: true` the content is the error the model reads.
+`is_error: true` the content's text is the error the model reads; a host
+may drop its other blocks and `details`.
 
-`after_tool`'s `output` is `{content, is_error, details?}`.
+`modify`'s `arguments` is the call's new arguments, and required: a
+`modify` without them is a failed request.
+
+`after_tool`'s `output` is `{content, is_error, details?}`. A filter that
+removes something from `content` should look at `details` too: the host's
+user interface shows it.
 
 #### User request
 
@@ -159,6 +173,16 @@ in the same form (`stop`, `length`, ...). `answer` is the answer's text.
 
 `before_model`'s `tools` is the list of tool names offered this turn.
 
+### `fail`
+
+`before_model` and `stop` may answer `fail`. That is the plugin saying the
+run must not go on, and it is subject to the plugin's mode like any other
+failure ([Failure](#failure)): it fails the run when the host installed the
+plugin as required, and is only logged when the plugin is advisory. A
+plugin is not told its mode. One that must be able to end a run can still
+do so in either mode with `before_model`'s `stop`, with `before_tool`'s
+`deny`, or by rejecting the `input`.
+
 ## Errors
 
 An error reply is `{code, message, data?}`. It always means the request
@@ -181,7 +205,7 @@ Other codes are treated as `-32000`.
 | Method | Direction | Params | Meaning |
 |---|---|---|---|
 | `cancel` | host to plugin | `id` | The host no longer waits for request `id`: its time ran out, or the run was cancelled. The plugin SHOULD stop that work. It MAY still reply; the host ignores it. |
-| `event` | host to plugin | `run_id`, `event` | An agent event, in order, for a plugin with the `event` hook. Nothing waits on it. |
+| `event` | host to plugin | `run_id`, `event` | An agent event, for a plugin with the `event` hook. Events of one run arrive in order. Nothing waits on one, and no order is promised between events and requests: a run's last events may arrive after its `run/end`. |
 | `log` | plugin to host | `level`, `message`, `run_id?`, `source?` | A log line. `level` is `error`, `warn`, `info` or `debug`; anything else reads as `info`. |
 
 ### Event
@@ -218,67 +242,81 @@ answers may be given no limit.
 A plugin that is gone fails every request in flight and every later one.
 The host does not restart it.
 
-## Host functions
+## Host functions (draft, not in version 1)
 
-> **Draft.** This section is part of version 1 so that carriers are designed
-> for it, but no released host implements it yet, and its details may change
-> until one does. A host that offers no host functions is conformant.
+> This section is a design note so that carriers leave room for it. It is
+> **not part of version 1**: no host implements it, a version 1 plugin MUST
+> NOT rely on it, and it will arrive as an addition a host announces in
+> `initialize`.
 
 A plugin sometimes needs something from the host while it answers: ask the
 person a question, get an approval, read the workspace path. The host
-offers such things as named **host functions**. The names and their
+would offer such things as named **host functions**. The names and their
 arguments are the host's own (the protocol defines none); the host lists
-the ones this plugin may call in `initialize`'s `host_functions`.
+the ones this plugin may call when it starts it.
 
 A call is: `name`, `arguments` (a JSON object), and where it comes from:
 `during` (the id of the host request the plugin is answering), `run_id?`,
 `source?` (as in [Tool](#tool)). Its outcome is a JSON object or an error.
-The host knows which plugin called, and with `source`, which part of it.
+The host knows which plugin called. `source` is the plugin's own claim
+about which part of it called: good for messages, not for deciding what is
+allowed.
 
 One definition, delivered by each carrier in its own way:
 
 - Where the plugin can send to the host at any time (a child process), a
-  call is a request in the other direction: method `host/call`.
+  call is a request in the other direction.
 - Where the plugin is an object, the host passes it an object with a `call`
   function.
 - Where the plugin only answers requests (HTTP), it answers the hook with
   "I need these calls first", and the host sends the hook again with their
   outcomes.
 
-So a plugin that must work on every carrier makes host calls only while
-answering a request, and names that request in `during`. A call outside any
-request is possible only where the carrier has a way back.
+Open questions, to settle with the first implementation:
 
-A call to a function the host did not list is answered `-32601`.
+- Whether a hook's time limit keeps running while its host call waits on a
+  person.
+- What happens to open host calls when the request they belong to is
+  cancelled.
+- The HTTP form runs the hook twice, where the others await in the middle
+  of it. A plugin written for one does not move to the other unchanged
+  unless SDKs hide the difference.
+- Whether a tools-only plugin may call host functions.
 
 ## Carriers
 
 A carrier MUST deliver each request to the plugin and its one reply back,
 MUST let the host give up on a request, and SHOULD tell the plugin so
-(`cancel`). It MAY carry notifications and host functions; a host on a
-carrier without them does not offer the `event` hook or host functions.
+(`cancel`). It MAY carry notifications; a host on a carrier without them
+sends no events.
 
 ### Child process (stdio)
 
 The host starts the plugin as a process and owns its standard streams.
 
-- **Framing.** JSON-RPC 2.0, one message per line, UTF-8, `\n` between
-  messages and none inside one. The host writes to the plugin's standard
+- **Framing.** JSON-RPC 2.0, one message per line, UTF-8, `\n` (U+000A)
+  between messages and none inside one. U+000A is the only line end: a
+  reader MUST NOT split at U+2028, U+2029 or a lone U+000D, which JSON
+  allows unescaped inside strings. Bytes that are not UTF-8 are read as
+  U+FFFD, not as the end of the stream. The host writes to the plugin's standard
   input and reads its standard output. There is no size limit in the
   protocol; a host MAY refuse a line it finds too large and treat the
   plugin as gone.
 - **Ids.** The host's request ids are integers, unique for the life of the
-  process. A plugin's own request ids (for `host/call`) are its own choice
-  of integers or strings; the two directions do not share ids.
+  process. Version 1 has no requests from the plugin; a host answers one
+  with `-32601`.
 - **Standard error** is the plugin's own. The host logs it.
 - **Standard output is the protocol's.** A plugin MUST NOT print anything
   else there.
 - **A line that is not a message** (not JSON, not an object, empty) is
   skipped by whoever reads it, host or plugin. It is not answered, and the
-  messages after it are read as usual.
+  messages after it are read as usual. A plugin answers `-32600` to an
+  object that has an `id` but no `method`.
 - **Closing.** The host closes the plugin's standard input. The plugin MUST
-  exit when it reads end of input. A host MAY kill a plugin that does not.
-  A plugin whose standard output closes is gone.
+  exit when it reads end of input; it need not answer requests still
+  running. A host MAY kill the plugin instead of waiting for it to exit, so
+  a plugin must not depend on cleaning up. A plugin whose standard output
+  closes is gone.
 - **Messages.** A request is `{"jsonrpc": "2.0", "id", "method", "params"}`,
   a reply `{"jsonrpc": "2.0", "id", "result"}` or
   `{"jsonrpc": "2.0", "id", "error"}`, a notification the request without
@@ -302,6 +340,7 @@ answers with the one it will use.
 
 ## Not in version 1
 
+- Calls from the plugin to the host ([draft](#host-functions-draft-not-in-version-1)).
 - Progress and partial output from a plugin's tool while it runs.
 - A plugin's tools changing in the middle of a run. A host that loads a
   plugin mid-session starts it and offers its tools from the next turn; the
@@ -316,5 +355,5 @@ through `conformance/cases.json`: a list of messages to send and replies to
 expect, which needs no yoagent to run.
 
 The host side is checked by this crate's tests (`tests/rules_test.rs`): a
-scripted plugin that fails in each way the [Failure](#failure) table names,
-on every hook, as a required and as an advisory plugin.
+scripted plugin that fails in each way the [Failure](#failure) table
+names.

@@ -20,9 +20,9 @@ which skips the cases that need overlapping requests.
 
 ## The conformance plugin
 
-It answers `initialize` with:
+With `tools_only: true` it starts as usual. It answers `initialize` with:
 
-- `protocol`: 1, whatever version the host sent.
+- `protocol`: 1 for any host version from 1 up; an error for an older host.
 - `name`: `conformance`.
 - `hooks`: all seven (`run`, `input`, `before_model`, `before_tool`,
   `after_tool`, `stop`, `event`).
@@ -39,7 +39,7 @@ Hooks:
 | `before_tool` | Reads `call.arguments`: `throw: true` fails the hook (throw, raise); `deny: true` answers `deny` with reason `denied`; `rewrite: true` answers `modify` with arguments `{"rewritten": true}`; anything else `allow`. |
 | `after_tool` | When a text block of `output.content` contains `secret`: the whole content, with `secret` replaced by `[redacted]` in text blocks and every other block unchanged. Otherwise `{}`. |
 | `stop` | `continue` with text `finish` when `answer` contains `unfinished` and `continues` is 0; else `accept`. |
-| `run/start` | `{}`; for a run whose `label` is `tools`, `{tools}` with one tool `per_run`, which answers the text `per run`. |
+| `run/start` | `{}`; for a run whose `label` is `tools`, `{tools}` with one tool `per_run`, which answers the text `per run`; for a run whose `label` is `none`, `{tools: []}`. A run given its own tools has only those: a call to another one is answered `-32602`. |
 | `run/end` | `{}`, whatever the outcome. |
 | `event` | Counts it. |
 
@@ -51,7 +51,7 @@ Tools:
 | `fail` | Fails (throw, raise): the reply is an error. |
 | `refuse` | Answers the text `refused` with `is_error: true`. |
 | `wait` | Does not answer until the host cancels the request. Counts the cancel. |
-| `seen` | Answers with `details`: `{events, runs_started, runs_ended, cancelled}`, the counts so far. With the argument `wait_for_cancelled: n`, it first waits until `cancelled` is at least `n`. |
+| `seen` | Answers with `details`: `{events, runs_started, runs_ended, cancelled}`, the counts so far. With the argument `wait_for_cancelled: n` or `wait_for_events: n`, it first waits until that count is at least `n`. |
 
 ## The case file
 
@@ -73,4 +73,10 @@ Matching is by subset: every member named in the case must be in the
 plugin's message with a matching value, and the message may have more. A
 list in the case names items the plugin's list must contain. `{"$any":
 "string"}` (or `number`, `boolean`, `object`, `array`) accepts any value of
-that type; `{"$absent": true}` requires the member to be missing or `null`.
+that type; `{"$absent": true}` requires the member to be missing or `null`;
+`{"$exactly": [...]}` is a list of exactly those items, in order.
+
+When a case ends, everything the plugin sent must have been expected. A
+reply nothing asked for (to a notification, a second one, with `id: null`)
+fails the case. Its `log` notifications are allowed, and so is an answer to
+a request the case cancelled.

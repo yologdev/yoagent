@@ -131,6 +131,9 @@ struct Session {
     lines: Lines<BufReader<ChildStdout>>,
     /// Messages read while looking for another one.
     seen: Vec<Value>,
+    /// Ids of the requests the case cancelled: the plugin may still answer
+    /// those, or not.
+    cancelled: Vec<Value>,
 }
 
 impl Session {
@@ -141,14 +144,18 @@ impl Session {
             stdin.write_all(b"\n").await?;
             stdin.flush().await
         };
-        write
-            .await
-            .map_err(|e| format!("could not write to the plugin: {e}"))
+        match tokio::time::timeout(WAIT, write).await {
+            Ok(written) => written.map_err(|e| format!("could not write to the plugin: {e}")),
+            Err(_) => Err("the plugin does not read its input".into()),
+        }
     }
 
     async fn send(&mut self, message: &Value) -> Result<(), String> {
         let mut message = message.clone();
         message["jsonrpc"] = json!("2.0");
+        if message.get("method") == Some(&json!("cancel")) && message.get("id").is_none() {
+            self.cancelled.push(message["params"]["id"].clone());
+        }
         self.send_line(&message.to_string()).await
     }
 
@@ -208,6 +215,7 @@ async fn run_case(case: &Value, initialize: &Value, mut command: Command) -> Res
         stdin,
         lines: BufReader::new(stdout).lines(),
         seen: Vec::new(),
+        cancelled: Vec::new(),
     };
     if case.get("initialize") != Some(&json!(false)) {
         let hello = json!({"id": 0, "method": "initialize", "params": initialize});
@@ -221,7 +229,23 @@ async fn run_case(case: &Value, initialize: &Value, mut command: Command) -> Res
             .await
             .map_err(|e| format!("step {}: {e}", at + 1))?;
     }
-    Ok(())
+    // Everything the plugin sent must have been expected: a reply to a
+    // notification, a second reply, or a request of its own is a fault. Its
+    // log lines, and an answer to a request the case cancelled, are not.
+    let stray = session.seen.iter().find(|message| {
+        let is_log = message.get("id").is_none() && message.get("method") == Some(&json!("log"));
+        let to_cancelled = message.get("method").is_none()
+            && message
+                .get("id")
+                .is_some_and(|id| session.cancelled.contains(id));
+        !is_log && !to_cancelled
+    });
+    match stray {
+        Some(message) => Err(format!(
+            "the plugin sent a message nothing asked for: {message}"
+        )),
+        None => Ok(()),
+    }
 }
 
 async fn expect(session: &mut Session, expected: &Value) -> Result<(), String> {
@@ -259,6 +283,8 @@ async fn run_step(session: &mut Session, step: &Value) -> Result<(), String> {
 /// - An object: every member of `expected` matches the same member of
 ///   `actual`; `actual` may have more.
 /// - A list: every item of `expected` matches some item of `actual`.
+/// - `{"$exactly": [...]}`: a list of that length whose items match in
+///   order.
 /// - `{"$any": "string"}` (or `number`, `boolean`, `object`, `array`): a
 ///   value of that type.
 /// - `{"$absent": true}`: the member is missing or `null`.
@@ -280,12 +306,24 @@ fn matches(expected: &Value, actual: &Value, path: &str) -> Result<(), String> {
             Err(format!("{at} should be a {kind}"))
         };
     }
+    if let Some(items) = expected.get("$exactly").and_then(Value::as_array) {
+        let Some(actual) = actual
+            .as_array()
+            .filter(|actual| actual.len() == items.len())
+        else {
+            return Err(format!("{at} should be a list of {} items", items.len()));
+        };
+        for (index, (want, got)) in items.iter().zip(actual).enumerate() {
+            matches(want, got, &format!("{path}/{index}"))?;
+        }
+        return Ok(());
+    }
     match (expected, actual) {
         (Value::Object(expected), Value::Object(actual)) => {
             for (key, want) in expected {
                 let path = format!("{path}/{key}");
                 let got = actual.get(key).filter(|got| !got.is_null());
-                if want.get("$absent").is_some() {
+                if want.get("$absent") == Some(&json!(true)) {
                     if got.is_some() {
                         return Err(format!("{path} should be absent"));
                     }
@@ -329,6 +367,12 @@ mod tests {
         assert!(matches(&json!({"result": {"c": 1}}), &actual, "").is_err());
         assert!(matches(&json!({"result": {"$absent": true}}), &actual, "").is_err());
         assert!(matches(&json!({"result": {"a": {"$any": "string"}}}), &actual, "").is_err());
+
+        // A list matches by containment unless the case says exactly.
+        let exactly = |items: Value| json!({"result": {"b": {"$exactly": items}}});
+        assert!(matches(&exactly(json!([{"n": "x"}, {"n": "y"}])), &actual, "").is_ok());
+        assert!(matches(&exactly(json!([{"n": "y"}, {"n": "x"}])), &actual, "").is_err());
+        assert!(matches(&exactly(json!([{"n": "x"}])), &actual, "").is_err());
     }
 
     #[test]

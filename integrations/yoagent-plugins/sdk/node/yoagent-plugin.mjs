@@ -1,4 +1,4 @@
-// yoagent plugin SDK for Node and Bun: the protocol in PROTOCOL.md, over the
+// yoagent plugin SDK for Node: the protocol in PROTOCOL.md, over the
 // child-process carrier.
 //
 //   import { definePlugin } from "./yoagent-plugin.mjs";
@@ -11,8 +11,6 @@
 // Hook parameters and answers are the protocol's own JSON (snake_case).
 // Standard output is the protocol's: log with `log(...)` or to standard
 // error, never with console.log.
-
-import readline from "node:readline";
 
 export const PROTOCOL = 1;
 
@@ -47,7 +45,11 @@ export function log(message, level = "info", { runId, source } = {}) {
 
 function toolResult(value) {
   if (typeof value === "string") return { content: [{ type: "text", text: value }] };
-  return value ?? { content: [] };
+  if (value === undefined || value === null) return { content: [] };
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("a tool returns a string or { content, details?, is_error? }");
+  }
+  return { content: [], ...value };
 }
 
 function describe({ name, description = "", parameters, source }) {
@@ -62,7 +64,10 @@ function describe({ name, description = "", parameters, source }) {
  *   `ctx` is `{ runId, callId, signal }`; `signal` aborts when the host
  *   gives up on the call.
  * - `hooks`: any of `input`, `beforeModel`, `beforeTool`, `afterTool`,
- *   `stop`, `event`, each `(params, { signal }) => answer`.
+ *   `stop`, each `(params, { signal }) => answer`, and `event`, which gets
+ *   `(params)` and answers nothing.
+ * - `onInitialize(params)`: sees what the host said when it started the
+ *   plugin (`host`, `tools_only`). Throw to refuse to start.
  * - `onRunStart(params)` may return `{ tools }` for that run alone;
  *   `onRunEnd(params)`.
  * - `events`: the event types to receive (all, when left out).
@@ -76,6 +81,7 @@ export function definePlugin({
   rechecksModifiedCalls = false,
   messages = false,
   events,
+  onInitialize,
   onRunStart,
   onRunEnd,
 }) {
@@ -92,9 +98,10 @@ export function definePlugin({
   async function handle(method, params, signal) {
     switch (method) {
       case "initialize":
-        if (!(params.protocol >= PROTOCOL)) {
+        if (!Number.isInteger(params.protocol) || params.protocol < PROTOCOL) {
           throw new Error(`the host speaks protocol ${params.protocol}, this plugin ${PROTOCOL}`);
         }
+        await onInitialize?.(params);
         return {
           protocol: PROTOCOL,
           name,
@@ -118,6 +125,7 @@ export function definePlugin({
         return {};
       case "tool/call": {
         const { call } = params;
+        if (call === null || typeof call !== "object") throw new ProtocolError(-32602, "no `call`");
         const tool = (runTools.get(params.run_id) ?? toolsByName).get(call.name);
         if (!tool) throw new ProtocolError(-32602, `no tool named ${call.name}`);
         const ctx = { runId: params.run_id, callId: call.id, signal };
@@ -131,8 +139,7 @@ export function definePlugin({
     }
   }
 
-  const lines = readline.createInterface({ input: process.stdin });
-  lines.on("line", async (line) => {
+  async function receive(line) {
     let message;
     try {
       message = JSON.parse(line);
@@ -141,9 +148,14 @@ export function definePlugin({
     }
     if (message === null || typeof message !== "object" || Array.isArray(message)) return;
     const { id, method } = message;
-    const params = message.params ?? {};
-    if (typeof method !== "string") return;
-    if (id === undefined || id === null) {
+    const isRequest = typeof id === "number" || typeof id === "string";
+    if (typeof method !== "string") {
+      if (isRequest) send({ id, error: { code: -32600, message: "a request has a method" } });
+      return;
+    }
+    const given = message.params;
+    const params = given !== null && typeof given === "object" && !Array.isArray(given) ? given : {};
+    if (!isRequest) {
       // A notification: nothing is answered, and nothing it throws gets out.
       try {
         if (method === "cancel") running.get(params.id)?.abort();
@@ -164,7 +176,22 @@ export function definePlugin({
     } finally {
       running.delete(id);
     }
+  }
+
+  // Lines end at "\n" and nowhere else: U+2028 and U+2029 are legal inside
+  // a JSON string, and a line reader that splits there would cut a message
+  // in two. Bytes that are not UTF-8 decode to U+FFFD.
+  const decoder = new TextDecoder("utf-8");
+  let pending = "";
+  process.stdin.on("data", (chunk) => {
+    pending += decoder.decode(chunk, { stream: true });
+    let end;
+    while ((end = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      if (line.trim() !== "") receive(line);
+    }
   });
   // The host closed our input: it is gone, or done with us.
-  lines.on("close", () => process.exit(0));
+  process.stdin.on("end", () => process.exit(0));
 }

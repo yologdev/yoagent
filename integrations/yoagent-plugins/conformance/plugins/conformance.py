@@ -24,6 +24,8 @@ def count(key):
 @plugin.on_run_start
 def run_started(run):
     count("runs_started")
+    if run.get("label") == "none":
+        return {"tools": []}
     if run.get("label") != "tools":
         return {}
     per_run = {
@@ -68,14 +70,22 @@ def wait(arguments, ctx):
 @plugin.tool(
     "seen",
     "What the plugin has counted",
-    {"type": "object", "properties": {"wait_for_cancelled": {"type": "integer"}}},
+    {
+        "type": "object",
+        "properties": {
+            "wait_for_cancelled": {"type": "integer"},
+            "wait_for_events": {"type": "integer"},
+        },
+    },
 )
 def seen_so_far(arguments, ctx):
-    wanted = (arguments or {}).get("wait_for_cancelled", 0)
+    arguments = arguments or {}
+    cancelled = arguments.get("wait_for_cancelled", 0)
+    events = arguments.get("wait_for_events", 0)
     while True:
         with lock:
             counts = dict(seen)
-        if counts["cancelled"] >= wanted:
+        if counts["cancelled"] >= cancelled and counts["events"] >= events:
             break
         time.sleep(0.005)
     return {"content": [{"type": "text", "text": json.dumps(counts)}], "details": counts}

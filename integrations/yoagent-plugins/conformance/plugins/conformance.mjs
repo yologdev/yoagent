@@ -11,6 +11,7 @@ definePlugin({
   filtersToolOutput: true,
   onRunStart: (run) => {
     seen.runs_started += 1;
+    if (run.label === "none") return { tools: [] };
     if (run.label !== "tools") return {};
     return {
       tools: [{ name: "per_run", description: "A tool for this run alone", execute: () => "per run" }],
@@ -55,9 +56,14 @@ definePlugin({
     {
       name: "seen",
       description: "What the plugin has counted",
-      parameters: { type: "object", properties: { wait_for_cancelled: { type: "integer" } } },
+      parameters: {
+        type: "object",
+        properties: { wait_for_cancelled: { type: "integer" }, wait_for_events: { type: "integer" } },
+      },
       execute: async (args) => {
-        while (seen.cancelled < (args?.wait_for_cancelled ?? 0)) await sleep(5);
+        const enough = () =>
+          seen.cancelled >= (args?.wait_for_cancelled ?? 0) && seen.events >= (args?.wait_for_events ?? 0);
+        while (!enough()) await sleep(5);
         return { content: [{ type: "text", text: JSON.stringify(seen) }], details: { ...seen } };
       },
     },

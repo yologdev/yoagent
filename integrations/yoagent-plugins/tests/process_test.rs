@@ -331,6 +331,86 @@ async fn a_policy_process_that_cannot_answer_denies() {
     }
 }
 
+/// Output that is not UTF-8, on either stream, neither ends the plugin nor
+/// stops the host reading: the lines after it are read as usual.
+#[tokio::test]
+async fn output_that_is_not_utf8_does_not_end_the_plugin() {
+    if !have("node") {
+        return;
+    }
+    let script = r#"
+        const say = (m) => console.log(JSON.stringify({jsonrpc: "2.0", ...m}));
+        const junk = Buffer.from([0xff, 0xfe, 0x0a]);
+        process.stderr.write(junk);
+        require("readline").createInterface({input: process.stdin}).on("line", (line) => {
+            const m = JSON.parse(line);
+            process.stderr.write(junk);
+            process.stderr.write("judging\n");
+            process.stdout.write(junk);
+            if (m.method === "initialize") say({id: m.id, result: {protocol: 1, name: "noisy", hooks: ["before_tool"]}});
+            else say({id: m.id, result: {decision: "deny", reason: "judged"}});
+        });
+    "#;
+    let plugin = Plugin::spawn(node_script(script)).await.expect("starts");
+    let (agent, _) = scripted(vec![
+        call("own_echo", json!({"text": "one"})),
+        call("own_echo", json!({"text": "two"})),
+        call("own_echo", json!({"text": "three"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin.clone().required());
+    let events = run(&mut agent, "go").await;
+    let denied = ("Tool call denied: judged".to_string(), true);
+    assert_eq!(
+        tool_results(&events),
+        [denied.clone(), denied.clone(), denied]
+    );
+    assert_eq!(final_assistant(&events).0, StopReason::Stop);
+    assert_eq!(plugin.exited(), None);
+}
+
+/// A plugin that closes its input while it keeps its output open is gone:
+/// a request does not wait out its limit.
+#[tokio::test]
+async fn a_plugin_that_closes_its_input_is_gone() {
+    if !have("node") {
+        return;
+    }
+    let script = r#"
+        require("readline").createInterface({input: process.stdin}).on("line", (line) => {
+            const m = JSON.parse(line);
+            console.log(JSON.stringify({jsonrpc: "2.0", id: m.id, result: {protocol: 1, name: "deaf", hooks: ["before_tool"]}}));
+            process.stdin.destroy();
+            require("fs").closeSync(0);
+        });
+        setInterval(() => {}, 1000);
+    "#;
+    let plugin = Plugin::spawn(node_script(script))
+        .await
+        .expect("starts")
+        .with_hook_timeout(Duration::from_secs(600));
+    let (agent, _) = scripted(vec![
+        call("own_echo", json!({"text": "one"})),
+        call("own_echo", json!({"text": "two"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin.clone());
+    let ended = tokio::time::timeout(Duration::from_secs(30), run(&mut agent, "go")).await;
+    let events = ended.expect("the calls did not wait for the limit");
+    let results = tool_results(&events);
+    assert!(
+        results
+            .iter()
+            .all(|(text, error)| *error && text.contains("could not judge this call")),
+        "{results:?}"
+    );
+    assert!(
+        plugin.exited().is_some_and(|why| why.contains("input")),
+        "{:?}",
+        plugin.exited()
+    );
+}
+
 /// A request the host gave up on is cancelled at the plugin, by its id.
 #[tokio::test]
 async fn a_hook_that_times_out_is_cancelled_at_the_plugin() {
@@ -434,8 +514,8 @@ async fn a_program_that_is_not_a_plugin_is_refused() {
     );
 }
 
-/// Dropping the last handle ends the process: its input closes and it is
-/// killed.
+/// Dropping the last handle ends the process: it is killed at once (a
+/// graceful close is not implemented yet).
 #[tokio::test]
 async fn dropping_the_plugin_ends_its_process() {
     if !have("node") {

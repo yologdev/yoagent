@@ -76,6 +76,7 @@ class Plugin:
         self.events = events
         self.hooks = {}
         self.tools = {}
+        self.initialize = None
         self.run_start = None
         self.run_end = None
         self._run_tools = {}
@@ -84,7 +85,8 @@ class Plugin:
         self._out = threading.Lock()
 
     def hook(self, name):
-        """Register `function(params, ctx)` as the hook `name`."""
+        """Register `function(params, ctx)` as the hook `name`. The `event`
+        hook gets `function(params)` and answers nothing."""
         if name not in HOOKS:
             raise ValueError(f"no hook named {name}")
 
@@ -110,6 +112,13 @@ class Plugin:
 
         return register
 
+    def on_initialize(self, function):
+        """Register `function(params)`, which sees what the host said when
+        it started the plugin (`host`, `tools_only`). Raise to refuse to
+        start."""
+        self.initialize = function
+        return function
+
     def on_run_start(self, function):
         """Register `function(params)`, called when a run starts. It may
         return `{"tools": [...]}` (dicts like the ones `tool` builds, with
@@ -123,7 +132,8 @@ class Plugin:
         return function
 
     def _send(self, message):
-        line = json.dumps({"jsonrpc": "2.0", **message}) + "\n"
+        # `allow_nan=False`: NaN is not JSON, and the host would skip the line.
+        line = json.dumps({"jsonrpc": "2.0", **message}, allow_nan=False) + "\n"
         with self._out:
             sys.stdout.write(line)
             sys.stdout.flush()
@@ -141,8 +151,10 @@ class Plugin:
     def _handle(self, method, params, ctx):
         if method == "initialize":
             protocol = params.get("protocol")
-            if not isinstance(protocol, int) or protocol < PROTOCOL:
+            if type(protocol) is not int or protocol < PROTOCOL:
                 raise RuntimeError(f"the host speaks protocol {protocol}, this plugin {PROTOCOL}")
+            if self.initialize:
+                self.initialize(params)
             answer = {
                 "protocol": PROTOCOL,
                 "name": self.name,
@@ -158,7 +170,8 @@ class Plugin:
         if method == "run/start":
             started = (self.run_start(params) if self.run_start else None) or {}
             tools = started.get("tools")
-            if not tools:
+            # An empty list is an answer: this run gets no tools.
+            if tools is None:
                 return {}
             with self._lock:
                 self._run_tools[params.get("run_id")] = {tool["name"]: tool for tool in tools}
@@ -170,7 +183,9 @@ class Plugin:
                 self.run_end(params)
             return {}
         if method == "tool/call":
-            call = params["call"]
+            call = params.get("call")
+            if not isinstance(call, dict) or "name" not in call:
+                raise ProtocolError(-32602, "no `call`")
             with self._lock:
                 tools = self._run_tools.get(params.get("run_id"), self.tools)
             tool = tools.get(call["name"])
@@ -180,7 +195,11 @@ class Plugin:
             result = tool["execute"](call.get("arguments"), ctx)
             if isinstance(result, str):
                 return {"content": [{"type": "text", "text": result}]}
-            return result or {"content": []}
+            if result is None:
+                return {"content": []}
+            if not isinstance(result, dict):
+                raise RuntimeError("a tool returns a string or a dict with `content`")
+            return {"content": [], **result}
         hook = None if method == "event" else self.hooks.get(method)
         if hook is None:
             raise ProtocolError(-32601, f"unknown method {method}")
@@ -199,8 +218,11 @@ class Plugin:
 
     def _notified(self, method, params):
         if method == "cancel":
+            cancelled = params.get("id")
+            if type(cancelled) not in (int, str):
+                return
             with self._lock:
-                ctx = self._running.get(params.get("id"))
+                ctx = self._running.get(cancelled)
             if ctx is not None:
                 ctx.cancelled.set()
         elif method == "event" and "event" in self.hooks:
@@ -211,19 +233,27 @@ class Plugin:
 
     def run(self):
         """Serve requests until the host closes this process's input."""
-        for line in sys.stdin:
+        # Bytes, split at "\n" only and decoded as UTF-8 whatever the locale:
+        # text mode would follow the locale and stop at a byte it cannot read.
+        for raw in sys.stdin.buffer:
             try:
-                message = json.loads(line)
+                message = json.loads(raw.decode("utf-8", errors="replace"))
             except ValueError:
                 continue
             if not isinstance(message, dict):
                 continue
             method = message.get("method")
-            if not isinstance(method, str):
-                continue
-            params = message.get("params") or {}
             request_id = message.get("id")
-            if request_id is None:
+            is_request = type(request_id) in (int, str)
+            if not isinstance(method, str):
+                if is_request:
+                    error = {"code": -32600, "message": "a request has a method"}
+                    self._send({"id": request_id, "error": error})
+                continue
+            params = message.get("params")
+            if not isinstance(params, dict):
+                params = {}
+            if not is_request:
                 # A notification: handled in order, here, and never answered.
                 self._notified(method, params)
                 continue

@@ -74,7 +74,9 @@ takes too long, or is gone. The plugin client then refuses on its behalf:
 - An output filter that cannot answer withholds the output.
 
 Beyond that, a plugin installed with `.required()` fails the run, and an
-advisory one (the default) is logged and the run goes on.
+advisory one (the default) is logged and the run goes on. The same holds
+for a plugin's own `fail` answer: it ends the run only when the plugin is
+required.
 
 ## What the host controls
 
@@ -99,7 +101,7 @@ wasm32.
 
 ## SDKs
 
-- Node and Bun: [`sdk/node/yoagent-plugin.mjs`](sdk/node/yoagent-plugin.mjs)
+- Node: [`sdk/node/yoagent-plugin.mjs`](sdk/node/yoagent-plugin.mjs)
 - Python: [`sdk/python/yoagent_plugin.py`](sdk/python/yoagent_plugin.py)
 
 Both are single files with no dependencies. Another language implements
@@ -112,6 +114,10 @@ cargo run --example conformance -- node conformance/plugins/conformance.mjs
 
 ## Not yet
 
-Calls from a plugin to the host (the protocol's draft "host functions"),
-carriers for JavaScript objects and HTTP, progress from a running tool, and
-restarting a plugin that exited.
+- Calls from a plugin to the host (a draft in the protocol, not part of
+  version 1).
+- Carriers for JavaScript objects and HTTP.
+- Progress from a running tool, and restarting a plugin that exited.
+- A graceful close. Dropping the last `Plugin` closes the process's input
+  and kills it at once; process groups and exit reasons are not handled
+  yet.

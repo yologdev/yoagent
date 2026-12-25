@@ -288,11 +288,30 @@ impl PluginInfo {
             .filter(|name| !name.is_empty())
             .ok_or_else(|| PluginError::Invalid("it has no name".into()))?
             .to_string();
-        let strings = |key: &str| -> Option<Vec<&str>> {
-            let items = answer.get(key)?.as_array()?;
-            Some(items.iter().filter_map(Value::as_str).collect())
+        // `None`: the member is missing. A list with anything but strings
+        // in it is refused rather than read as a shorter list.
+        let strings = |key: &str| -> Result<Option<Vec<&str>>, PluginError> {
+            let Some(value) = answer.get(key).filter(|value| !value.is_null()) else {
+                return Ok(None);
+            };
+            value
+                .as_array()
+                .and_then(|items| items.iter().map(Value::as_str).collect())
+                .map(Some)
+                .ok_or_else(|| PluginError::Invalid(format!("`{key}` is not a list of strings")))
         };
-        let declared = strings("hooks").unwrap_or_default();
+        let flag = |key: &str| -> Result<bool, PluginError> {
+            match answer.get(key).filter(|value| !value.is_null()) {
+                None => Ok(false),
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| PluginError::Invalid(format!("`{key}` is not a boolean"))),
+            }
+        };
+        // Required: a plugin that names no hooks by mistake would be
+        // installed judging nothing.
+        let declared =
+            strings("hooks")?.ok_or_else(|| PluginError::Invalid("it has no `hooks`".into()))?;
         let hooks = if tools_only {
             Vec::new()
         } else {
@@ -309,7 +328,11 @@ impl PluginInfo {
             Some(tools) => tool_infos(tools).map_err(PluginError::Invalid)?,
             None => Vec::new(),
         };
-        let flag = |key: &str| answer.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let (filters, rechecks, wants_messages) = (
+            flag("filters_tool_output")?,
+            flag("rechecks_modified_calls")?,
+            flag("messages")?,
+        );
         Ok(Self {
             version: answer
                 .get("version")
@@ -317,10 +340,10 @@ impl PluginInfo {
                 .map(str::to_string),
             hooks,
             tools,
-            filters_tool_output: !tools_only && flag("filters_tool_output"),
-            rechecks_modified_calls: !tools_only && flag("rechecks_modified_calls"),
-            wants_messages: flag("messages"),
-            events: strings("events").map(|types| types.into_iter().map(str::to_string).collect()),
+            filters_tool_output: !tools_only && filters,
+            rechecks_modified_calls: !tools_only && rechecks,
+            wants_messages,
+            events: strings("events")?.map(|types| types.into_iter().map(str::to_string).collect()),
             name,
         })
     }
@@ -726,6 +749,8 @@ impl RunHooks for PluginRun {
                 Some("fail") => TurnDecision::Fail(text_of(&answer, "reason")),
                 other => TurnDecision::Fail(format!("before_model: unknown decision {other:?}")),
             },
+            // A cancelled run is not the plugin's failure.
+            Some(Err(CallError::Cancelled)) => TurnDecision::Continue,
             Some(Err(e)) => TurnDecision::Fail(format!("before_model: {e}")),
         }
     }
@@ -747,7 +772,12 @@ impl RunHooks for PluginRun {
         };
         match self.ask(Hook::BeforeTool, params).await {
             None => ToolDecision::Allow,
-            Some(Ok(answer)) => match (answer["decision"].as_str(), answer.get("arguments")) {
+            Some(Ok(answer)) => match (
+                answer["decision"].as_str(),
+                answer
+                    .get("arguments")
+                    .filter(|arguments| !arguments.is_null()),
+            ) {
                 (Some("allow"), _) => ToolDecision::Allow,
                 (Some("modify"), Some(arguments)) => ToolDecision::Modify(arguments.clone()),
                 (Some("deny"), _) => ToolDecision::Deny(text_of(&answer, "reason")),
@@ -765,6 +795,9 @@ impl RunHooks for PluginRun {
         call: &ToolCallRequest<'_>,
         output: &mut ToolOutput,
     ) -> Result<(), ExtensionError> {
+        if !self.plugin.info.has(Hook::AfterTool) {
+            return Ok(());
+        }
         let params = json!({
             "call": call_json(call),
             "output": {
@@ -795,6 +828,9 @@ impl RunHooks for PluginRun {
             };
         if let Some(content) = content {
             output.result.content = content;
+        }
+        if let Some(details) = answer.get("details").filter(|details| !details.is_null()) {
+            output.result.details = details.clone();
         }
         if let Some(is_error) = is_error {
             output.is_error = is_error;
@@ -843,7 +879,9 @@ impl RunHooks for PluginRun {
 
     fn on_event(&self, event: &AgentEvent) {
         let info = &self.plugin.info;
-        if !info.has(Hook::Event) || !self.plugin.carrier.carries_notifications() {
+        let carrier = &self.plugin.carrier;
+        if !info.has(Hook::Event) || !carrier.carries_notifications() || carrier.closed().is_some()
+        {
             return;
         }
         let Ok(event) = serde_json::to_value(event) else {
@@ -939,16 +977,18 @@ impl AgentTool for PluginTool {
             CallError::Cancelled => ToolError::Cancelled,
             other => ToolError::Failed(format!("plugin {name}: {other}")),
         })?;
+        let unusable = |why: String| ToolError::Failed(format!("plugin {name}: {why}"));
         let content = match answer.get("content").filter(|content| !content.is_null()) {
-            Some(content) => content_from(content)
-                .map_err(|e| ToolError::Failed(format!("plugin {name}: {e}")))?,
-            None => Vec::new(),
+            Some(content) => content_from(content).map_err(unusable)?,
+            None => return Err(unusable("an unusable answer (no `content`)".into())),
         };
-        if answer
-            .get("is_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        let is_error = match answer.get("is_error").filter(|flag| !flag.is_null()) {
+            Some(flag) => flag.as_bool().ok_or_else(|| {
+                unusable("an unusable answer (`is_error` is not a boolean)".into())
+            })?,
+            None => false,
+        };
+        if is_error {
             return Err(ToolError::Failed(texts(&content)));
         }
         Ok(ToolResult {
