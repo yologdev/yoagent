@@ -382,6 +382,19 @@ fn prose_names() {
             .with_reasoning_item_replay(true)
             .with_encrypted_reasoning(true)
     };
+    let _ = |a: Agent| a.with_rate_limit_window(std::time::Duration::from_secs(300));
+    let _ = |c: yoagent::provider::AnthropicCompat| {
+        c.with_xhigh_effort(false)
+            .with_max_effort(true)
+            .effort(yoagent::ThinkingLevel::Max)
+    };
+    let _ = |c: yoagent::provider::OpenAiCompat| {
+        (
+            c.chat_effort(yoagent::ThinkingLevel::Max),
+            c.responses_effort(yoagent::ThinkingLevel::Max),
+        )
+    };
+    let _ = |e: &dyn yoagent::extension::Extension| e.filters_tool_output();
     let _ = ModelConfig::claude_fable_5_2;
     let _ = ModelConfig::gemini_4_carbon;
     let _ = ModelConfig::gemini_4_neon;

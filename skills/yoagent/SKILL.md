@@ -5,7 +5,7 @@ description: Use when building, extending or upgrading an agent on the yoagent R
 
 # yoagent: which feature for which job
 
-Written for **yoagent 0.28.3** (and yoagent-rutis 0.14.0); the recipes
+Written for **yoagent 0.28.4** (and yoagent-rutis 0.14.0); the recipes
 below are compiled by `tests/skill_test.rs`, line for line. Check what you
 build against: `cargo tree -p yoagent` or `Cargo.lock`. If you are on an
 older version, read [What changed](#what-changed) first.
@@ -304,6 +304,25 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
+- **0.28.4** — retries and reasoning effort. A gateway's HTTP 502 or
+  504 is retried like a network error (a model's own `DEADLINE_EXCEEDED`
+  is not). `Agent::with_rate_limit_window(duration)` (opt-in) gives rate
+  limits a time budget of their own: they stop using up `max_retries`, and
+  a wait the server names is made in full when it fits what is left of the
+  window. Reasoning effort: the OpenRouter preset now sends the thinking
+  level (ceiling `max`); a Claude model built from its id or a preset is
+  sent only the effort levels it takes (`xhigh` from 4.7, `max` from 4.6;
+  a missing level goes down, never up), with
+  `AnthropicCompat::with_xhigh_effort` / `with_max_effort` for a model
+  behind a gateway or a config stored by an earlier version; and what a level will be
+  sent as can be asked before sending — `AnthropicCompat::effort(level)`,
+  `OpenAiCompat::chat_effort(level)` for Chat Completions,
+  `OpenAiCompat::responses_effort(level)` for Responses and Azure.
+  Streamed reasoning is read from `reasoning_content`, `reasoning` or
+  `reasoning_details`, whichever the server sends. A tool cancelled
+  mid-run keeps its own `Cancelled` result unless an installed extension
+  declares `filters_tool_output`: **a redacting `after_tool` must declare
+  it**, or that result (and partial output) passes unfiltered.
 - **0.28.3** — provider errors and logs no longer carry the request's
   own credentials: where a server quotes the API key, a credential
   header's value, or the base URL's userinfo or a key-named query value
