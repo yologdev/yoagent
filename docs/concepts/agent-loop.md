@@ -92,6 +92,8 @@ pub struct AgentLoopConfig {
     pub tool_middleware: Vec<Arc<dyn ToolMiddleware>>,
     pub output_schema: Option<OutputSchema>,
     pub retry_config: RetryConfig,
+    pub max_retry_after: Option<Duration>,
+    pub rate_limit_window: Option<Duration>,
     pub before_turn: Option<BeforeTurnFn>,
     pub after_turn: Option<AfterTurnFn>,
     pub on_error: Option<OnErrorFn>,
@@ -125,6 +127,8 @@ pub struct AgentLoopConfig {
 | `tool_middleware` | Approve/deny/modify chain run before every tool call (see [Tool Middleware](tools.md#permissions-tool-middleware)) |
 | `output_schema` | JSON schema for a structured reply; `Agent::prompt_structured` sets it per call (see [Structured Outputs](structured-outputs.md)) |
 | `retry_config` | Retry behavior for transient errors (see [Retry](retry.md)) |
+| `max_retry_after` | Opt-in: the longest wait a server may ask for before a retry; a longer one ends the turn as an error at once (see [Rate limit headers](retry.md#rate-limit-headers)) |
+| `rate_limit_window` | Opt-in: a time budget per turn for rate limits, separate from `retry_config.max_retries` (see [A separate budget for rate limits](retry.md#a-separate-budget-for-rate-limits)) |
 | `before_turn` | Called before each LLM call; return `false` to abort (see [Callbacks](callbacks.md)) |
 | `after_turn` | Called after each turn with messages and usage (see [Callbacks](callbacks.md)) |
 | `on_error` | Called when a turn ends with `StopReason::Error`, with the error string; not on cancellation (`Aborted`) or for retried attempts (see [Callbacks](callbacks.md)) |

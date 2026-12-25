@@ -105,6 +105,8 @@ All return `Self` for chaining (unless noted as `Result`).
 | `with_cache_config(config: CacheConfig) -> Self` | Set prompt caching configuration |
 | `with_tool_execution(strategy: ToolExecutionStrategy) -> Self` | Set tool execution strategy (`Parallel`, `Sequential`, `Batched`) |
 | `with_retry_config(config: RetryConfig) -> Self` | Set retry configuration |
+| `with_max_retry_after(max: Duration) -> Self` | Opt-in: give up at once when a server asks to wait longer than this before a retry (see [Retry](../concepts/retry.md#rate-limit-headers)) |
+| `with_rate_limit_window(window: Duration) -> Self` | Opt-in: give rate limits their own time budget per turn, separate from `max_retries` (see [Retry](../concepts/retry.md#a-separate-budget-for-rate-limits)) |
 | `with_input_filter(filter: impl InputFilter) -> Self` | Add an input filter (runs on user messages before LLM call) |
 | `with_async_input_filter(filter: impl AsyncInputFilter) -> Self` | Add an input filter that awaits (same list and semantics) |
 | `with_turn_hook(hook: impl TurnHook) -> Self` | Add an async per-request hook that may append one transient note to the latest user turn |
@@ -242,6 +244,8 @@ All return `Self` for chaining.
 | `with_cache_config(config: CacheConfig) -> Self` | Prompt caching settings |
 | `with_tool_execution(strategy: ToolExecutionStrategy) -> Self` | Tool execution strategy (`Parallel`, `Sequential`, `Batched`) |
 | `with_retry_config(config: RetryConfig) -> Self` | Custom retry configuration |
+| `with_max_retry_after(max: Duration) -> Self` | Opt-in: give up at once when a server asks to wait longer than this before a retry (see [Retry](../concepts/retry.md#rate-limit-headers)) |
+| `with_rate_limit_window(window: Duration) -> Self` | Opt-in: give rate limits their own time budget per turn, separate from `max_retries` (see [Retry](../concepts/retry.md#a-separate-budget-for-rate-limits)) |
 | `with_turn_delay(delay: Duration) -> Self` | Inter-turn delay to throttle API calls (skips first turn) |
 | `with_decision_model` / `with_decision_advisory` / `with_tool_gate` / `with_input_guard` | *(feature `decision`)* Mirror the `Agent` methods for the sub-agent's own turns |
 | `reprice() -> Self` | Re-run the price lookup for the sub-agent's `ModelConfig` |

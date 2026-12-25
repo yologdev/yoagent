@@ -27,6 +27,8 @@ pub struct AgentLoopConfig {
     pub tool_middleware: Vec<Arc<dyn ToolMiddleware>>,
     pub output_schema: Option<OutputSchema>,
     pub retry_config: RetryConfig,
+    pub max_retry_after: Option<Duration>,
+    pub rate_limit_window: Option<Duration>,
     pub before_turn: Option<BeforeTurnFn>,
     pub after_turn: Option<AfterTurnFn>,
     pub on_error: Option<OnErrorFn>,

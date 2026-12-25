@@ -108,6 +108,8 @@ When the parent LLM calls multiple sub-agents in a single response, they run con
 | `with_cache_config()` | Prompt caching settings |
 | `with_turn_delay()` | Inter-turn delay to throttle API calls (useful for rate-limit-sensitive providers) |
 | `with_retry_config()` | Custom retry configuration for transient errors |
+| `with_max_retry_after()` | Opt-in: give up at once when a server asks to wait longer than this before a retry (see [Retry](retry.md#rate-limit-headers)) |
+| `with_rate_limit_window()` | Opt-in: a time budget per turn for rate limits, separate from the retry count (see [Retry](retry.md#a-separate-budget-for-rate-limits)) |
 | `with_tool_execution()` | Tool execution strategy (`Parallel`, `Sequential`, `Batched`) |
 
 ## Event Forwarding

@@ -30,7 +30,7 @@ pub struct OpenAiCompat {
     pub max_tokens_field: MaxTokensField,       // MaxTokens or MaxCompletionTokens
     pub requires_tool_result_name: bool,
     pub requires_assistant_after_tool_result: bool,
-    pub thinking_format: ThinkingFormat,        // OpenAi, Xai, or Qwen
+    pub thinking_format: ThinkingFormat,        // no longer read; see "Thinking/Reasoning" below
     pub supports_prompt_cache_key: bool,
     pub replays_reasoning_content: bool,
     pub encrypted_reasoning: bool,              // Responses / Azure only; opt-in, see openai-responses.md
