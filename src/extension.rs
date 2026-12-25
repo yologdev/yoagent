@@ -35,7 +35,11 @@
 //! Every hook watches the run's cancellation: a hook still awaiting when the
 //! run is cancelled is abandoned (the run then ends cancelled before any
 //! model request; a pending `before_tool` denies, a pending `after_tool`
-//! withholds the result). `finish` gets [`FINISH_TIMEOUT`].
+//! withholds the result — except that an `after_tool` which had not started
+//! yet, of an extension that does not declare
+//! [`Extension::filters_tool_output`], is skipped and the result kept, so a
+//! tool cancelled mid-run keeps its own result). `finish` gets
+//! [`FINISH_TIMEOUT`].
 //!
 //! `on_event` is called from the run's event observer, which waits for any
 //! `&mut self` hook of the same extension that is running: a slow
@@ -69,8 +73,10 @@
 //! `ProgressMessage`) is sent while a tool runs, before `after_tool`; while
 //! any installed extension returns `true` from
 //! [`Extension::filters_tool_output`], the loop withholds it, so only the
-//! filtered result is sent. Tool arguments and the model's own text are not
-//! filtered.
+//! filtered result is sent. The same declaration decides what happens to the
+//! result of a call still running when the run is cancelled: withheld for an
+//! extension that filters, passed on as it is otherwise. Tool arguments and
+//! the model's own text are not filtered.
 //!
 //! # Sub-agents
 //!
@@ -391,13 +397,15 @@ pub trait Extension: MaybeSend + MaybeSync {
     /// installed extension returns `true`, partial tool output is withheld.
     /// Such an extension that cannot start fails the run whatever its mode:
     /// running without it would let unfiltered output through. And when the
-    /// run is cancelled before its `after_tool` finished, the tool's result
+    /// run is cancelled before its `after_tool` could run, the tool's result
     /// is withheld; an extension that returns `false` here is skipped
-    /// instead and the result goes on unchanged.
+    /// instead and the result goes on unchanged (logged at `debug!`).
     ///
     /// An `after_tool` that removes something which must not get out has to
-    /// declare this: without it, partial output and a cancelled call's
-    /// result pass unfiltered.
+    /// declare this. Without it, partial output passes unfiltered, and so
+    /// does the result of a call that was still running when the run was
+    /// cancelled — which may carry the tool's output so far, is stored in
+    /// the history and is sent to the model by the next run.
     fn filters_tool_output(&self) -> bool {
         false
     }
@@ -466,6 +474,9 @@ pub trait RunHooks: MaybeSend + MaybeSync {
 
     /// After a tool call ran; may edit its output. Takes `&self` and may run
     /// concurrently for parallel calls, like [`before_tool`](Self::before_tool).
+    ///
+    /// Not called once the run is cancelled; what then happens to the
+    /// result depends on [`Extension::filters_tool_output`].
     async fn after_tool(
         &self,
         _call: &ToolCallRequest<'_>,
@@ -1158,26 +1169,51 @@ impl ActiveExtensions {
     /// extension's failure also fails the run.
     ///
     /// A hook abandoned because the run was cancelled withholds the result
-    /// only when its extension filters tool output
-    /// ([`Extension::filters_tool_output`]): a redactor may not have run.
-    /// One that does not filter has nothing to withhold, so the result goes
-    /// on as it is — a tool cancelled mid-run keeps its own `Cancelled`
-    /// result (#505) — and the extensions after it are still asked.
+    /// too, with one exception (#505): a hook that **never started** — the
+    /// run was already cancelled when its turn came, as it is for every hook
+    /// of a tool cancelled mid-run — of an extension that does not filter
+    /// tool output ([`Extension::filters_tool_output`]). It has touched
+    /// nothing and has nothing to withhold, so it is skipped, the result
+    /// goes on as it is (the tool's own `Cancelled`), and the extensions
+    /// after it are still asked. A filtering extension withholds whether it
+    /// started or not (a redactor may not have run), and a hook cut off
+    /// after it started withholds whatever its extension (it may have
+    /// half-edited the output).
     pub(crate) async fn after_tool(&self, call: &ToolCallRequest<'_>, output: &mut ToolOutput) {
         for a in &self.active {
+            // Whether the hook was polled at all: `hook` is biased towards
+            // the cancel, so after one it returns without running it.
+            let started = AtomicBool::new(false);
             let outcome = {
                 let hooks = a.hooks.read().await;
-                self.hook(hooks.after_tool(call, output)).await
+                let mut hook = std::pin::pin!(hooks.after_tool(call, output));
+                self.hook(std::future::poll_fn(|cx| {
+                    started.store(true, Ordering::Relaxed);
+                    std::future::Future::poll(hook.as_mut(), cx)
+                }))
+                .await
             };
             let reason = match outcome {
                 Hooked::Done(Ok(())) => continue,
                 Hooked::Done(Err(e)) => Some(e.to_string()),
                 Hooked::Panicked(panic) => Some(panic),
-                Hooked::Cancelled if !a.filters => continue,
+                Hooked::Cancelled if !a.filters && !started.load(Ordering::Relaxed) => {
+                    // Said, since a redactor that forgot the declaration
+                    // gets no other signal that a result passed it by.
+                    tracing::debug!(
+                        run_id = %self.run_id,
+                        extension = %a.name,
+                        tool_call_id = %call.tool_call_id,
+                        "run cancelled before after_tool started; the extension does not \
+                         declare filters_tool_output, so the result goes on as it is"
+                    );
+                    continue;
+                }
                 Hooked::Cancelled => None,
             };
-            // Withheld either way (a redactor may not have run), but say why:
-            // a cancelled run is not an extension's fault.
+            // Failed, or cut off by a cancel: withheld (a redactor may not
+            // have run, an edit may be half done), but say why — a cancelled
+            // run is not an extension's fault.
             let text = if reason.is_none() {
                 format!(
                     "Tool result withheld: the run was cancelled before extension '{}' \

@@ -6,7 +6,8 @@
 //!   - why a redactor declares `filters_tool_output`: partial output
 //!     (`ToolExecutionUpdate`) is sent while the tool runs, before
 //!     `after_tool`, so the loop withholds it only while some installed
-//!     extension says it filters output
+//!     extension says it filters output (and only then is the result of a
+//!     call cancelled mid-run withheld too)
 //!
 //! Run (offline, scripted model; exits non-zero on a regression):
 //!   cargo run --example extension_redact

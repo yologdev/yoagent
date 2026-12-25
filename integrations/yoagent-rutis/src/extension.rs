@@ -191,7 +191,10 @@ impl RutisExtension {
 
     /// Declare that plugins filter tool output (redaction in `after_tool`):
     /// yoagent then withholds partial tool output, so only the filtered
-    /// result is sent. Only if you trust your plugins to redact.
+    /// result is sent, and withholds the result of a call that was still
+    /// running when the run was cancelled (the plugins never saw it).
+    /// Without it both pass unfiltered. Only if you trust your plugins to
+    /// redact.
     pub fn filters_tool_output(mut self) -> Self {
         self.filters_tool_output = true;
         self

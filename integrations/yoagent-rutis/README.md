@@ -59,7 +59,7 @@ The host decides how much it trusts its plugins:
 | `bridge.extension()` option | Effect |
 |---|---|
 | `.required()` | a failing `tools`, `before_model`, `after_tool`, `on_stop` or `on_event` fails the run (default: logged, the handler skipped). A `tools` / `on_event` failure fails it at the next decision point (tool calls are denied meanwhile); yoagent takes it at its next boundary, the run's end included (only a failure on `AgentEnd` itself is just logged). A handler whose plugin unloads mid-run never fails the run: an unloaded `after_tool` still withholds the result |
-| `.filters_tool_output()` | plugins redact output: yoagent withholds partial tool output, so only the filtered result is sent, and withholds a call's result when the run is cancelled before the plugins filtered it |
+| `.filters_tool_output()` | plugins redact output: yoagent withholds partial tool output, so only the filtered result is sent, and withholds the result of a call that was still running when the run was cancelled (no `after_tool` handler runs on a cancelled run). Without it both pass unfiltered |
 | `.rechecks_modified_calls()` | plugin policy judges a call again when an extension installed later rewrote it |
 | `.require_policy()` | a run that starts with no `before_tool` handler denies every tool call |
 | `.with_policy_timeout(..)`, `.with_input_timeout(..)`, `.with_turn_timeout(..)`, `.with_timeout(..)` | per-call bounds (below) |
@@ -828,7 +828,9 @@ tool wins, with a warning) rather than refusing (4).
    error, a timeout or a malformed answer in a `before_tool`-like hook is a
    denial; in an `after_tool`-like hook the result is withheld, never
    passed through raw. (The bridge already treats a handler's failures
-   this way; an adapter must not catch them into an allow.)
+   this way; an adapter must not catch them into an allow.) A run cancelled
+   before the hook could run is not a failure: whether that result is
+   withheld is the host's `.filters_tool_output()`.
 4. **Name clashes refuse.** A plugin tool named like one of the host's
    tools would lose to it and leave its policy judging the wrong tool:
    refuse unless the host says it left its own out.
