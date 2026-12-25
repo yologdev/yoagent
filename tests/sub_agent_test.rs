@@ -2186,6 +2186,29 @@ impl yoagent::provider::StreamProvider for AskedToWaitAnHour {
     }
 }
 
+/// `SubAgentTool::with_rate_limit_window` reaches the child's loop: an hour
+/// does not fit a minute's window.
+#[tokio::test]
+async fn sub_agent_rate_limit_window_reaches_the_child_loop() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tool = SubAgentTool::from_provider(
+        "waiter",
+        Arc::new(AskedToWaitAnHour(calls.clone())),
+        ModelConfig::mock(),
+    )
+    .with_rate_limit_window(std::time::Duration::from_secs(60));
+    let err = tool
+        .execute(
+            serde_json::json!({"task": "x"}),
+            ToolContext::new("tc", "waiter"),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(err.contains("rate_limit_window"), "{err}");
+}
+
 /// `SubAgentTool::with_max_retry_after` reaches the child's loop.
 #[tokio::test]
 async fn sub_agent_max_retry_after_fails_a_long_wait_without_retrying() {

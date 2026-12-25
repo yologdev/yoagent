@@ -304,7 +304,7 @@ pub trait SharedStateBackend: yoagent::rt::MaybeSend + yoagent::rt::MaybeSync {
 
 | Item | Description |
 |------|-------------|
-| `RetryConfig` | Retry count and backoff (`max_retries`, `initial_delay_ms`, `backoff_multiplier`, `max_delay_ms`); `RetryConfig::none()` disables retries |
+| `RetryConfig` | Retry count and backoff (`max_retries`, `initial_delay_ms`, `backoff_multiplier`, `max_delay_ms`); `RetryConfig::none()` disables retries (rate limits are still waited out under `with_rate_limit_window`) |
 | `retry_safe_events(rx) -> rx` | Wraps an event receiver so each provider attempt's events are held until it succeeds; a retried attempt leaves only its `ProviderRetry` |
 | `RetrySafeEvents` | The same filter for your own event loop: `new()`, `push(event) -> Vec<AgentEvent>`, `finish() -> Vec<AgentEvent>` (also resets it) |
 
