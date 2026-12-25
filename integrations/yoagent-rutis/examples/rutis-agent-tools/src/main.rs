@@ -19,9 +19,11 @@
 //!   sees the JSON text);
 //! - yoagent's cancel token *is* the token rutis-agent's `execute` watches,
 //!   so cancelling the run stops the runner. The tool returns
-//!   `ToolError::Cancelled`, but the transcript shows yoagent's "Tool result
-//!   withheld…" error instead: the cancel also cuts off the bridge's `after_tool`,
-//!   and yoagent withholds a result an extension didn't finish with.
+//!   `ToolError::Cancelled`, and that is the result the transcript shows:
+//!   the bridge's `after_tool` never starts on a cancelled run, and this
+//!   example does not declare `.filters_tool_output()`, so yoagent has
+//!   nothing to withhold. (With the declaration it would show "Tool result
+//!   withheld…": the plugins' redaction did not run.)
 //!
 //! The showcase, in a temporary directory:
 //!

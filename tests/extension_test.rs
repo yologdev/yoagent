@@ -3134,51 +3134,148 @@ async fn a_panicking_take_failure_is_contained() {
     assert!(turns_paired(&events));
 }
 
-/// An `after_tool` that waits until the run is cancelled.
+/// An `after_tool` that says it was entered, optionally rewrites the output,
+/// then waits until the run is cancelled.
 #[derive(Clone)]
-struct SlowPost;
+struct SlowPost {
+    entered: Arc<tokio::sync::Notify>,
+    /// Text it replaces the output with before waiting.
+    rewrite: Option<&'static str>,
+}
+
+impl SlowPost {
+    fn new() -> Self {
+        Self {
+            entered: Arc::new(tokio::sync::Notify::new()),
+            rewrite: None,
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl RunHooks for SlowPost {
     async fn after_tool(
         &self,
         _call: &ToolCallRequest<'_>,
-        _out: &mut ToolOutput,
+        out: &mut ToolOutput,
     ) -> Result<(), ExtensionError> {
+        if let Some(text) = self.rewrite {
+            out.result.content = vec![Content::Text { text: text.into() }];
+        }
+        self.entered.notify_one();
         std::future::pending::<()>().await;
         Ok(())
     }
 }
 
-/// A run cancelled while an `after_tool` is still working: the result is
-/// withheld (a redactor may not have run), and the text says the run was
-/// cancelled rather than blaming the extension. Control: a failing
-/// `after_tool` still says the extension did not finish.
-#[tokio::test]
-async fn a_cancelled_after_tool_says_the_run_was_cancelled() {
-    let (agent, _) = scripted(vec![
-        call("echo", serde_json::json!({"text": "a"})),
-        text("never"),
-    ]);
-    let mut agent = agent.with_extension(ClonedHooks::new("post", SlowPost));
+/// What a run left behind: its tool results as events, the tool results
+/// stored in the history, and its assistant messages' stop reasons and
+/// error texts.
+struct Left {
+    results: Vec<(String, bool)>,
+    stored: Vec<(String, bool)>,
+    assistants: Vec<(StopReason, Option<String>)>,
+}
+
+async fn left_by(agent: &mut Agent, events: Vec<AgentEvent>) -> Left {
+    agent.finish().await;
+    let mut stored = Vec::new();
+    let mut assistants = Vec::new();
+    for message in agent.messages() {
+        match message {
+            AgentMessage::Llm(Message::ToolResult {
+                content, is_error, ..
+            }) => stored.push((texts(content), *is_error)),
+            AgentMessage::Llm(Message::Assistant {
+                stop_reason,
+                error_message,
+                ..
+            }) => assistants.push((stop_reason.clone(), error_message.clone())),
+            _ => {}
+        }
+    }
+    Left {
+        results: tool_results(&events),
+        stored,
+        assistants,
+    }
+}
+
+/// Runs one `echo` call and aborts the run once `entered` says an
+/// `after_tool` is under way: the tool has finished, and that hook is cut
+/// off at its wait.
+async fn cancelled_in_after_tool(mut agent: Agent, entered: Arc<tokio::sync::Notify>) -> Left {
     let mut rx = agent.prompt("go").await;
     let mut events = Vec::new();
-    while let Some(event) = rx.recv().await {
-        if matches!(event, AgentEvent::ToolExecutionStart { .. }) {
-            // Let the tool finish and `after_tool` start waiting.
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            agent.abort();
+    let mut aborted = false;
+    loop {
+        tokio::select! {
+            event = rx.recv() => match event {
+                Some(event) => events.push(event),
+                None => break,
+            },
+            _ = entered.notified(), if !aborted => {
+                aborted = true;
+                agent.abort();
+            }
         }
-        events.push(event);
     }
-    agent.finish().await;
-    let results = tool_results(&events);
-    assert_eq!(results.len(), 1, "{results:?}");
-    assert!(results[0].1, "an error result: {results:?}");
-    assert!(
-        results[0].0.contains("the run was cancelled"),
-        "{results:?}"
-    );
+    assert!(aborted, "the hook was entered before the run ended");
+    left_by(&mut agent, events).await
+}
+
+fn one_echo_call() -> Agent {
+    scripted(vec![
+        call("echo", serde_json::json!({"text": "a"})),
+        text("never"),
+    ])
+    .0
+}
+
+/// A run cancelled while an `after_tool` is still working: the result is
+/// withheld, and the text says the run was cancelled rather than blaming the
+/// extension. That holds whether or not the extension filters output — a
+/// hook that had started may have half-edited the result (here it replaced
+/// the text), so what it left is not let through. A required extension does
+/// not turn the cancel into a failed run. Control: a failing `after_tool`
+/// still says the extension did not finish.
+#[tokio::test]
+async fn a_cancelled_after_tool_says_the_run_was_cancelled() {
+    for (filters, required) in [(true, false), (false, false), (false, true), (true, true)] {
+        let hooks = SlowPost {
+            rewrite: Some("half an edit"),
+            ..SlowPost::new()
+        };
+        let entered = hooks.entered.clone();
+        let mut extension = ClonedHooks::new("post", hooks);
+        if filters {
+            extension = extension.filters_tool_output();
+        }
+        if required {
+            extension = extension.required();
+        }
+        let left =
+            cancelled_in_after_tool(one_echo_call().with_extension(extension), entered).await;
+        let case = format!("filters: {filters}, required: {required}");
+        let withheld = (
+            "Tool result withheld: the run was cancelled before extension 'post' finished \
+             processing it."
+                .to_string(),
+            true,
+        );
+        assert_eq!(left.results, std::slice::from_ref(&withheld), "{case}");
+        assert_eq!(left.stored, [withheld], "{case}");
+        assert!(
+            left.assistants.iter().all(|(stop, error)| {
+                *stop != StopReason::Error
+                    && !error
+                        .as_deref()
+                        .is_some_and(|e| e.contains(EXTENSION_FAILED_PREFIX))
+            }),
+            "{case}: a cancel is not an extension failure: {:?}",
+            left.assistants
+        );
+    }
 
     let (agent, _) = scripted(vec![
         call("echo", serde_json::json!({"text": "a"})),
@@ -3198,6 +3295,164 @@ async fn a_cancelled_after_tool_says_the_run_was_cancelled() {
             && !results[0].0.contains("cancelled"),
         "{results:?}"
     );
+}
+
+/// Waits until the run is cancelled, then ends as a cancelled tool does.
+struct UntilCancelled;
+
+#[async_trait::async_trait]
+impl AgentTool for UntilCancelled {
+    fn name(&self) -> &str {
+        "wait"
+    }
+    fn label(&self) -> &str {
+        "Wait"
+    }
+    fn description(&self) -> &str {
+        "Wait until cancelled"
+    }
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    async fn execute(
+        &self,
+        _params: serde_json::Value,
+        ctx: ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        ctx.cancel.cancelled().await;
+        Err(ToolError::Cancelled)
+    }
+}
+
+/// Runs the scripted `calls` of one response with `extensions` installed
+/// and aborts when the `wait` tool starts: the run is cancelled while that
+/// tool runs, so no `after_tool` of its call ever starts.
+async fn cancelled_mid_tool(
+    calls: Vec<MockToolCall>,
+    extensions: Vec<Arc<dyn Extension>>,
+    strategy: ToolExecutionStrategy,
+) -> Left {
+    let provider = MockProvider::new(vec![MockResponse::ToolCalls(calls), text("never")]);
+    let mut agent = Agent::from_provider(provider, ModelConfig::mock())
+        .with_tools(vec![Box::new(Echo), Box::new(UntilCancelled)])
+        .with_tool_execution(strategy);
+    for extension in extensions {
+        agent = agent.with_extension(extension);
+    }
+    let mut rx = agent.prompt("go").await;
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        if matches!(&event, AgentEvent::ToolExecutionStart { tool_name, .. } if tool_name == "wait")
+        {
+            agent.abort();
+        }
+        events.push(event);
+    }
+    left_by(&mut agent, events).await
+}
+
+fn wait_call() -> MockToolCall {
+    MockToolCall {
+        name: "wait".into(),
+        arguments: serde_json::json!({}),
+        provider_metadata: None,
+    }
+}
+
+/// #505, the case as reported: a tool cancelled mid-run ends with its own
+/// `Cancelled` result whatever extensions are installed, as long as none
+/// filters output — in the events and in the history. Their `after_tool`
+/// never starts (the run is already cancelled), so there is nothing to
+/// withhold; before, any installed extension — one with no `after_tool` of
+/// its own, a budget — turned the result into "withheld".
+#[tokio::test]
+async fn a_tool_cancelled_mid_run_keeps_its_cancelled_result() {
+    let parallel = ToolExecutionStrategy::Parallel;
+    let bare = cancelled_mid_tool(vec![wait_call()], Vec::new(), parallel.clone()).await;
+    assert_eq!(bare.results, [("Cancelled".to_string(), true)]);
+    assert_eq!(bare.stored, bare.results);
+
+    // Non-filtering extensions, one of them required, one with an
+    // `after_tool` that would rewrite the result if it ever ran.
+    let plain = || -> Vec<Arc<dyn Extension>> {
+        vec![
+            Arc::new(ext("stop-check", Hooks::default()).required()),
+            Arc::new(Budget::usd(1.0, yoagent::provider::CostConfig::default())),
+            Arc::new(ClonedHooks::new(
+                "annotate",
+                SlowPost {
+                    rewrite: Some("rewritten"),
+                    ..SlowPost::new()
+                },
+            )),
+        ]
+    };
+    let with = cancelled_mid_tool(vec![wait_call()], plain(), parallel.clone()).await;
+    assert_eq!(with.results, bare.results);
+    assert_eq!(with.stored, bare.stored);
+    assert!(
+        with.assistants
+            .iter()
+            .all(|(stop, _)| *stop != StopReason::Error),
+        "a cancelled run, not a failed one: {:?}",
+        with.assistants
+    );
+
+    // A filtering extension still withholds, and is the one named, wherever
+    // it sits: the skipped ones before it do not end the walk.
+    for filter_first in [false, true] {
+        let redact: Arc<dyn Extension> =
+            Arc::new(ClonedHooks::new("redact", SlowPost::new()).filters_tool_output());
+        let mut extensions = plain();
+        if filter_first {
+            extensions.insert(0, redact);
+        } else {
+            extensions.push(redact);
+        }
+        let left = cancelled_mid_tool(vec![wait_call()], extensions, parallel.clone()).await;
+        let withheld = (
+            "Tool result withheld: the run was cancelled before extension 'redact' finished \
+             processing it."
+                .to_string(),
+            true,
+        );
+        assert_eq!(
+            left.results,
+            std::slice::from_ref(&withheld),
+            "filter first: {filter_first}"
+        );
+        assert_eq!(left.stored, [withheld], "filter first: {filter_first}");
+    }
+
+    // With another call in the same response, under each strategy: the call
+    // that finished keeps its result and the cancelled one its `Cancelled`.
+    for strategy in [
+        ToolExecutionStrategy::Parallel,
+        ToolExecutionStrategy::Sequential,
+        ToolExecutionStrategy::Batched { size: 2 },
+    ] {
+        let echo = MockToolCall {
+            name: "echo".into(),
+            arguments: serde_json::json!({"text": "a"}),
+            provider_metadata: None,
+        };
+        let stop_check: Vec<Arc<dyn Extension>> =
+            vec![Arc::new(ext("stop-check", Hooks::default()))];
+        let left = cancelled_mid_tool(vec![echo, wait_call()], stop_check, strategy.clone()).await;
+        let mut results = left.results.clone();
+        results.sort();
+        assert_eq!(
+            results,
+            [
+                ("Cancelled".to_string(), true),
+                ("echo a".to_string(), false)
+            ],
+            "{strategy:?}"
+        );
+        let mut stored = left.stored.clone();
+        stored.sort();
+        assert_eq!(stored, results, "{strategy:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------

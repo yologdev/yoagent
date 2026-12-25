@@ -444,7 +444,8 @@ impl Handler {
     /// run's consumers see it (`after_tool`; redaction). An `Err` withholds
     /// the result. Declare
     /// [`filters_tool_output`](crate::RutisExtension::filters_tool_output) on
-    /// the host's extension so partial output is withheld too.
+    /// the host's extension so partial output, and the result of a call
+    /// cancelled before this ran, are withheld too.
     pub fn with_after_tool<F>(self, filter: F) -> Self
     where
         F: Fn(&ToolCall, &mut ToolOutput) -> Result<(), ExtensionError> + Send + Sync + 'static,
