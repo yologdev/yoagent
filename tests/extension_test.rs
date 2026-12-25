@@ -3150,17 +3150,9 @@ impl RunHooks for SlowPost {
     }
 }
 
-/// A run cancelled while an `after_tool` is still working: the result is
-/// withheld (a redactor may not have run), and the text says the run was
-/// cancelled rather than blaming the extension. Control: a failing
-/// `after_tool` still says the extension did not finish.
-#[tokio::test]
-async fn a_cancelled_after_tool_says_the_run_was_cancelled() {
-    let (agent, _) = scripted(vec![
-        call("echo", serde_json::json!({"text": "a"})),
-        text("never"),
-    ]);
-    let mut agent = agent.with_extension(ClonedHooks::new("post", SlowPost));
+/// Runs one `echo` call and aborts the run once the tool has finished and
+/// the extensions' `after_tool` is under way; returns the tool results seen.
+async fn cancelled_after_the_tool(mut agent: Agent) -> Vec<(String, bool)> {
     let mut rx = agent.prompt("go").await;
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
@@ -3172,11 +3164,30 @@ async fn a_cancelled_after_tool_says_the_run_was_cancelled() {
         events.push(event);
     }
     agent.finish().await;
-    let results = tool_results(&events);
+    tool_results(&events)
+}
+
+fn one_echo_call() -> Agent {
+    scripted(vec![
+        call("echo", serde_json::json!({"text": "a"})),
+        text("never"),
+    ])
+    .0
+}
+
+/// A run cancelled while a filtering extension's `after_tool` is still
+/// working: the result is withheld (a redactor may not have run), and the
+/// text says the run was cancelled rather than blaming the extension.
+/// Control: a failing `after_tool` still says the extension did not finish.
+#[tokio::test]
+async fn a_cancelled_after_tool_says_the_run_was_cancelled() {
+    let agent =
+        one_echo_call().with_extension(ClonedHooks::new("post", SlowPost).filters_tool_output());
+    let results = cancelled_after_the_tool(agent).await;
     assert_eq!(results.len(), 1, "{results:?}");
     assert!(results[0].1, "an error result: {results:?}");
     assert!(
-        results[0].0.contains("the run was cancelled"),
+        results[0].0.contains("the run was cancelled") && results[0].0.contains("'post'"),
         "{results:?}"
     );
 
@@ -3198,6 +3209,125 @@ async fn a_cancelled_after_tool_says_the_run_was_cancelled() {
             && !results[0].0.contains("cancelled"),
         "{results:?}"
     );
+}
+
+/// #505: an extension that does not filter tool output has nothing to
+/// withhold, so a cancel that abandons its `after_tool` leaves the result as
+/// it is. Before, any installed extension turned it into "withheld".
+#[tokio::test]
+async fn a_cancelled_after_tool_of_a_non_filtering_extension_keeps_the_result() {
+    let agent = one_echo_call().with_extension(ClonedHooks::new("post", SlowPost));
+    let results = cancelled_after_the_tool(agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        !results[0].1 && !results[0].0.contains("withheld"),
+        "the tool's own result: {results:?}"
+    );
+
+    // Order does not matter: a filtering extension after (or before) a
+    // skipped one still withholds, and is the one named.
+    for filter_first in [false, true] {
+        let plain = ClonedHooks::new("plain", SlowPost);
+        let filter = ClonedHooks::new("redact", SlowPost).filters_tool_output();
+        let agent = if filter_first {
+            one_echo_call().with_extension(filter).with_extension(plain)
+        } else {
+            one_echo_call().with_extension(plain).with_extension(filter)
+        };
+        let results = cancelled_after_the_tool(agent).await;
+        assert!(
+            results[0].1
+                && results[0].0.contains("the run was cancelled")
+                && results[0].0.contains("'redact'"),
+            "filter first: {filter_first}: {results:?}"
+        );
+    }
+}
+
+/// Waits until the run is cancelled, then ends as a cancelled tool does.
+struct UntilCancelled;
+
+#[async_trait::async_trait]
+impl AgentTool for UntilCancelled {
+    fn name(&self) -> &str {
+        "wait"
+    }
+    fn label(&self) -> &str {
+        "Wait"
+    }
+    fn description(&self) -> &str {
+        "Wait until cancelled"
+    }
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    async fn execute(
+        &self,
+        _params: serde_json::Value,
+        ctx: ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        ctx.cancel.cancelled().await;
+        Err(ToolError::Cancelled)
+    }
+}
+
+/// #505, the case as reported: a tool cancelled mid-run ends with its own
+/// `Cancelled` result whatever extensions are installed, as long as none
+/// filters output — in the events and in the history. An extension with no
+/// `after_tool` of its own (an `on_stop` check, a budget) is enough to have
+/// changed it before.
+#[tokio::test]
+async fn a_tool_cancelled_mid_run_keeps_its_cancelled_result() {
+    async fn cancelled_result(extensions: Vec<Arc<dyn Extension>>) -> (String, bool, String) {
+        let provider = MockProvider::new(vec![call("wait", serde_json::json!({})), text("never")]);
+        let mut agent = Agent::from_provider(provider, ModelConfig::mock())
+            .with_tools(vec![Box::new(UntilCancelled)]);
+        for extension in extensions {
+            agent = agent.with_extension(extension);
+        }
+        let mut rx = agent.prompt("go").await;
+        let mut events = Vec::new();
+        while let Some(event) = rx.recv().await {
+            if matches!(event, AgentEvent::ToolExecutionStart { .. }) {
+                agent.abort();
+            }
+            events.push(event);
+        }
+        agent.finish().await;
+        let results = tool_results(&events);
+        assert_eq!(results.len(), 1, "{results:?}");
+        let stored = agent
+            .messages()
+            .iter()
+            .find_map(|m| match m {
+                AgentMessage::Llm(Message::ToolResult { content, .. }) => Some(texts(content)),
+                _ => None,
+            })
+            .expect("the cancelled call's result is in the history");
+        (results[0].0.clone(), results[0].1, stored)
+    }
+
+    let (bare, bare_error, bare_stored) = cancelled_result(Vec::new()).await;
+    assert!(bare_error && bare.contains("Cancelled"), "{bare}");
+
+    let plain: Vec<Arc<dyn Extension>> = vec![
+        Arc::new(ext("stop-check", Hooks::default())),
+        Arc::new(Budget::usd(1.0, yoagent::provider::CostConfig::default())),
+    ];
+    let (with, with_error, with_stored) = cancelled_result(plain).await;
+    assert_eq!((with, with_error), (bare.clone(), bare_error));
+    assert_eq!(with_stored, bare_stored);
+
+    // A filtering extension still withholds it.
+    let redact: Vec<Arc<dyn Extension>> = vec![Arc::new(
+        ClonedHooks::new("redact", SlowPost).filters_tool_output(),
+    )];
+    let (withheld, error, stored) = cancelled_result(redact).await;
+    assert!(
+        error && withheld.contains("Tool result withheld"),
+        "{withheld}"
+    );
+    assert!(stored.contains("Tool result withheld"), "{stored}");
 }
 
 // ---------------------------------------------------------------------------

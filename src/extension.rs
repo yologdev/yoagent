@@ -390,7 +390,14 @@ pub trait Extension: MaybeSend + MaybeSync {
     /// Whether this extension filters tool output (redaction). While any
     /// installed extension returns `true`, partial tool output is withheld.
     /// Such an extension that cannot start fails the run whatever its mode:
-    /// running without it would let unfiltered output through.
+    /// running without it would let unfiltered output through. And when the
+    /// run is cancelled before its `after_tool` finished, the tool's result
+    /// is withheld; an extension that returns `false` here is skipped
+    /// instead and the result goes on unchanged.
+    ///
+    /// An `after_tool` that removes something which must not get out has to
+    /// declare this: without it, partial output and a cancelled call's
+    /// result pass unfiltered.
     fn filters_tool_output(&self) -> bool {
         false
     }
@@ -593,6 +600,9 @@ pub(crate) fn failed_extension(error: &str) -> Option<String> {
 struct Active {
     name: String,
     mode: ExtensionMode,
+    /// [`Extension::filters_tool_output`]: its `after_tool` must have run
+    /// before a result is let through.
+    filters: bool,
     rechecks: bool,
     /// Installed by a parent (a tree extension): its tools are not offered.
     inherited: bool,
@@ -885,6 +895,7 @@ impl ActiveExtensions {
                     exts.active.push(Active {
                         name,
                         mode,
+                        filters,
                         rechecks,
                         inherited,
                         events_off: AtomicBool::new(false),
@@ -1142,9 +1153,16 @@ impl ActiveExtensions {
         Ok(args)
     }
 
-    /// Run `after_tool` over a call's output. A failing or cancelled hook
-    /// replaces the result with an error naming the extension (fail closed);
-    /// a required extension's failure also fails the run.
+    /// Run `after_tool` over a call's output. A failing hook replaces the
+    /// result with an error naming the extension (fail closed); a required
+    /// extension's failure also fails the run.
+    ///
+    /// A hook abandoned because the run was cancelled withholds the result
+    /// only when its extension filters tool output
+    /// ([`Extension::filters_tool_output`]): a redactor may not have run.
+    /// One that does not filter has nothing to withhold, so the result goes
+    /// on as it is — a tool cancelled mid-run keeps its own `Cancelled`
+    /// result (#505) — and the extensions after it are still asked.
     pub(crate) async fn after_tool(&self, call: &ToolCallRequest<'_>, output: &mut ToolOutput) {
         for a in &self.active {
             let outcome = {
@@ -1155,6 +1173,7 @@ impl ActiveExtensions {
                 Hooked::Done(Ok(())) => continue,
                 Hooked::Done(Err(e)) => Some(e.to_string()),
                 Hooked::Panicked(panic) => Some(panic),
+                Hooked::Cancelled if !a.filters => continue,
                 Hooked::Cancelled => None,
             };
             // Withheld either way (a redactor may not have run), but say why:
