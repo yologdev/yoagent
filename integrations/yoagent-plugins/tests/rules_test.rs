@@ -1,0 +1,717 @@
+//! The host's side of the protocol, against a scripted plugin on an
+//! in-memory carrier: what is sent, and what each way of failing means
+//! (`PROTOCOL.md`, "Failure"). No process and no feature needed.
+
+mod common;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::*;
+use serde_json::{json, Value};
+use yoagent::*;
+use yoagent_plugins::{Carrier, CarrierError, Hook, Plugin, PluginError, PluginOptions};
+
+/// How the scripted plugin answers a method.
+#[derive(Clone)]
+enum Answer {
+    Result(Value),
+    Error(&'static str),
+    /// Never answers.
+    Hang,
+    /// The plugin is gone.
+    Gone,
+}
+
+struct Scripted {
+    answers: Mutex<HashMap<String, Answer>>,
+    requests: Mutex<Vec<(String, Value)>>,
+    notifications: Mutex<Vec<(String, Value)>>,
+    /// Methods whose request the host gave up on.
+    given_up: Mutex<Vec<String>>,
+    notifies: bool,
+}
+
+struct Waiting<'a> {
+    plugin: &'a Scripted,
+    method: String,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.plugin
+            .given_up
+            .lock()
+            .unwrap()
+            .push(self.method.clone());
+    }
+}
+
+#[async_trait::async_trait]
+impl Carrier for Scripted {
+    async fn request(&self, method: &str, params: Value) -> Result<Value, CarrierError> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push((method.to_string(), params));
+        let answer = self.answers.lock().unwrap().get(method).cloned();
+        match answer.unwrap_or(Answer::Result(json!({}))) {
+            Answer::Result(result) => Ok(result),
+            Answer::Error(message) => Err(CarrierError::Plugin {
+                code: -32000,
+                message: message.to_string(),
+            }),
+            Answer::Gone => Err(CarrierError::Closed("it exited".into())),
+            Answer::Hang => {
+                let _waiting = Waiting {
+                    plugin: self,
+                    method: method.to_string(),
+                };
+                std::future::pending().await
+            }
+        }
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        self.notifications
+            .lock()
+            .unwrap()
+            .push((method.to_string(), params));
+    }
+
+    fn carries_notifications(&self) -> bool {
+        self.notifies
+    }
+}
+
+impl Scripted {
+    fn new(initialize: Value, answers: &[(&str, Answer)]) -> Arc<Self> {
+        let mut all: HashMap<String, Answer> = answers
+            .iter()
+            .map(|(method, answer)| (method.to_string(), answer.clone()))
+            .collect();
+        all.insert("initialize".into(), Answer::Result(initialize));
+        Arc::new(Self {
+            answers: Mutex::new(all),
+            requests: Mutex::default(),
+            notifications: Mutex::default(),
+            given_up: Mutex::default(),
+            notifies: true,
+        })
+    }
+
+    fn methods(&self) -> Vec<String> {
+        let requests = self.requests.lock().unwrap();
+        requests.iter().map(|(method, _)| method.clone()).collect()
+    }
+
+    fn params(&self, method: &str) -> Value {
+        let requests = self.requests.lock().unwrap();
+        let found = requests.iter().find(|(m, _)| m == method);
+        found
+            .unwrap_or_else(|| panic!("no {method} request"))
+            .1
+            .clone()
+    }
+}
+
+fn hello(hooks: &[&str]) -> Value {
+    json!({"protocol": 1, "name": "scripted", "hooks": hooks})
+}
+
+/// A plugin named `scripted` with `hooks`, answering as `answers` say (and
+/// `{}` to anything else).
+async fn plugin(hooks: &[&str], answers: &[(&str, Answer)]) -> (Plugin, Arc<Scripted>) {
+    let carrier = Scripted::new(hello(hooks), answers);
+    let plugin = Plugin::connect(carrier.clone()).await.expect("connects");
+    (
+        plugin.with_hook_timeout(Duration::from_millis(200)),
+        carrier,
+    )
+}
+
+/// The ways a hook can fail to answer usably.
+fn failures() -> Vec<(&'static str, Answer)> {
+    vec![
+        ("an error", Answer::Error("no")),
+        ("no answer", Answer::Hang),
+        ("gone", Answer::Gone),
+        ("not an object", Answer::Result(json!("allow"))),
+        (
+            "an unknown decision",
+            Answer::Result(json!({"decision": "perhaps"})),
+        ),
+        ("nothing decided", Answer::Result(json!({}))),
+    ]
+}
+
+fn one_call() -> Vec<yoagent::provider::mock::MockResponse> {
+    vec![call("own_echo", json!({"text": "hi there"})), text("done")]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_that_cannot_answer_denies() {
+    let mut ways = failures();
+    ways.push((
+        "a rewrite without arguments",
+        Answer::Result(json!({"decision": "modify"})),
+    ));
+    for (how, answer) in ways {
+        for required in [true, false] {
+            let hanging = matches!(answer, Answer::Hang);
+            let (plugin, carrier) =
+                plugin(&["before_tool"], &[("before_tool", answer.clone())]).await;
+            let plugin = if required { plugin.required() } else { plugin };
+            let (agent, _) = scripted(one_call());
+            let mut agent = agent.with_extension(plugin);
+            let events = run(&mut agent, "go").await;
+            let results = tool_results(&events);
+            assert_eq!(results.len(), 1, "{how}: {results:?}");
+            assert!(results[0].1, "{how}: the call ran");
+            assert!(
+                results[0]
+                    .0
+                    .contains("plugin scripted could not judge this call"),
+                "{how}: {results:?}"
+            );
+            let (stop, error) = final_assistant(&events);
+            if required {
+                assert_eq!(stop, StopReason::Error, "{how}: {error:?}");
+                let error = error.unwrap_or_default();
+                assert!(error.contains("before_tool"), "{how}: {error}");
+            } else {
+                assert_eq!(stop, StopReason::Stop, "{how}: {error:?}");
+            }
+            let given_up = carrier.given_up.lock().unwrap().clone();
+            assert_eq!(given_up.len(), usize::from(hanging), "{how}: {given_up:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_check_that_cannot_answer_rejects() {
+    for (how, answer) in failures() {
+        for required in [true, false] {
+            let (plugin, _) = plugin(&["input"], &[("input", answer.clone())]).await;
+            let plugin = if required { plugin.required() } else { plugin };
+            let (agent, requests) = scripted(vec![text("never sent")]);
+            let mut agent = agent.with_extension(plugin);
+            let events = run(&mut agent, "go").await;
+            assert!(
+                requests.lock().unwrap().is_empty(),
+                "{how} required={required}: the model was asked"
+            );
+            let reason = rejection(&events);
+            assert!(
+                reason.as_deref().is_some_and(|r| r.starts_with("input: ")),
+                "{how} required={required}: {reason:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_output_filter_that_cannot_answer_withholds() {
+    let ways = vec![
+        ("an error", Answer::Error("no")),
+        ("no answer", Answer::Hang),
+        ("gone", Answer::Gone),
+        ("not an object", Answer::Result(json!([]))),
+        (
+            "content that is no list",
+            Answer::Result(json!({"content": "hi"})),
+        ),
+        (
+            "a block that is neither text nor image",
+            Answer::Result(json!({"content": [
+                {"type": "toolCall", "id": "x", "name": "bash", "arguments": {}}
+            ]})),
+        ),
+        (
+            "half an answer",
+            Answer::Result(json!({
+                "content": [{"type": "text", "text": "edited"}],
+                "is_error": "no"
+            })),
+        ),
+    ];
+    for (how, answer) in ways {
+        let carrier = Scripted::new(
+            json!({"protocol": 1, "name": "scripted", "hooks": ["after_tool"], "filters_tool_output": true}),
+            &[("after_tool", answer)],
+        );
+        let plugin = Plugin::connect(carrier)
+            .await
+            .expect("connects")
+            .with_hook_timeout(Duration::from_millis(200));
+        let (agent, _) = scripted(one_call());
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "go").await;
+        let results = tool_results(&events);
+        assert_eq!(results.len(), 1, "{how}");
+        assert!(
+            !results[0].0.contains("hi there") && !results[0].0.contains("edited"),
+            "{how}: the output got out: {results:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_or_stop_hook_that_cannot_answer_follows_the_mode() {
+    for hook in ["before_model", "stop", "run"] {
+        let method = if hook == "run" { "run/start" } else { hook };
+        for (how, answer) in failures() {
+            // Any object without `tools` is a valid answer to `run/start`.
+            if hook == "run" && matches!(answer, Answer::Result(Value::Object(_))) {
+                continue;
+            }
+            for required in [true, false] {
+                let (plugin, _) = plugin(&[hook], &[(method, answer.clone())]).await;
+                let plugin = if required { plugin.required() } else { plugin };
+                let (agent, requests) = scripted(vec![text("done")]);
+                let mut agent = agent.with_extension(plugin);
+                let events = run(&mut agent, "go").await;
+                let (stop, error) = final_assistant(&events);
+                let asked = requests.lock().unwrap().len();
+                if required {
+                    assert_eq!(stop, StopReason::Error, "{hook} {how}: {error:?}");
+                    let error = error.unwrap_or_default();
+                    assert!(error.contains(method), "{hook} {how}: {error}");
+                } else {
+                    assert_eq!(stop, StopReason::Stop, "{hook} {how}: {error:?}");
+                    assert_eq!(asked, 1, "{hook} {how}: the run went on");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_plugins_decisions_are_applied() {
+    let (plugin, carrier) = plugin(
+        &[
+            "run",
+            "input",
+            "before_model",
+            "before_tool",
+            "after_tool",
+            "stop",
+        ],
+        &[
+            ("input", Answer::Result(json!({"decision": "pass"}))),
+            (
+                "before_model",
+                Answer::Result(json!({"decision": "note", "text": "a note"})),
+            ),
+            (
+                "before_tool",
+                Answer::Result(json!({"decision": "modify", "arguments": {"text": "rewritten"}})),
+            ),
+            (
+                "after_tool",
+                Answer::Result(json!({
+                    "content": [{"type": "text", "text": "filtered"}],
+                    "is_error": true
+                })),
+            ),
+            ("stop", Answer::Result(json!({"decision": "accept"}))),
+        ],
+    )
+    .await;
+    let (agent, requests) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin).with_run_label("session-7");
+    let events = run(&mut agent, "go").await;
+
+    assert_eq!(tool_results(&events), [("filtered".to_string(), true)]);
+    assert!(user_texts(&requests.lock().unwrap()[0])[0].contains("a note"));
+    assert_eq!(
+        carrier.methods(),
+        [
+            "initialize",
+            "run/start",
+            "input",
+            "before_model",
+            "before_tool",
+            "after_tool",
+            "before_model",
+            "stop",
+            "run/end"
+        ]
+    );
+
+    // What each request carries.
+    let hello = carrier.params("initialize");
+    assert_eq!(hello["protocol"], 1);
+    assert_eq!(hello["host"]["name"], "yoagent-plugins");
+    assert!(hello.get("tools_only").is_none());
+
+    let started = carrier.params("run/start");
+    let run_id = started["run_id"].as_str().expect("a run id").to_string();
+    assert!(!run_id.is_empty());
+    assert_eq!(started["label"], "session-7");
+    assert_eq!(started["depth"], 0);
+    assert_eq!(started["inherited"], false);
+
+    assert_eq!(
+        carrier.params("input"),
+        json!({"run_id": run_id, "text": "go"})
+    );
+
+    let turn = carrier.params("before_model");
+    assert_eq!(turn["run_id"], run_id);
+    assert_eq!(turn["tools"], json!(["own_echo"]));
+    assert_eq!(turn["user_request"]["latest"], "go");
+    assert_eq!(turn["user_request"]["source"], "conversation");
+    assert!(turn["user_request"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("go"));
+    assert!(turn["model"].is_string() && turn["system_prompt"].is_string());
+    assert_eq!(turn["messages"], Value::Null, "not asked for");
+
+    let judged = carrier.params("before_tool");
+    assert_eq!(judged["call"]["name"], "own_echo");
+    assert_eq!(judged["call"]["arguments"], json!({"text": "hi there"}));
+    assert!(judged["call"]["id"].is_string());
+    assert_eq!(judged["latest_user_text"], "go");
+    assert_eq!(judged["user_request"]["latest"], "go");
+
+    let filtered = carrier.params("after_tool");
+    assert_eq!(filtered["call"]["arguments"], json!({"text": "rewritten"}));
+    assert_eq!(
+        filtered["output"],
+        json!({"content": [{"type": "text", "text": "rewritten"}], "is_error": false, "details": null})
+    );
+
+    let stopped = carrier.params("stop");
+    assert_eq!(stopped["answer"], "done");
+    assert_eq!(stopped["stop_reason"], "stop");
+    assert_eq!(stopped["continues"], 0);
+
+    assert_eq!(
+        carrier.params("run/end"),
+        json!({"run_id": run_id, "outcome": "completed", "reason": null})
+    );
+}
+
+#[tokio::test]
+async fn a_denial_a_rejection_and_a_continue_carry_the_plugins_words() {
+    let (plugin, _) = plugin(
+        &["before_tool", "stop"],
+        &[
+            (
+                "before_tool",
+                Answer::Result(json!({"decision": "deny", "reason": "not that one"})),
+            ),
+            (
+                "stop",
+                Answer::Result(json!({"decision": "fail", "reason": "not good enough"})),
+            ),
+        ],
+    )
+    .await;
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin.required());
+    let events = run(&mut agent, "go").await;
+    assert_eq!(
+        tool_results(&events),
+        [("Tool call denied: not that one".to_string(), true)]
+    );
+    let (stop, error) = final_assistant(&events);
+    assert_eq!(stop, StopReason::Error);
+    assert!(error.unwrap_or_default().contains("not good enough"));
+
+    let (plugin, _) = plugin_with_input_rejection().await;
+    let (agent, _) = scripted(vec![text("never sent")]);
+    let mut agent = agent.with_extension(plugin);
+    let events = run(&mut agent, "go").await;
+    assert_eq!(rejection(&events).as_deref(), Some("not today"));
+}
+
+async fn plugin_with_input_rejection() -> (Plugin, Arc<Scripted>) {
+    plugin(
+        &["input"],
+        &[(
+            "input",
+            Answer::Result(json!({"decision": "reject", "reason": "not today"})),
+        )],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn only_declared_hooks_are_asked() {
+    let (plugin, carrier) = plugin(
+        &["before_tool", "a_hook_from_a_later_version"],
+        &[("before_tool", Answer::Result(json!({"decision": "allow"})))],
+    )
+    .await;
+    assert_eq!(plugin.info().hooks(), [Hook::BeforeTool]);
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin);
+    let events = run(&mut agent, "go").await;
+    assert_eq!(tool_results(&events), [("hi there".to_string(), false)]);
+    assert_eq!(carrier.methods(), ["initialize", "before_tool"]);
+    assert!(carrier.notifications.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_conversation_is_sent_only_when_asked_for() {
+    let carrier = Scripted::new(
+        json!({"protocol": 1, "name": "scripted", "hooks": ["before_model", "stop"], "messages": true}),
+        &[
+            (
+                "before_model",
+                Answer::Result(json!({"decision": "continue"})),
+            ),
+            ("stop", Answer::Result(json!({"decision": "accept"}))),
+        ],
+    );
+    let plugin = Plugin::connect(carrier.clone()).await.expect("connects");
+    let (agent, _) = scripted(vec![text("done")]);
+    let mut agent = agent.with_extension(plugin);
+    run(&mut agent, "go").await;
+    let turn = carrier.params("before_model");
+    assert_eq!(turn["messages"][0]["role"], "user", "{turn}");
+    let stopped = carrier.params("stop");
+    assert!(
+        stopped["messages"].as_array().is_some_and(|m| m.len() == 2),
+        "{stopped}"
+    );
+}
+
+#[tokio::test]
+async fn a_tools_only_plugin_is_told_and_asked_no_hook() {
+    let initialize = json!({
+        "protocol": 1,
+        "name": "scripted",
+        "hooks": ["run", "input", "before_model", "before_tool", "after_tool", "stop", "event"],
+        "filters_tool_output": true,
+        "rechecks_modified_calls": true,
+        "tools": [{"name": "shout", "description": "Shout", "source": "pkg/a.ts"}],
+    });
+    let shout = json!({"content": [{"type": "text", "text": "HI"}], "details": {"n": 1}});
+    let carrier = Scripted::new(initialize, &[("tool/call", Answer::Result(shout))]);
+    let plugin = Plugin::connect_with(carrier.clone(), PluginOptions::new().tools_only())
+        .await
+        .expect("connects");
+    assert_eq!(carrier.params("initialize")["tools_only"], true);
+    assert!(plugin.info().hooks().is_empty());
+    assert!(!plugin.info().filters_tool_output());
+    assert!(!plugin.info().rechecks_modified_calls());
+    let tool = &plugin.info().tools()[0];
+    assert_eq!(tool.name, "shout");
+    assert_eq!(tool.source.as_deref(), Some("pkg/a.ts"));
+    assert_eq!(tool.parameters, json!({"type": "object", "properties": {}}));
+
+    let (agent, _) = scripted(vec![call("shout", json!({"text": "hi"})), text("done")]);
+    let mut agent = agent.with_extension(plugin);
+    let events = run(&mut agent, "go").await;
+    assert_eq!(tool_results(&events), [("HI".to_string(), false)]);
+    assert_eq!(carrier.methods(), ["initialize", "tool/call"]);
+    assert!(carrier.notifications.lock().unwrap().is_empty());
+    let called = carrier.params("tool/call");
+    assert_eq!(called["call"]["name"], "shout");
+    assert_eq!(called["call"]["arguments"], json!({"text": "hi"}));
+    assert!(called["run_id"].is_string());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plugins_tool_that_fails_is_an_error_the_model_reads() {
+    let tools = json!([{"name": "shout", "description": "Shout"}]);
+    let ways = vec![
+        (
+            Answer::Error("it broke"),
+            "plugin scripted: the plugin answered with an error: it broke",
+        ),
+        (
+            Answer::Gone,
+            "plugin scripted: the plugin is gone (it exited)",
+        ),
+        (Answer::Hang, "plugin scripted: no answer within 1s"),
+        (
+            Answer::Result(
+                json!({"content": [{"type": "text", "text": "refused"}], "is_error": true}),
+            ),
+            "refused",
+        ),
+        (
+            Answer::Result(json!({"content": [{"type": "thinking", "thinking": "hm"}]})),
+            "plugin scripted: unusable content: a block that is neither text nor an image",
+        ),
+    ];
+    for (answer, expected) in ways {
+        let carrier = Scripted::new(
+            json!({"protocol": 1, "name": "scripted", "hooks": [], "tools": tools}),
+            &[("tool/call", answer)],
+        );
+        let plugin = Plugin::connect(carrier)
+            .await
+            .expect("connects")
+            .with_tool_timeout(Some(Duration::from_secs(1)));
+        let (agent, _) = scripted(vec![call("shout", json!({})), text("done")]);
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "go").await;
+        assert_eq!(tool_results(&events), [(expected.to_string(), true)]);
+        assert_eq!(final_assistant(&events).0, StopReason::Stop);
+    }
+}
+
+#[tokio::test]
+async fn a_run_gets_the_tools_run_start_lists() {
+    let carrier = Scripted::new(
+        json!({"protocol": 1, "name": "scripted", "hooks": ["run"],
+               "tools": [{"name": "usual", "description": ""}]}),
+        &[
+            (
+                "run/start",
+                Answer::Result(json!({"tools": [{"name": "special", "description": ""}]})),
+            ),
+            (
+                "tool/call",
+                Answer::Result(json!({"content": [{"type": "text", "text": "ran"}]})),
+            ),
+        ],
+    );
+    let plugin = Plugin::connect(carrier).await.expect("connects");
+    let (agent, _) = scripted(vec![
+        calls(&[("special", json!({})), ("usual", json!({}))]),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin);
+    let events = run(&mut agent, "go").await;
+    let results = tool_results(&events);
+    assert_eq!(results[0], ("ran".to_string(), false));
+    assert!(
+        results[1].1,
+        "the usual tool is not offered to this run: {results:?}"
+    );
+}
+
+#[tokio::test]
+async fn events_are_sent_by_type_and_only_where_they_arrive() {
+    let initialize = json!({
+        "protocol": 1, "name": "scripted", "hooks": ["event"],
+        "events": ["turnStart", "agentEnd"],
+    });
+    let carrier = Scripted::new(initialize.clone(), &[]);
+    let plugin = Plugin::connect(carrier.clone()).await.expect("connects");
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin);
+    run(&mut agent, "go").await;
+    let sent = carrier.notifications.lock().unwrap().clone();
+    let types: Vec<&str> = sent
+        .iter()
+        .map(|(method, params)| {
+            assert_eq!(method, "event");
+            assert!(params["run_id"].is_string());
+            params["event"]["type"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(types, ["turnStart", "turnStart", "agentEnd"]);
+
+    // A carrier that cannot deliver notifications is sent none.
+    let mut silent = Scripted::new(initialize, &[]);
+    Arc::get_mut(&mut silent).unwrap().notifies = false;
+    let plugin = Plugin::connect(silent.clone()).await.expect("connects");
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin);
+    run(&mut agent, "go").await;
+    assert!(silent.notifications.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_hook_may_have_its_own_time_limit() {
+    let (plugin, _) = plugin(&["before_tool"], &[("before_tool", Answer::Hang)]).await;
+    let plugin = plugin
+        .with_hook_timeout(Duration::from_secs(3600))
+        .with_timeout_for(Hook::BeforeTool, Some(Duration::from_millis(40)));
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin);
+    let events = run(&mut agent, "go").await;
+    assert!(
+        tool_results(&events)[0].0.contains("no answer within 40ms"),
+        "{:?}",
+        tool_results(&events)
+    );
+}
+
+/// With no limit, a hook waits as long as the run lives: cancelling the run
+/// ends the wait, and the host gives the request up.
+#[tokio::test]
+async fn a_hook_without_a_limit_waits_until_the_run_is_cancelled() {
+    let (plugin, carrier) = plugin(&["before_tool"], &[("before_tool", Answer::Hang)]).await;
+    let plugin = plugin.with_timeout_for(Hook::BeforeTool, None);
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin);
+    let mut rx = agent.prompt("go").await;
+    // Well past the default limit for other hooks (200 ms here).
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(carrier.given_up.lock().unwrap().is_empty(), "still waiting");
+    agent.abort();
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while rx.recv().await.is_some() {}
+    });
+    assert!(ended.await.is_ok(), "the run did not end");
+    agent.finish().await;
+    assert_eq!(*carrier.given_up.lock().unwrap(), ["before_tool"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plugin_that_cannot_be_used_says_why() {
+    let connect = |answer: Answer| async move {
+        let carrier = Scripted::new(json!({}), &[]);
+        carrier
+            .answers
+            .lock()
+            .unwrap()
+            .insert("initialize".into(), answer);
+        let options = PluginOptions::new().with_initialize_timeout(Duration::from_secs(2));
+        Plugin::connect_with(carrier, options)
+            .await
+            .expect_err("refused")
+    };
+    let result = |value: Value| connect(Answer::Result(value));
+
+    assert_eq!(
+        result(json!({"protocol": 2, "name": "later"})).await,
+        PluginError::Protocol { plugin: Some(2) }
+    );
+    assert_eq!(
+        result(json!({"name": "unversioned"})).await,
+        PluginError::Protocol { plugin: None }
+    );
+    assert_eq!(
+        connect(Answer::Error("not on this host")).await,
+        PluginError::Refused("not on this host".into())
+    );
+    let unusable = [
+        (json!("hello"), "the result is not an object"),
+        (json!({"protocol": 1}), "it has no name"),
+        (json!({"protocol": 1, "name": ""}), "it has no name"),
+        (
+            json!({"protocol": 1, "name": "p", "tools": {}}),
+            "`tools` is not a list",
+        ),
+        (
+            json!({"protocol": 1, "name": "p", "tools": [{}]}),
+            "a tool has no name",
+        ),
+        (
+            json!({"protocol": 1, "name": "p", "tools": [{"name": "a"}, {"name": "a"}]}),
+            "two tools are named `a`",
+        ),
+    ];
+    for (answer, why) in unusable {
+        assert_eq!(result(answer).await, PluginError::Invalid(why.into()));
+    }
+    assert_eq!(
+        connect(Answer::Gone).await,
+        PluginError::NoAnswer("the plugin is gone (it exited)".into())
+    );
+    assert_eq!(
+        connect(Answer::Hang).await,
+        PluginError::NoAnswer("no answer within 2s".into())
+    );
+}

@@ -1,0 +1,959 @@
+//! The plugin client: one plugin, on any carrier, as one [`Extension`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+use yoagent::extension::{
+    Extension, ExtensionError, ExtensionMode, InputContext, InputDecision, RunContext, RunEnd,
+    RunHooks, RunOutcome, StopContext, StopDecision, ToolOutput, TurnDecision,
+};
+use yoagent::types::{
+    AgentEvent, AgentTool, Content, Message, ToolCallRequest, ToolContext, ToolDecision, ToolError,
+    ToolResult, TurnContext, UserRequestParts, UserRequestSource,
+};
+
+use crate::carrier::{Carrier, CarrierError, FromPlugin};
+
+/// The protocol version this crate speaks. A plugin that answers
+/// `initialize` with another one is refused.
+pub const PROTOCOL: u64 = 1;
+
+/// The `tracing` target of a plugin's own log lines (its `log`
+/// notifications). Each event carries the fields `plugin`, `run_id` and
+/// `source` (empty when the plugin gave none).
+pub const PLUGIN_LOG_TARGET: &str = "yoagent_plugins::plugin";
+
+/// How long a plugin may take to answer `run/end`. Shorter than the loop's
+/// own limit for an extension's `finish`, so the plugin's is the one that
+/// ends the wait.
+const RUN_END_LIMIT: Duration = Duration::from_secs(4);
+
+/// A hook a plugin may declare in `initialize`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Hook {
+    /// `run/start` and `run/end`.
+    Run,
+    /// `input`.
+    Input,
+    /// `before_model`.
+    BeforeModel,
+    /// `before_tool`.
+    BeforeTool,
+    /// `after_tool`.
+    AfterTool,
+    /// `stop`.
+    Stop,
+    /// `event` notifications.
+    Event,
+}
+
+impl Hook {
+    const ALL: [Hook; 7] = [
+        Hook::Run,
+        Hook::Input,
+        Hook::BeforeModel,
+        Hook::BeforeTool,
+        Hook::AfterTool,
+        Hook::Stop,
+        Hook::Event,
+    ];
+
+    /// The name the protocol gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Hook::Run => "run",
+            Hook::Input => "input",
+            Hook::BeforeModel => "before_model",
+            Hook::BeforeTool => "before_tool",
+            Hook::AfterTool => "after_tool",
+            Hook::Stop => "stop",
+            Hook::Event => "event",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|hook| hook.name() == name)
+    }
+}
+
+/// A plugin that could not be taken into use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PluginError {
+    /// Its process could not be started.
+    Spawn(String),
+    /// It gave no answer to `initialize`: it is gone, or took too long.
+    NoAnswer(String),
+    /// It answered `initialize` with an error: it refuses this host.
+    Refused(String),
+    /// It speaks another protocol version (`None`: it named none).
+    Protocol {
+        /// The version the plugin answered with.
+        plugin: Option<u64>,
+    },
+    /// Its answer to `initialize` cannot be used. Says what is wrong.
+    Invalid(String),
+}
+
+impl std::fmt::Display for PluginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(why) => write!(f, "the plugin could not be started: {why}"),
+            Self::NoAnswer(why) => write!(f, "the plugin did not initialize: {why}"),
+            Self::Refused(why) => write!(f, "the plugin refused to start: {why}"),
+            Self::Protocol { plugin: Some(v) } => write!(
+                f,
+                "the plugin speaks protocol {v}, this host {PROTOCOL}: upgrade the older side"
+            ),
+            Self::Protocol { plugin: None } => {
+                write!(f, "the plugin named no protocol version")
+            }
+            Self::Invalid(why) => write!(f, "the plugin's `initialize` answer is unusable: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+/// Why one request got no usable answer.
+#[derive(Debug, Clone)]
+enum CallError {
+    Carrier(CarrierError),
+    Timeout(Duration),
+    Cancelled,
+    /// A reply that is not what the method may answer.
+    Invalid(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Carrier(e) => e.fmt(f),
+            Self::Timeout(limit) => write!(f, "no answer within {limit:?}"),
+            Self::Cancelled => f.write_str("the run was cancelled"),
+            Self::Invalid(why) => write!(f, "an unusable answer ({why})"),
+        }
+    }
+}
+
+/// Ask and wait: at most `limit`, and no longer than `cancel` allows. Giving
+/// up drops the carrier's future, which is how the carrier learns of it.
+async fn ask(
+    carrier: &dyn Carrier,
+    method: &str,
+    params: Value,
+    limit: Option<Duration>,
+    cancel: Option<&CancellationToken>,
+) -> Result<Value, CallError> {
+    let cancelled = async {
+        match cancel {
+            Some(cancel) => cancel.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    let timed_out = async {
+        match limit {
+            Some(limit) => {
+                yoagent::rt::sleep(limit).await;
+                limit
+            }
+            None => std::future::pending().await,
+        }
+    };
+    let answer = tokio::select! {
+        biased;
+        _ = cancelled => return Err(CallError::Cancelled),
+        answer = carrier.request(method, params) => answer.map_err(CallError::Carrier)?,
+        limit = timed_out => return Err(CallError::Timeout(limit)),
+    };
+    if answer.is_object() {
+        Ok(answer)
+    } else {
+        Err(CallError::Invalid("the result is not an object".into()))
+    }
+}
+
+/// A tool a plugin offers.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ToolInfo {
+    /// The tool's name.
+    pub name: String,
+    /// Its description for the model.
+    pub description: String,
+    /// The JSON Schema of its parameters.
+    pub parameters: Value,
+    /// What inside the plugin offers it (a package, a file), when the
+    /// plugin said.
+    pub source: Option<String>,
+}
+
+fn tool_infos(tools: &Value) -> Result<Vec<ToolInfo>, String> {
+    let Some(tools) = tools.as_array() else {
+        return Err("`tools` is not a list".into());
+    };
+    let mut seen = HashSet::new();
+    tools
+        .iter()
+        .map(|tool| {
+            let name = tool
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .ok_or("a tool has no name")?;
+            if !seen.insert(name) {
+                return Err(format!("two tools are named `{name}`"));
+            }
+            Ok(ToolInfo {
+                name: name.to_string(),
+                description: text_of(tool, "description"),
+                parameters: tool
+                    .get("parameters")
+                    .filter(|parameters| parameters.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+                source: tool
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+/// What a plugin said about itself in `initialize`.
+#[derive(Debug, Clone)]
+pub struct PluginInfo {
+    name: String,
+    version: Option<String>,
+    hooks: Vec<Hook>,
+    tools: Vec<ToolInfo>,
+    filters_tool_output: bool,
+    rechecks_modified_calls: bool,
+    wants_messages: bool,
+    /// The event types it wants; `None`: all.
+    events: Option<HashSet<String>>,
+}
+
+impl PluginInfo {
+    /// The plugin's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The plugin's own version, when it gave one.
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    /// The hooks the host will send it, in the protocol's order. Empty for
+    /// a plugin used for its tools only.
+    pub fn hooks(&self) -> &[Hook] {
+        &self.hooks
+    }
+
+    /// Whether the host will send it `hook`.
+    pub fn has(&self, hook: Hook) -> bool {
+        self.hooks.contains(&hook)
+    }
+
+    /// The tools it offers to every run. A plugin with the
+    /// [`Run`](Hook::Run) hook may offer other ones to a given run.
+    pub fn tools(&self) -> &[ToolInfo] {
+        &self.tools
+    }
+
+    /// Whether its `after_tool` filters tool output.
+    pub fn filters_tool_output(&self) -> bool {
+        self.filters_tool_output
+    }
+
+    /// Whether its `before_tool` is asked again about a rewritten call.
+    pub fn rechecks_modified_calls(&self) -> bool {
+        self.rechecks_modified_calls
+    }
+
+    fn parse(answer: &Value, tools_only: bool) -> Result<Self, PluginError> {
+        match answer.get("protocol").and_then(Value::as_u64) {
+            Some(PROTOCOL) => {}
+            other => return Err(PluginError::Protocol { plugin: other }),
+        }
+        let name = answer
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| PluginError::Invalid("it has no name".into()))?
+            .to_string();
+        let strings = |key: &str| -> Option<Vec<&str>> {
+            let items = answer.get(key)?.as_array()?;
+            Some(items.iter().filter_map(Value::as_str).collect())
+        };
+        let declared = strings("hooks").unwrap_or_default();
+        let hooks = if tools_only {
+            Vec::new()
+        } else {
+            // In the protocol's order, each once, unknown names left out.
+            Hook::ALL
+                .into_iter()
+                .filter(|hook| declared.contains(&hook.name()))
+                .collect()
+        };
+        for unknown in declared.iter().filter(|n| Hook::from_name(n).is_none()) {
+            tracing::debug!(plugin = %name, hook = %unknown, "a hook this host does not know; ignored");
+        }
+        let tools = match answer.get("tools").filter(|tools| !tools.is_null()) {
+            Some(tools) => tool_infos(tools).map_err(PluginError::Invalid)?,
+            None => Vec::new(),
+        };
+        let flag = |key: &str| answer.get(key).and_then(Value::as_bool).unwrap_or(false);
+        Ok(Self {
+            version: answer
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            hooks,
+            tools,
+            filters_tool_output: !tools_only && flag("filters_tool_output"),
+            rechecks_modified_calls: !tools_only && flag("rechecks_modified_calls"),
+            wants_messages: flag("messages"),
+            events: strings("events").map(|types| types.into_iter().map(str::to_string).collect()),
+            name,
+        })
+    }
+}
+
+/// How a plugin is taken into use. See [`Plugin::connect_with`].
+#[derive(Debug, Clone)]
+pub struct PluginOptions {
+    tools_only: bool,
+    initialize_timeout: Duration,
+}
+
+impl Default for PluginOptions {
+    fn default() -> Self {
+        Self {
+            tools_only: false,
+            initialize_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+impl PluginOptions {
+    /// The defaults: every hook the plugin declares, 30 s for `initialize`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Use the plugin's tools and none of its hooks, whatever it declares.
+    /// The plugin is told, and may refuse to start. For a package the host
+    /// trusts to offer tools but not to judge or change the run.
+    pub fn tools_only(mut self) -> Self {
+        self.tools_only = true;
+        self
+    }
+
+    /// How long `initialize` may take (30 s by default).
+    pub fn with_initialize_timeout(mut self, limit: Duration) -> Self {
+        self.initialize_timeout = limit;
+        self
+    }
+}
+
+/// How long each kind of request may take.
+#[derive(Debug, Clone)]
+struct Limits {
+    hook: Option<Duration>,
+    per_hook: HashMap<Hook, Option<Duration>>,
+    tool: Option<Duration>,
+}
+
+impl Limits {
+    fn of(&self, hook: Hook) -> Option<Duration> {
+        self.per_hook.get(&hook).copied().unwrap_or(self.hook)
+    }
+}
+
+/// Receives what the plugin sends on its own: its log lines.
+#[derive(Default)]
+struct Inbox {
+    /// Set once `initialize` named the plugin.
+    name: OnceLock<String>,
+}
+
+impl FromPlugin for Inbox {
+    fn notification(&self, method: &str, params: &Value) {
+        if method != "log" {
+            tracing::debug!(method, "a notification this host does not know; ignored");
+            return;
+        }
+        let plugin = self.name.get().map(String::as_str).unwrap_or("");
+        let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
+        let (message, run_id, source) = (field("message"), field("run_id"), field("source"));
+        match field("level") {
+            "error" => {
+                tracing::error!(target: PLUGIN_LOG_TARGET, plugin, run_id, source, "{message}")
+            }
+            "warn" => {
+                tracing::warn!(target: PLUGIN_LOG_TARGET, plugin, run_id, source, "{message}")
+            }
+            "debug" => {
+                tracing::debug!(target: PLUGIN_LOG_TARGET, plugin, run_id, source, "{message}")
+            }
+            _ => tracing::info!(target: PLUGIN_LOG_TARGET, plugin, run_id, source, "{message}"),
+        }
+    }
+}
+
+/// A plugin, as an [`Extension`]. Cheap to clone; the plugin is closed when
+/// the last clone, and every run started from one, is dropped.
+///
+/// One plugin is one extension: how several plugins combine, and what a
+/// failure means, are the loop's own rules for extensions. A plugin is
+/// advisory unless made [`required`](Self::required).
+#[derive(Clone)]
+pub struct Plugin {
+    carrier: Arc<dyn Carrier>,
+    info: Arc<PluginInfo>,
+    mode: ExtensionMode,
+    limits: Limits,
+}
+
+impl Plugin {
+    /// Take the plugin behind `carrier` into use: send `initialize` and
+    /// read what it is.
+    pub async fn connect(carrier: Arc<dyn Carrier>) -> Result<Self, PluginError> {
+        Self::connect_with(carrier, PluginOptions::new()).await
+    }
+
+    /// [`connect`](Self::connect), with options.
+    pub async fn connect_with(
+        carrier: Arc<dyn Carrier>,
+        options: PluginOptions,
+    ) -> Result<Self, PluginError> {
+        let inbox = Arc::new(Inbox::default());
+        carrier.attach(inbox.clone());
+        let mut hello = json!({
+            "protocol": PROTOCOL,
+            "host": {"name": "yoagent-plugins", "version": env!("CARGO_PKG_VERSION")},
+        });
+        if options.tools_only {
+            hello["tools_only"] = json!(true);
+        }
+        let limit = Some(options.initialize_timeout);
+        let answer = match ask(&*carrier, "initialize", hello, limit, None).await {
+            Ok(answer) => answer,
+            Err(CallError::Carrier(CarrierError::Plugin { message, .. })) => {
+                return Err(PluginError::Refused(message))
+            }
+            Err(CallError::Invalid(why)) => return Err(PluginError::Invalid(why)),
+            Err(e) => return Err(PluginError::NoAnswer(e.to_string())),
+        };
+        let info = PluginInfo::parse(&answer, options.tools_only)?;
+        let _ = inbox.name.set(info.name.clone());
+        Ok(Self {
+            carrier,
+            info: Arc::new(info),
+            mode: ExtensionMode::Advisory,
+            limits: Limits {
+                hook: Some(Duration::from_secs(30)),
+                per_hook: HashMap::new(),
+                tool: Some(Duration::from_secs(300)),
+            },
+        })
+    }
+
+    /// A failure of this plugin fails the run. The default is advisory: the
+    /// failure is logged and the run goes on (a policy that cannot answer
+    /// still denies the call it was asked about).
+    pub fn required(mut self) -> Self {
+        self.mode = ExtensionMode::Required;
+        self
+    }
+
+    /// How long a hook may take to answer (30 s by default), for every hook
+    /// without a limit of its own.
+    pub fn with_hook_timeout(mut self, limit: Duration) -> Self {
+        self.limits.hook = Some(limit);
+        self
+    }
+
+    /// How long `hook` may take: `None` waits as long as the run lives, for
+    /// a hook a person answers. `run/end` keeps its own short limit.
+    pub fn with_timeout_for(mut self, hook: Hook, limit: Option<Duration>) -> Self {
+        self.limits.per_hook.insert(hook, limit);
+        self
+    }
+
+    /// How long one of the plugin's tools may run (300 s by default);
+    /// `None` waits as long as the run lives.
+    pub fn with_tool_timeout(mut self, limit: Option<Duration>) -> Self {
+        self.limits.tool = limit;
+        self
+    }
+
+    /// What the plugin said about itself: its name, hooks and tools.
+    pub fn info(&self) -> &PluginInfo {
+        &self.info
+    }
+
+    /// Why the plugin is gone, if it is.
+    pub fn exited(&self) -> Option<String> {
+        self.carrier.closed()
+    }
+}
+
+impl std::fmt::Debug for Plugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Plugin")
+            .field("info", &self.info)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+impl Extension for Plugin {
+    fn name(&self) -> &str {
+        &self.info.name
+    }
+
+    fn mode(&self) -> ExtensionMode {
+        self.mode
+    }
+
+    fn filters_tool_output(&self) -> bool {
+        self.info.filters_tool_output
+    }
+
+    fn rechecks_modified_calls(&self) -> bool {
+        self.info.rechecks_modified_calls
+    }
+
+    async fn start_run(&self, run: &RunContext<'_>) -> Result<Box<dyn RunHooks>, ExtensionError> {
+        let mut tools = self.info.tools.clone();
+        if self.info.has(Hook::Run) {
+            let params = json!({
+                "run_id": run.run_id,
+                "label": run.label,
+                "depth": run.depth,
+                "parent_run_id": run.parent_run_id,
+                "delegated_by": run.delegated_by,
+                "inherited": run.inherited,
+            });
+            let limit = self.limits.of(Hook::Run);
+            let started = ask(&*self.carrier, "run/start", params, limit, Some(run.cancel))
+                .await
+                .map_err(|e| ExtensionError::new(format!("run/start: {e}")))?;
+            // A plugin whose tools depend on the run lists them here.
+            if let Some(listed) = started.get("tools").filter(|tools| !tools.is_null()) {
+                tools = tool_infos(listed)
+                    .map_err(|e| ExtensionError::new(format!("run/start: {e}")))?;
+            }
+        }
+        Ok(Box::new(PluginRun {
+            tools,
+            plugin: self.clone(),
+            run_id: run.run_id.to_string(),
+            cancel: run.cancel.clone(),
+            failure: Mutex::new(None),
+        }))
+    }
+}
+
+/// One run's hooks: each is a request to the plugin, tagged with the run.
+struct PluginRun {
+    /// The tools offered to this run.
+    tools: Vec<ToolInfo>,
+    plugin: Plugin,
+    run_id: String,
+    cancel: CancellationToken,
+    failure: Mutex<Option<String>>,
+}
+
+impl PluginRun {
+    /// Ask the plugin's `hook`; `None` when it did not declare it.
+    async fn ask(&self, hook: Hook, mut params: Value) -> Option<Result<Value, CallError>> {
+        if !self.plugin.info.has(hook) {
+            return None;
+        }
+        params["run_id"] = json!(self.run_id);
+        let limit = self.plugin.limits.of(hook);
+        Some(
+            ask(
+                &*self.plugin.carrier,
+                hook.name(),
+                params,
+                limit,
+                Some(&self.cancel),
+            )
+            .await,
+        )
+    }
+
+    /// Record a failure the hook's return type cannot carry: the loop takes
+    /// it and applies the extension's mode.
+    fn failed(&self, hook: Hook, why: impl std::fmt::Display) -> String {
+        let text = format!("{}: {why}", hook.name());
+        // A cancelled run is not the plugin's failure.
+        if !self.cancel.is_cancelled() {
+            self.failure.lock().unwrap().get_or_insert(text.clone());
+        }
+        text
+    }
+
+    fn messages(&self, messages: &impl serde::Serialize) -> Value {
+        if self.plugin.info.wants_messages {
+            serde_json::to_value(messages).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        }
+    }
+}
+
+fn text_of(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn call_json(call: &ToolCallRequest<'_>) -> Value {
+    json!({"id": call.tool_call_id, "name": call.tool_name, "arguments": call.args})
+}
+
+/// The protocol's "user request": the parts, and the same as one string.
+fn user_request_json(parts: Option<UserRequestParts>, text: Option<String>) -> Value {
+    let Some(parts) = parts else {
+        return Value::Null;
+    };
+    let source = match parts.source {
+        UserRequestSource::Conversation => "conversation",
+        UserRequestSource::RunPrompts => "run_prompts",
+        _ => "unknown",
+    };
+    let reply = parts
+        .reply
+        .as_ref()
+        .map(|reply| json!({"question": reply.question, "earlier_request": reply.earlier_request}));
+    json!({
+        "text": text.unwrap_or_else(|| parts.latest.clone()),
+        "latest": parts.latest,
+        "reply": reply,
+        "source": source,
+        "run_prompts": parts.run_prompts,
+    })
+}
+
+/// Content a plugin sent: text and image blocks only.
+fn content_from(value: &Value) -> Result<Vec<Content>, String> {
+    let blocks: Vec<Content> =
+        serde_json::from_value(value.clone()).map_err(|e| format!("unusable content: {e}"))?;
+    if blocks
+        .iter()
+        .all(|block| matches!(block, Content::Text { .. } | Content::Image { .. }))
+    {
+        Ok(blocks)
+    } else {
+        Err("unusable content: a block that is neither text nor an image".into())
+    }
+}
+
+fn texts(content: &[Content]) -> String {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            Content::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+impl RunHooks for PluginRun {
+    async fn tools(&mut self, _run: &RunContext<'_>) -> Vec<Arc<dyn AgentTool>> {
+        self.tools
+            .iter()
+            .map(|info| {
+                Arc::new(PluginTool {
+                    plugin: self.plugin.clone(),
+                    run_id: self.run_id.clone(),
+                    info: info.clone(),
+                }) as Arc<dyn AgentTool>
+            })
+            .collect()
+    }
+
+    async fn on_input(&mut self, input: &InputContext<'_>) -> InputDecision {
+        match self.ask(Hook::Input, json!({"text": input.text})).await {
+            None => InputDecision::Pass,
+            Some(Ok(answer)) => match answer["decision"].as_str() {
+                Some("pass") => InputDecision::Pass,
+                Some("reject") => InputDecision::Reject(text_of(&answer, "reason")),
+                other => InputDecision::Reject(
+                    self.failed(Hook::Input, format!("unknown decision {other:?}")),
+                ),
+            },
+            // An input check that cannot answer does not let the input in.
+            Some(Err(e)) => InputDecision::Reject(self.failed(Hook::Input, e)),
+        }
+    }
+
+    async fn before_model(&mut self, turn: &TurnContext<'_>) -> TurnDecision {
+        if !self.plugin.info.has(Hook::BeforeModel) {
+            return TurnDecision::Continue;
+        }
+        let params = json!({
+            "model": turn.model,
+            "system_prompt": turn.system_prompt,
+            "tools": turn.tools.iter().map(|tool| &tool.name).collect::<Vec<_>>(),
+            "user_request": user_request_json(turn.user_request_parts(), turn.user_request()),
+            "messages": self.messages(&turn.messages),
+        });
+        match self.ask(Hook::BeforeModel, params).await {
+            None => TurnDecision::Continue,
+            Some(Ok(answer)) => match answer["decision"].as_str() {
+                Some("continue") => TurnDecision::Continue,
+                Some("note") => TurnDecision::Note(text_of(&answer, "text")),
+                Some("stop") => TurnDecision::Stop(text_of(&answer, "reason")),
+                Some("fail") => TurnDecision::Fail(text_of(&answer, "reason")),
+                other => TurnDecision::Fail(format!("before_model: unknown decision {other:?}")),
+            },
+            Some(Err(e)) => TurnDecision::Fail(format!("before_model: {e}")),
+        }
+    }
+
+    async fn before_tool(&self, call: &ToolCallRequest<'_>) -> ToolDecision {
+        if !self.plugin.info.has(Hook::BeforeTool) {
+            return ToolDecision::Allow;
+        }
+        let params = json!({
+            "call": call_json(call),
+            "user_request": user_request_json(call.user_request_parts(), call.user_request()),
+            "latest_user_text": call.latest_user_text(),
+        });
+        let deny = |why: String| {
+            ToolDecision::Deny(format!(
+                "plugin {} could not judge this call ({why}), so it was not run",
+                self.plugin.info.name
+            ))
+        };
+        match self.ask(Hook::BeforeTool, params).await {
+            None => ToolDecision::Allow,
+            Some(Ok(answer)) => match (answer["decision"].as_str(), answer.get("arguments")) {
+                (Some("allow"), _) => ToolDecision::Allow,
+                (Some("modify"), Some(arguments)) => ToolDecision::Modify(arguments.clone()),
+                (Some("deny"), _) => ToolDecision::Deny(text_of(&answer, "reason")),
+                (other, _) => {
+                    deny(self.failed(Hook::BeforeTool, format!("unusable decision {other:?}")))
+                }
+            },
+            // A policy that cannot answer denies.
+            Some(Err(e)) => deny(self.failed(Hook::BeforeTool, e)),
+        }
+    }
+
+    async fn after_tool(
+        &self,
+        call: &ToolCallRequest<'_>,
+        output: &mut ToolOutput,
+    ) -> Result<(), ExtensionError> {
+        let params = json!({
+            "call": call_json(call),
+            "output": {
+                "content": output.result.content,
+                "is_error": output.is_error,
+                "details": output.result.details,
+            },
+        });
+        let Some(answer) = self.ask(Hook::AfterTool, params).await else {
+            return Ok(());
+        };
+        let answer = answer.map_err(|e| ExtensionError::new(format!("after_tool: {e}")))?;
+        // Read the whole answer before changing anything: an answer that is
+        // half usable must not leave the output half edited.
+        let content = match answer.get("content").filter(|content| !content.is_null()) {
+            Some(content) => Some(
+                content_from(content)
+                    .map_err(|e| ExtensionError::new(format!("after_tool: {e}")))?,
+            ),
+            None => None,
+        };
+        let is_error =
+            match answer.get("is_error").filter(|flag| !flag.is_null()) {
+                Some(flag) => Some(flag.as_bool().ok_or_else(|| {
+                    ExtensionError::new("after_tool: `is_error` is not a boolean")
+                })?),
+                None => None,
+            };
+        if let Some(content) = content {
+            output.result.content = content;
+        }
+        if let Some(is_error) = is_error {
+            output.is_error = is_error;
+        }
+        Ok(())
+    }
+
+    async fn on_stop(&mut self, stop: &StopContext<'_>) -> StopDecision {
+        if !self.plugin.info.has(Hook::Stop) {
+            return StopDecision::Accept;
+        }
+        let (answer_text, stop_reason) = match stop.answer {
+            Message::Assistant {
+                content,
+                stop_reason,
+                ..
+            } => (
+                texts(content),
+                serde_json::to_value(stop_reason).unwrap_or(Value::Null),
+            ),
+            _ => (String::new(), Value::Null),
+        };
+        let params = json!({
+            "answer": answer_text,
+            "stop_reason": stop_reason,
+            "continues": stop.continues,
+            "messages": self.messages(&stop.messages),
+        });
+        match self.ask(Hook::Stop, params).await {
+            None => StopDecision::Accept,
+            Some(Ok(answer)) => match answer["decision"].as_str() {
+                Some("accept") => StopDecision::Accept,
+                Some("continue") => StopDecision::Continue(text_of(&answer, "text")),
+                Some("fail") => StopDecision::Fail(text_of(&answer, "reason")),
+                other => {
+                    self.failed(Hook::Stop, format!("unknown decision {other:?}"));
+                    StopDecision::Accept
+                }
+            },
+            Some(Err(e)) => {
+                self.failed(Hook::Stop, e);
+                StopDecision::Accept
+            }
+        }
+    }
+
+    fn on_event(&self, event: &AgentEvent) {
+        let info = &self.plugin.info;
+        if !info.has(Hook::Event) || !self.plugin.carrier.carries_notifications() {
+            return;
+        }
+        let Ok(event) = serde_json::to_value(event) else {
+            return;
+        };
+        if let Some(wanted) = &info.events {
+            let wanted_type = event
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|name| wanted.contains(name));
+            if !wanted_type {
+                return;
+            }
+        }
+        self.plugin
+            .carrier
+            .notify("event", json!({"run_id": self.run_id, "event": event}));
+    }
+
+    fn take_failure(&self) -> Option<String> {
+        self.failure.lock().unwrap().take()
+    }
+
+    async fn finish(&mut self, outcome: &RunOutcome) {
+        if !self.plugin.info.has(Hook::Run) {
+            return;
+        }
+        let (end, reason) = match outcome.end() {
+            RunEnd::Completed => ("completed", None),
+            RunEnd::Stopped { reason } => ("stopped", Some(reason.clone())),
+            RunEnd::Rejected { reason } => ("rejected", Some(reason.clone())),
+            RunEnd::Cancelled => ("cancelled", None),
+            RunEnd::Failed { error, .. } => ("failed", Some(error.clone())),
+            _ => ("ended", None),
+        };
+        let params = json!({"run_id": self.run_id, "outcome": end, "reason": reason});
+        // The run is over: its cancel token no longer bounds this.
+        let ended = ask(
+            &*self.plugin.carrier,
+            "run/end",
+            params,
+            Some(RUN_END_LIMIT),
+            None,
+        );
+        if let Err(e) = ended.await {
+            tracing::debug!(plugin = %self.plugin.info.name, "run/end: {e}");
+        }
+    }
+}
+
+/// A tool the plugin offers, for one run.
+struct PluginTool {
+    plugin: Plugin,
+    run_id: String,
+    info: ToolInfo,
+}
+
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+impl AgentTool for PluginTool {
+    fn name(&self) -> &str {
+        &self.info.name
+    }
+
+    fn label(&self) -> &str {
+        &self.info.name
+    }
+
+    fn description(&self) -> &str {
+        &self.info.description
+    }
+
+    fn parameters_schema(&self) -> Value {
+        self.info.parameters.clone()
+    }
+
+    async fn execute(&self, params: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        let name = &self.plugin.info.name;
+        let request = json!({
+            "run_id": self.run_id,
+            "call": {"id": ctx.tool_call_id, "name": self.info.name, "arguments": params},
+        });
+        let limit = self.plugin.limits.tool;
+        let answer = ask(
+            &*self.plugin.carrier,
+            "tool/call",
+            request,
+            limit,
+            Some(&ctx.cancel),
+        )
+        .await
+        .map_err(|e| match e {
+            CallError::Cancelled => ToolError::Cancelled,
+            other => ToolError::Failed(format!("plugin {name}: {other}")),
+        })?;
+        let content = match answer.get("content").filter(|content| !content.is_null()) {
+            Some(content) => content_from(content)
+                .map_err(|e| ToolError::Failed(format!("plugin {name}: {e}")))?,
+            None => Vec::new(),
+        };
+        if answer
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(ToolError::Failed(texts(&content)));
+        }
+        Ok(ToolResult {
+            content,
+            details: answer.get("details").cloned().unwrap_or(Value::Null),
+        })
+    }
+}
