@@ -189,7 +189,7 @@ messageStart → messageUpdate… → messageEnd (the retry's result)
 Under a [rate limit window](retry.md#a-separate-budget-for-rate-limits) a
 rate-limit retry is bounded by time, not by a count: its `errorMessage` reads
 "attempt 1 failed and will be retried: …" with no "of M", and
-`providerRetry`'s `max_attempts` is `attempt + 1`.
+`providerRetry`'s `maxAttempts` is `attempt + 1`.
 
 Discard the partial text of a message that ends with `stopReason: "error"`.
 That `messageEnd` is **not** the turn's result when `providerRetry` follows
