@@ -7,7 +7,10 @@ use tracing::warn;
 /// Configuration for automatic retry of transient provider errors.
 ///
 /// Defaults: 3 retries, 1s initial delay, 2x backoff, 30s max delay.
-/// Use `RetryConfig::none()` to disable retries entirely.
+/// Use `RetryConfig::none()` to disable retries entirely. (The loop's opt-in
+/// [`rate_limit_window`](crate::agent_loop::AgentLoopConfig::rate_limit_window)
+/// is a separate budget: with it set, rate limits are retried by time
+/// whatever `max_retries` says.)
 #[derive(Debug, Clone)]
 pub struct RetryConfig {
     /// Maximum number of retry attempts (0 = no retries).
@@ -81,6 +84,17 @@ impl ProviderError {
             _ => None,
         }
     }
+}
+
+/// Log a rate limit retried under `rate_limit_window`: no "n/m", the bound
+/// is the window, not a count. Here so it shares `log_retry`'s target.
+pub(crate) fn log_window_retry(attempt: usize, delay: &Duration, error: &ProviderError) {
+    warn!(
+        "Provider rate limit (attempt {}, within rate_limit_window), retrying in {:.1}s: {}",
+        attempt,
+        delay.as_secs_f64(),
+        error
+    );
 }
 
 /// Log a retry attempt.

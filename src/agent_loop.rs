@@ -119,9 +119,40 @@ pub struct AgentLoopConfig {
     /// only decides whether to give up at once: every wait the loop does
     /// make is still capped at
     /// [`RetryConfig::max_delay_ms`](crate::retry::RetryConfig::max_delay_ms)
-    /// (30 s by default). Errors that name no wait are retried as usual.
+    /// (30 s by default), unless
+    /// [`rate_limit_window`](Self::rate_limit_window) is set. Errors that
+    /// name no wait are retried as usual.
     /// `None` (the default) never gives up early.
     pub max_retry_after: Option<std::time::Duration>,
+
+    /// A time budget for rate limits, separate from
+    /// [`RetryConfig::max_retries`](crate::retry::RetryConfig::max_retries).
+    /// When set, a turn's rate limits (`ProviderError::RateLimited`: 429,
+    /// overloads) are retried for as long as this window, measured from the
+    /// turn's first one, and do not use up `max_retries` — which then counts
+    /// only network errors:
+    ///
+    /// - A wait the server names is made in full, not capped at
+    ///   `max_delay_ms`, when it fits what is left of the window; one that
+    ///   does not fit ends the turn at once as an `Error` naming both.
+    /// - A rate limit naming no wait backs off by `RetryConfig`
+    ///   (`initial_delay_ms`, `backoff_multiplier`, capped at
+    ///   `max_delay_ms`; at least 100 ms), cut to what is left; the turn
+    ///   fails when the window is used up. A wait of zero is treated as no
+    ///   wait named (without a window it is retried at once).
+    ///
+    /// The window starts when the first rate limit is seen, and the time the
+    /// requests themselves take counts, so a window of twice the named wait
+    /// has room for one wait, not two. It is per turn; the run's
+    /// `ExecutionLimits` are checked between turns, so one turn can outrun
+    /// `max_duration` by the window plus the time its requests take. A
+    /// window of zero never retries a rate limit. It covers the loop's model
+    /// requests only.
+    ///
+    /// [`max_retry_after`](Self::max_retry_after) still applies first, so the
+    /// two can bound one wait and the total separately. `None` (the default):
+    /// rate limits share `max_retries` with network errors, as before.
+    pub rate_limit_window: Option<std::time::Duration>,
 
     /// Called before each LLM turn. Return `false` to abort the loop.
     pub before_turn: Option<BeforeTurnFn>,
@@ -203,6 +234,7 @@ impl AgentLoopConfig {
             output_schema: None,
             retry_config: crate::retry::RetryConfig::default(),
             max_retry_after: None,
+            rate_limit_window: None,
             before_turn: None,
             after_turn: None,
             on_error: None,
@@ -2141,6 +2173,149 @@ async fn check_stop(
     }
 }
 
+/// The shortest backoff under `rate_limit_window` for a rate limit that names
+/// no wait — unless less than this is left of the window.
+const MIN_WINDOW_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What a turn has used of its retry budgets so far.
+#[derive(Default)]
+struct RetryBudget {
+    /// Failed attempts counted against `RetryConfig::max_retries`.
+    counted: usize,
+    /// Rate limits retried under `rate_limit_window`.
+    rate_limits: usize,
+    /// When the turn's first rate limit under `rate_limit_window` was seen.
+    limited_since: Option<crate::rt::Instant>,
+}
+
+/// What the retry loop does with an attempt's result.
+enum NextStep {
+    /// Wait `delay`, then try again. `max_attempts` is what the retry is
+    /// announced with; `by_window`: a rate limit bounded by
+    /// `rate_limit_window`, not by a count.
+    Retry {
+        delay: std::time::Duration,
+        max_attempts: usize,
+        by_window: bool,
+    },
+    /// A rate limit the caller's settings say not to wait for: the turn
+    /// fails with `why` as its error text. `over_max_retry_after`: the wait
+    /// asked for and the maximum, when that setting decided it (its log line
+    /// keeps its fields); `None` when `rate_limit_window` did.
+    GiveUp {
+        why: String,
+        over_max_retry_after: Option<(std::time::Duration, std::time::Duration)>,
+    },
+    /// The result stands: success, a permanent error, a cancelled run, or
+    /// the retries are used up.
+    Final,
+}
+
+/// Decides whether a failed attempt is retried, and after how long.
+/// `this_attempt` is the 1-based number of the attempt that produced
+/// `result`.
+///
+/// Call it once per attempt: it records the retry it grants in `budget`.
+///
+/// Two budgets: `RetryConfig::max_retries` counts failures, and — only when
+/// `rate_limit_window` is set — rate limits are instead bounded by time since
+/// the turn's first one (#499), with a server-named wait made in full.
+fn next_step(
+    result: &Result<Message, ProviderError>,
+    config: &AgentLoopConfig,
+    budget: &mut RetryBudget,
+    cancelled: bool,
+    this_attempt: usize,
+) -> NextStep {
+    let retry = &config.retry_config;
+    let e = match result {
+        Err(e) if e.is_retryable() && !cancelled => e,
+        _ => return NextStep::Final,
+    };
+    // A server-requested wait longer than the caller accepts ends the turn
+    // now, rather than clamping it and retrying into the same limit.
+    if let (Some(max), Some(wait)) = (config.max_retry_after, e.retry_after()) {
+        if wait > max {
+            return NextStep::GiveUp {
+                why: format!(
+                    "the server asked to wait {:.1}s, longer than the {:.1}s allowed by \
+                     max_retry_after; not retried",
+                    wait.as_secs_f64(),
+                    max.as_secs_f64()
+                ),
+                over_max_retry_after: Some((wait, max)),
+            };
+        }
+    }
+    if let (Some(window), ProviderError::RateLimited { .. }) = (config.rate_limit_window, e) {
+        let since = *budget
+            .limited_since
+            .get_or_insert_with(crate::rt::Instant::now);
+        let left = window.saturating_sub(since.elapsed());
+        // A wait of zero is no guidance: back off, or the window is spent
+        // re-sending as fast as the server answers.
+        let named = e.retry_after().filter(|wait| !wait.is_zero());
+        let delay = match named {
+            Some(wait) if wait <= left => wait,
+            Some(wait) => {
+                return NextStep::GiveUp {
+                    why: format!(
+                        "the server asked to wait {:.1}s, longer than the {:.1}s left of the \
+                         {:.1}s allowed by rate_limit_window; not retried",
+                        // The wait rounded up and what is left rounded down
+                        // (to 0.1 s), so the two never read as equal.
+                        wait.as_millis().div_ceil(100) as f64 / 10.0,
+                        (left.as_millis() / 100) as f64 / 10.0,
+                        window.as_secs_f64()
+                    ),
+                    over_max_retry_after: None,
+                };
+            }
+            None if left.is_zero() => {
+                return NextStep::GiveUp {
+                    why: format!(
+                        "still rate limited after {this_attempt} attempts and the {:.1}s \
+                         allowed by rate_limit_window (the provider's reason, if it gave \
+                         one, is in the log)",
+                        window.as_secs_f64()
+                    ),
+                    over_max_retry_after: None,
+                }
+            }
+            // Floored: a `RetryConfig` with no backoff is bounded by
+            // `max_retries` elsewhere, but here would re-send as fast as the
+            // server answers for the whole window.
+            None => retry
+                .delay_for_attempt(budget.rate_limits + 1)
+                .max(MIN_WINDOW_BACKOFF)
+                .min(left),
+        };
+        budget.rate_limits += 1;
+        // Bounded by time, not a count: one more attempt is all that is known.
+        return NextStep::Retry {
+            delay,
+            max_attempts: this_attempt + 1,
+            by_window: true,
+        };
+    }
+    if budget.counted >= retry.max_retries {
+        return NextStep::Final;
+    }
+    budget.counted += 1;
+    // Server-provided Retry-After wins over backoff, but is clamped to
+    // max_delay_ms so a bad header can't stall the loop.
+    let delay = e
+        .retry_after()
+        .map(|d| d.min(std::time::Duration::from_millis(retry.max_delay_ms)))
+        .unwrap_or_else(|| retry.delay_for_attempt(budget.counted));
+    NextStep::Retry {
+        delay,
+        // The attempts before this one, this one, and the retries left.
+        max_attempts: this_attempt + (retry.max_retries - budget.counted) + 1,
+        by_window: false,
+    }
+}
+
 /// Stream an assistant response from the LLM.
 async fn stream_assistant_response(
     context: &AgentContext,
@@ -2233,8 +2408,8 @@ async fn stream_assistant_response(
     }
 
     // Retry loop for transient provider errors
-    let retry = &config.retry_config;
     let mut attempt = 0;
+    let mut budget = RetryBudget::default();
     let result = loop {
         let stream_config = StreamConfig {
             model: config.model.clone(),
@@ -2383,30 +2558,37 @@ async fn stream_assistant_response(
             }
         };
 
-        // A server-requested wait longer than the caller accepts ends the
-        // turn now, rather than clamping it and retrying into the same limit.
-        let too_long = match (&result, config.max_retry_after) {
-            (Err(e), Some(max)) if e.is_retryable() => e.retry_after().filter(|wait| *wait > max),
-            _ => None,
-        };
-        match &result {
-            Err(e)
-                if too_long.is_none()
-                    && e.is_retryable()
-                    && attempt < retry.max_retries
-                    && !cancel.is_cancelled() =>
-            {
+        match next_step(
+            &result,
+            config,
+            &mut budget,
+            cancel.is_cancelled(),
+            attempt + 1,
+        ) {
+            NextStep::Retry {
+                delay,
+                max_attempts,
+                by_window,
+            } => {
+                let Err(e) = &result else {
+                    unreachable!("only a failed attempt is retried")
+                };
                 // Close the failed attempt's message so consumers can discard
                 // whatever partial content it streamed before the retry. The
                 // `ProviderRetry` that follows marks it as retried, not final.
                 if attempt_events.needs_end() {
+                    // Under a window there is no "of m": the bound is time.
                     let failed = error_message(
                         &config.model,
-                        format!(
-                            "attempt {} of {} failed and will be retried: {e}",
-                            attempt + 1,
-                            retry.max_retries + 1
-                        ),
+                        if by_window {
+                            format!("attempt {} failed and will be retried: {e}", attempt + 1)
+                        } else {
+                            format!(
+                                "attempt {} of {} failed and will be retried: {e}",
+                                attempt + 1,
+                                max_attempts
+                            )
+                        },
                     );
                     tx.send(AgentEvent::MessageEnd {
                         message: failed.into(),
@@ -2414,16 +2596,14 @@ async fn stream_assistant_response(
                     .ok();
                 }
                 attempt += 1;
-                // Server-provided Retry-After wins over backoff, but is
-                // clamped to max_delay_ms so a bad header can't stall the loop.
-                let delay = e
-                    .retry_after()
-                    .map(|d| d.min(std::time::Duration::from_millis(retry.max_delay_ms)))
-                    .unwrap_or_else(|| retry.delay_for_attempt(attempt));
-                crate::retry::log_retry(attempt, retry.max_retries, &delay, e);
+                if by_window {
+                    crate::retry::log_window_retry(attempt, &delay, e);
+                } else {
+                    crate::retry::log_retry(attempt, max_attempts - 1, &delay, e);
+                }
                 tx.send(AgentEvent::provider_retry(
                     attempt,
-                    retry.max_retries + 1,
+                    max_attempts,
                     e.to_string(),
                     delay,
                 ))
@@ -2447,31 +2627,36 @@ async fn stream_assistant_response(
                 }
                 continue;
             }
-            Err(e) if too_long.is_some() && !cancel.is_cancelled() => {
-                let wait = too_long.unwrap_or_default();
-                let max = config.max_retry_after.unwrap_or_default();
+            NextStep::GiveUp {
+                why,
+                over_max_retry_after,
+            } => {
                 // `RateLimited` carries no body: the provider's reason was
                 // logged when the response was classified, just before this.
-                warn!(
-                    error = %e,
-                    wait_secs = wait.as_secs_f64(),
-                    max_retry_after_secs = max.as_secs_f64(),
-                    "not retrying: the provider asked to wait longer than max_retry_after \
-                     (its reason, if it gave one, is in the rate-limit warning before this)"
-                );
+                let error = result.as_ref().err().map(ToString::to_string);
+                let error = error.as_deref().unwrap_or_default();
+                match over_max_retry_after {
+                    Some((wait, max)) => warn!(
+                        error,
+                        wait_secs = wait.as_secs_f64(),
+                        max_retry_after_secs = max.as_secs_f64(),
+                        "not retrying: the provider asked to wait longer than max_retry_after \
+                         (its reason, if it gave one, is in the rate-limit warning before this)"
+                    ),
+                    None => warn!(
+                        error,
+                        "not retrying: {why} (rate_limit_window; the provider's reason, if it \
+                         gave one, is in the rate-limit warning before this)"
+                    ),
+                }
                 // Text only from here on (the turn's error message), so the
-                // variant does not matter; the wait is said once.
+                // variant does not matter.
                 break (
-                    Err(ProviderError::Other(format!(
-                        "Rate limited: the server asked to wait {:.1}s, longer than the \
-                         {:.1}s allowed by max_retry_after; not retried",
-                        wait.as_secs_f64(),
-                        max.as_secs_f64()
-                    ))),
+                    Err(ProviderError::Other(format!("Rate limited: {why}"))),
                     attempt_events,
                 );
             }
-            _ => break (result, attempt_events),
+            NextStep::Final => break (result, attempt_events),
         }
     };
 

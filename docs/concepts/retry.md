@@ -17,6 +17,9 @@ Request → Error? → Retryable? → Wait (backoff + jitter) → Retry → ...
    - Wait, then retry
 3. After `max_retries` retries (`max_retries + 1` attempts), the error propagates normally
 
+That is the default. Rate limits can be given a time budget of their own instead of a share of
+`max_retries`: see [A separate budget for rate limits](#a-separate-budget-for-rate-limits).
+
 ## What gets retried
 
 | Error Type | Retried? | Why |
@@ -95,7 +98,7 @@ let agent = Agent::from_config(ModelConfig::anthropic("claude-sonnet-5", "Claude
         max_delay_ms: 60_000,
     });
 
-// Disable retries entirely
+// Disable retries entirely (rate limits too, unless a rate limit window is set)
 let agent = Agent::from_config(ModelConfig::anthropic("claude-sonnet-5", "Claude Sonnet 5"))
     .with_retry_config(RetryConfig::none());
 ```
@@ -117,7 +120,7 @@ config.retry_config = RetryConfig {
 
 ## Rate limit headers
 
-When a provider returns `ProviderError::RateLimited { retry_after_ms: Some(5000) }`, yoagent uses that delay instead of the calculated backoff, capped at `max_delay_ms` so a bad header cannot stall the loop. This respects the provider's guidance — if Anthropic says "retry after 5 seconds", we wait 5 seconds, not our own estimate.
+When a provider returns `ProviderError::RateLimited { retry_after_ms: Some(5000) }`, yoagent uses that delay instead of the calculated backoff, capped at `max_delay_ms` so a bad header cannot stall the loop (to make a longer wait in full, set a [rate limit window](#a-separate-budget-for-rate-limits)). This respects the provider's guidance — if Anthropic says "retry after 5 seconds", we wait 5 seconds, not our own estimate.
 
 If no `retry_after_ms` is provided, the exponential backoff kicks in.
 
@@ -135,8 +138,57 @@ with an error message naming the wait ("Rate limited: the server asked to wait 3
 than the 60.0s allowed by max_retry_after; not retried") and a `warn!` saying why; no
 `ProviderRetry` is emitted for it. A wait equal to the maximum is retried, and so are errors that
 name no wait. The setting only decides whether to give up at once: every wait the loop does make
-is still capped at `max_delay_ms` (30 s by default). Off by default. Also
+is still capped at `max_delay_ms` (30 s by default), unless a rate limit window is set. Off by
+default. Also
 `SubAgentTool::with_max_retry_after` and the `AgentLoopConfig::max_retry_after` field.
+
+## A separate budget for rate limits
+
+By default rate limits and network errors share `max_retries`, and they want opposite things. A
+rate limit is waited out: the right budget is time, sized by what the server asks. A network error
+can cost a whole stalled request each time: the right budget is a small count. Raising
+`max_retries` for the first makes the second worse. To separate them, give rate limits a time
+window:
+
+```rust
+let agent = Agent::from_config(config)
+    .with_rate_limit_window(Duration::from_secs(300));
+```
+
+With a window set, for each turn:
+
+- Rate limits — every error classified `RateLimited`, see [What gets retried](#what-gets-retried)
+  — are retried for up to the window, measured from the turn's first one. They do not use up
+  `max_retries`, which then counts network errors only; `RetryConfig::none()` still waits out
+  rate limits.
+- A wait the server names is made in full, not capped at `max_delay_ms`, when it fits what is left
+  of the window. One that does not fit ends the turn at once as `StopReason::Error` ("Rate
+  limited: the server asked to wait 120.0s, longer than the 45.0s left of the 300.0s allowed by
+  rate_limit_window; not retried").
+- A rate limit that names no wait backs off by `initial_delay_ms`, `backoff_multiplier` and
+  `max_delay_ms`, counted over the turn's rate limits and at least 100 ms, cut to what is left of
+  the window. When the window is used up the turn fails ("Rate limited: still rate limited after
+  9 attempts and the 300.0s allowed by rate_limit_window (the provider's reason, if it gave one,
+  is in the log)"). A wait of zero is treated as no wait named; without a window it is retried at
+  once.
+- A wait is made as the server names it, however short: the 100 ms floor is only for a rate limit
+  that names none.
+- `max_retry_after` still judges each wait first, so the two can bound one wait and the total
+  separately.
+- There is no fixed total of attempts, so do not show `max_attempts` as one. A `ProviderRetry`
+  for a rate limit reports `attempt + 1`, and one for a network error the attempts made plus the
+  network retries still allowed; the figure can go down as well as up within a turn. The message
+  closing a rate-limited attempt reads `attempt N failed and will be retried: …`, with no "of M".
+- The log line is `Provider rate limit (attempt N, within rate_limit_window), retrying in …`.
+
+The window starts when the turn's first rate limit is seen, and the time the requests themselves
+take counts toward it: a window of exactly twice the wait a server names has room for one such
+wait, not two. It is per turn, so a long run can wait that long more than once.
+`ExecutionLimits` are checked between turns, so a turn waiting out a rate limit can outrun
+`max_duration` by the window plus the time its requests take. A window of zero never retries a
+rate limit. The window covers the loop's model requests; `LlmCompaction`'s summary requests and
+the decision backends keep their own retry rule. Off by default. Also
+`SubAgentTool::with_rate_limit_window` and the `AgentLoopConfig::rate_limit_window` field.
 
 ## Observability
 
@@ -146,7 +198,8 @@ Each retried attempt is visible on the event stream. If the attempt opened a
 message, it is closed with a `MessageEnd` carrying `StopReason::Error` and an
 `error_message` of the form `attempt N of M failed and will be retried: …`;
 then `AgentEvent::ProviderRetry { attempt, max_attempts, error, delay_ms }`
-follows (`attempt` is 1-based, `max_attempts` is `max_retries + 1`). An attempt
+follows (`attempt` is 1-based, `max_attempts` is `max_retries + 1`; both differ under a
+[rate limit window](#a-separate-budget-for-rate-limits)). An attempt
 that failed before streaming anything gets only the `ProviderRetry`. The final
 failure is never followed by `ProviderRetry`, and only the successful answer
 (or the final error) enters history. See
@@ -274,7 +327,7 @@ tracing_subscriber::fmt()
 
 ## Design notes
 
-- **Retry lives in the agent loop**, not inside individual providers. One config controls all retry behavior.
+- **Retry lives in the agent loop**, not inside individual providers. `RetryConfig` plus two opt-in loop settings (`max_retry_after`, `rate_limit_window`) control all of it.
 - **Jitter** prevents thundering herd: when many agents hit a rate limit simultaneously, jitter spreads their retries so they don't all retry at the same instant.
 - **Cancellation is respected**: cancelling during a retry's backoff ends the turn at once, with no further request. The turn's message carries `StopReason::Aborted`, and `on_error` is not called.
 - **No retry on API errors**: a malformed request will fail the same way every time. Retrying wastes time and tokens.

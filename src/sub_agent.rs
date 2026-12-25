@@ -74,6 +74,7 @@ pub struct SubAgentTool {
     tool_execution: ToolExecutionStrategy,
     retry_config: crate::retry::RetryConfig,
     max_retry_after: Option<std::time::Duration>,
+    rate_limit_window: Option<std::time::Duration>,
     execution_limits: ExecutionLimits,
     shared_state: Option<SharedState>,
     context_config: Option<crate::context::ContextConfig>,
@@ -128,6 +129,7 @@ impl SubAgentTool {
             tool_execution: ToolExecutionStrategy::default(),
             retry_config: crate::retry::RetryConfig::default(),
             max_retry_after: None,
+            rate_limit_window: None,
             execution_limits: default_execution_limits(),
             shared_state: None,
             context_config: None,
@@ -414,11 +416,20 @@ impl SubAgentTool {
     /// The longest server-requested wait (a rate limit's `Retry-After`) the
     /// sub-agent's runs retry after; a longer one ends the turn at once as
     /// an error naming the wait. It only decides whether to give up at once:
-    /// every wait still made is capped at `max_delay_ms` (30 s by default).
+    /// every wait still made is capped at `max_delay_ms` (30 s by default;
+    /// not under [`with_rate_limit_window`](Self::with_rate_limit_window)).
     /// Off by default. Mirrors
     /// [`Agent::with_max_retry_after`](crate::Agent::with_max_retry_after).
     pub fn with_max_retry_after(mut self, max: std::time::Duration) -> Self {
         self.max_retry_after = Some(max);
+        self
+    }
+
+    /// A time budget for the sub-agent's rate limits, separate from its
+    /// `max_retries`. Off by default. Mirrors
+    /// [`Agent::with_rate_limit_window`](crate::Agent::with_rate_limit_window).
+    pub fn with_rate_limit_window(mut self, window: std::time::Duration) -> Self {
+        self.rate_limit_window = Some(window);
         self
     }
 
@@ -663,6 +674,7 @@ impl AgentTool for SubAgentTool {
         config.tool_execution = self.tool_execution.clone();
         config.retry_config = self.retry_config.clone();
         config.max_retry_after = self.max_retry_after;
+        config.rate_limit_window = self.rate_limit_window;
         config.input_filters = self.input_filters.clone();
         config.tool_middleware = tool_middleware;
         config.turn_delay = self.turn_delay;
