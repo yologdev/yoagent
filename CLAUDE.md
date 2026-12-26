@@ -107,7 +107,7 @@ Bedrock is the one non-SSE provider: ConverseStream answers with binary `applica
 
 ### Workers bindings (`integrations/yoagent-workers/`, separate crate)
 
-Cloudflare Workers bindings (`env.AI` → Clef `AiBackend`), wasm32-only, published as `yoagent-workers`. Details: `integrations/yoagent-workers/CLAUDE.md`.
+Cloudflare Workers bindings (`env.AI` → Clef `AiBackend`; a JavaScript object as a plugin, `plugin::connect`), wasm32-only, published as `yoagent-workers`. Details: `integrations/yoagent-workers/CLAUDE.md`.
 
 ### rutis bridge (`integrations/yoagent-rutis/`, separate crate)
 
@@ -115,7 +115,7 @@ yoagent agents extended at runtime by rutis plugins (Rust, TypeScript, Python, G
 
 ### Plugins (`integrations/yoagent-plugins/`, separate crate, unreleased)
 
-An `Extension` whose hooks run outside the agent's process (a child process today), over a small request/reply protocol (`PROTOCOL.md` there, version 1) with Node and Python SDKs and a conformance suite. It is to replace the rutis bridge. yoagent's core must never depend on it. Details: `integrations/yoagent-plugins/CLAUDE.md`.
+An `Extension` whose hooks run outside the agent's process (a child process; in a Worker a JavaScript object, through `yoagent-workers`), over a small request/reply protocol (`PROTOCOL.md` there, version 1) with Node and Python SDKs and a conformance suite. It is to replace the rutis bridge. yoagent's core must never depend on it. Details: `integrations/yoagent-plugins/CLAUDE.md`.
 
 ### Frontend (moved)
 

@@ -333,10 +333,41 @@ The host starts the plugin as a process and owns its standard streams.
   `{"jsonrpc": "2.0", "id", "error"}`, a notification the request without
   `id`. A reply whose `id` the host is not waiting for is ignored.
 
-### Object, and HTTP
+### Object
 
-Not specified yet. They will be added to this document with the code that
-implements them, without changing anything above.
+Where host and plugin share a JavaScript runtime, or one can call the other
+as an object (Cloudflare Workers: an object in the same Worker, a service
+binding, a Durable Object stub, a Worker loaded at run time), the plugin is
+an object with one function:
+
+```
+send(message) -> reply, or a promise of it
+```
+
+- **Messages** are the ones above as plain objects, without `jsonrpc`:
+  a request `{id, method, params}`, a notification `{method, params}`.
+  Everything in them is JSON data, so a message survives being copied to
+  another Worker.
+- **A request** resolves to its reply: `{id, result}` or `{id, error}`,
+  with the request's `id`. Anything else (another id, no object, a throw, a
+  rejected promise) is a failed request. A throw is not a way to answer an
+  error: across Workers only its message arrives.
+- **A notification** (`cancel`, `event`) is sent the same way. What `send`
+  returns for it is ignored, and so is a failure.
+- **Ids.** The host's request ids are integers, unique for the object's
+  life.
+- **Overlap.** The host calls `send` again while earlier calls are still
+  waiting. `cancel` names a request whose `send` has not resolved; the
+  plugin SHOULD then resolve it soon, with any reply.
+- **From the plugin.** In version 1 the plugin sends nothing on its own:
+  it logs with its runtime's own console. (A `log` notification needs a
+  way back to the host, which arrives with host functions.)
+- **Closing.** There is none: the host stops calling.
+
+### HTTP
+
+Not specified yet. It will be added to this document with the code that
+implements it, without changing anything above.
 
 ## Versions
 

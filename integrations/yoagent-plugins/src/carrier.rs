@@ -14,9 +14,14 @@ use yoagent::rt::{MaybeSend, MaybeSync};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CarrierError {
-    /// The plugin is gone (its process ended, its connection closed). Says
-    /// why.
+    /// The plugin is gone for good (its process ended, its connection
+    /// closed). Says why. Every later request fails the same way, and
+    /// [`Carrier::closed`] says so too.
     Closed(String),
+    /// This request did not get through, or what came back is not a reply;
+    /// the plugin may still be there (a call to another Worker that failed,
+    /// an HTTP error). Says why.
+    Failed(String),
     /// The plugin answered with an error.
     Plugin {
         /// The protocol's error code.
@@ -30,6 +35,7 @@ impl std::fmt::Display for CarrierError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Closed(why) => write!(f, "the plugin is gone ({why})"),
+            Self::Failed(why) => write!(f, "the request failed ({why})"),
             Self::Plugin { message, .. } => {
                 write!(f, "the plugin answered with an error: {message}")
             }
@@ -57,6 +63,11 @@ pub trait Carrier: MaybeSend + MaybeSync {
     /// The caller gives up by dropping the returned future (its time ran
     /// out, or the run was cancelled). A carrier should then tell the plugin
     /// (the protocol's `cancel`) and must ignore a reply that still comes.
+    /// `Drop` cannot wait: the `cancel` goes out from a queue or a spawned
+    /// task. The future may also be dropped before it was ever polled, in
+    /// which case nothing was sent and nothing is cancelled.
+    ///
+    /// Requests overlap: several may be waiting at once.
     async fn request(&self, method: &str, params: Value) -> Result<Value, CarrierError>;
 
     /// Send a notification. Nothing waits on it and a failure to deliver is

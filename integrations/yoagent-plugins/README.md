@@ -99,7 +99,10 @@ wasm32.
 
 ## SDKs
 
-- Node: [`sdk/node/yoagent-plugin.mjs`](sdk/node/yoagent-plugin.mjs)
+- JavaScript: [`sdk/node/yoagent-plugin.mjs`](sdk/node/yoagent-plugin.mjs). `definePlugin` runs a
+  Node process as a plugin; `createPlugin` makes the same plugin as an object
+  (`send(message)`), for a Cloudflare Worker through
+  [`yoagent-workers`](../yoagent-workers).
 - Python: [`sdk/python/yoagent_plugin.py`](sdk/python/yoagent_plugin.py)
 
 Both are single files with no dependencies. Another language implements

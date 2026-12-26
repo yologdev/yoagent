@@ -84,7 +84,7 @@ impl Hook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PluginError {
-    /// Its process could not be started.
+    /// It could not be started: its process, or whatever else carries it.
     Spawn(String),
     /// It gave no answer to `initialize`: it is gone, or took too long.
     NoAnswer(String),

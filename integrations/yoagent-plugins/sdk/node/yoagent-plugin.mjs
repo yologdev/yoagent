@@ -1,5 +1,6 @@
-// yoagent plugin SDK for Node: the protocol in PROTOCOL.md, over the
-// child-process carrier.
+// yoagent plugin SDK for JavaScript: the protocol in PROTOCOL.md.
+//
+// As a child process (Node, Bun):
 //
 //   import { definePlugin } from "./yoagent-plugin.mjs";
 //   definePlugin({
@@ -8,9 +9,16 @@
 //     tools: [{ name, description, parameters, execute: (args, ctx) => "text" }],
 //   });
 //
+// As an object (a Cloudflare Worker, or anything that calls `send`):
+//
+//   import { createPlugin } from "./yoagent-plugin.mjs";
+//   const plugin = createPlugin({ name: "policy", hooks: { ... } });
+//   // plugin.send(message) resolves to the reply
+//
 // Hook parameters and answers are the protocol's own JSON (snake_case).
-// Standard output is the protocol's: log with `log(...)` or to standard
-// error, never with console.log.
+// In a child process standard output is the protocol's: log with `log(...)`
+// or to standard error, never with console.log. This file uses nothing of
+// Node outside `definePlugin`.
 
 export const PROTOCOL = 1;
 
@@ -31,16 +39,21 @@ class ProtocolError extends Error {
   }
 }
 
-function send(message) {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
-}
+// Where a message of the plugin's own goes: set by `definePlugin` (the
+// host, over standard output). An object plugin has no way to the host.
+let toHost = null;
 
 /**
- * Log through the host. `level` is "error", "warn", "info" or "debug";
- * `runId` and `source` say what the line is about, when known.
+ * Log. In a child process the line goes through the host; `level` is
+ * "error", "warn", "info" or "debug", and `runId` and `source` say what the
+ * line is about, when known. As an object, it goes to the console.
  */
 export function log(message, level = "info", { runId, source } = {}) {
-  send({ method: "log", params: { level, message: String(message), run_id: runId, source } });
+  if (toHost) {
+    toHost({ method: "log", params: { level, message: String(message), run_id: runId, source } });
+  } else {
+    (console[level] ?? console.log).call(console, String(message));
+  }
 }
 
 function toolResult(value) {
@@ -57,7 +70,9 @@ function describe({ name, description = "", parameters, source }) {
 }
 
 /**
- * Run this process as a plugin.
+ * A plugin as an object: `send(message)` takes one protocol message and
+ * resolves to its reply (nothing, for a notification). The definition is
+ * the same in both forms:
  *
  * - `tools`: `{ name, description, parameters, source?, execute(args, ctx) }`.
  *   `execute` returns a string, or `{ content, details?, is_error? }`.
@@ -72,7 +87,7 @@ function describe({ name, description = "", parameters, source }) {
  *   `onRunEnd(params)`.
  * - `events`: the event types to receive (all, when left out).
  */
-export function definePlugin({
+export function createPlugin({
   name,
   version,
   tools = [],
@@ -146,13 +161,8 @@ export function definePlugin({
     }
   }
 
-  async function receive(line) {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return;
-    }
+  /** One message in; its reply out, or nothing. Never throws. */
+  async function send(message) {
     if (message === null || typeof message !== "object" || Array.isArray(message)) return;
     const { id, method } = message;
     const isRequest = typeof id === "number" || typeof id === "string";
@@ -160,7 +170,7 @@ export function definePlugin({
       // With a `result` or an `error` it is a reply (to a request of this
       // plugin's own), not a broken request.
       if (isRequest && !("result" in message) && !("error" in message)) {
-        send({ id, error: { code: -32600, message: "a request has a method" } });
+        return { id, error: { code: -32600, message: "a request has a method" } };
       }
       return;
     }
@@ -180,13 +190,35 @@ export function definePlugin({
     running.set(id, abort);
     try {
       const result = await handle(method, params, abort.signal);
-      send({ id, result });
+      return { id, result };
     } catch (error) {
       const code = error instanceof ProtocolError ? error.code : -32000;
-      send({ id, error: { code, message: String(error?.message ?? error) } });
+      return { id, error: { code, message: String(error?.message ?? error) } };
     } finally {
       running.delete(id);
     }
+  }
+
+  return { send };
+}
+
+/**
+ * Run this process as a plugin: `createPlugin` behind standard input and
+ * output, one JSON message per line.
+ */
+export function definePlugin(definition) {
+  const plugin = createPlugin(definition);
+  const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  toHost = write;
+  async function receive(line) {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const reply = await plugin.send(message);
+    if (reply) write(reply);
   }
 
   // Lines end at "\n" and nowhere else: U+2028 and U+2029 are legal inside

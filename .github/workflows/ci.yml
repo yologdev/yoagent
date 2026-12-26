@@ -46,7 +46,8 @@ jobs:
           core='^(src/|Cargo\.toml$|Cargo\.lock$|\.cargo/|\.github/)'
           touches() { printf '%s\n' "$changed" | grep -Eq "$1"; }
           out() { if touches "$2"; then echo "$1=true"; else echo "$1=false"; fi >> "$GITHUB_OUTPUT"; }
-          out workers "$core|^integrations/yoagent-workers/"
+          # The Workers crate builds against the plugins crate too.
+          out workers "$core|^integrations/yoagent-workers/|^integrations/yoagent-plugins/"
           out rutis "$core|^integrations/yoagent-rutis/"
           out plugins "$core|^integrations/yoagent-plugins/"
           cat "$GITHUB_OUTPUT"
@@ -273,6 +274,9 @@ jobs:
         run: |
           cargo run --example conformance -- node conformance/plugins/conformance.mjs
           cargo run --example conformance -- python3 conformance/plugins/conformance.py
+      # The JavaScript SDK as an object (the protocol's "Object" carrier).
+      - name: JavaScript SDK as an object
+        run: node --test integrations/yoagent-plugins/sdk/node/object.test.mjs
 
   # Built-in tools shell out to unix commands, so Windows only checks compilation.
   windows-check:
