@@ -1,0 +1,314 @@
+{
+  "protocol": 1,
+  "initialize": {
+    "protocol": 1,
+    "host": {"name": "conformance", "version": "1"}
+  },
+  "cases": [
+    {
+      "name": "initialize says what the plugin is",
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 1, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}}}},
+        {"expect": {"id": 1, "error": {"$absent": true}, "result": {
+          "protocol": 1,
+          "name": "conformance",
+          "hooks": ["run", "input", "before_model", "before_tool", "after_tool", "stop", "event"],
+          "tools": [
+            {"name": "echo", "description": {"$any": "string"}, "parameters": {"$any": "object"}},
+            {"name": "fail"}, {"name": "refuse"}, {"name": "wait"}, {"name": "seen"}
+          ],
+          "filters_tool_output": true
+        }}}
+      ]
+    },
+    {
+      "name": "a newer host is answered with the version the plugin speaks",
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 1, "method": "initialize", "params": {"protocol": 99, "host": {"name": "conformance", "version": "1"}}}},
+        {"expect": {"id": 1, "result": {"protocol": 1}}}
+      ]
+    },
+    {
+      "name": "members the plugin does not know are ignored",
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 1, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1", "later": true}, "tools_only": false, "host_functions": [], "added_later": {"x": 1}}, "added_later": 1}},
+        {"expect": {"id": 1, "result": {"protocol": 1}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello", "added_later": [1, 2]}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
+      "name": "an unknown method is answered -32601",
+      "steps": [
+        {"send": {"id": 1, "method": "added/later", "params": {}}},
+        {"expect": {"id": 1, "result": {"$absent": true}, "error": {"code": -32601, "message": {"$any": "string"}}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
+      "name": "an unknown notification is ignored",
+      "steps": [
+        {"send": {"method": "added/later", "params": {"x": 1}}},
+        {"send": {"method": "cancel", "params": {"id": 12345}}},
+        {"send": {"id": 1, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 1, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
+      "name": "a line that is not a message is skipped",
+      "steps": [
+        {"send_line": "this is not JSON"},
+        {"send_line": ""},
+        {"send_line": "[1, 2, 3]"},
+        {"send": {"id": 1, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 1, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
+      "name": "input passes or rejects",
+      "steps": [
+        {"send": {"id": 1, "method": "input", "params": {"run_id": "r1", "text": "a fine request"}}},
+        {"expect": {"id": 1, "result": {"decision": "pass"}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "please reject this"}}},
+        {"expect": {"id": 2, "result": {"decision": "reject", "reason": "rejected"}}}
+      ]
+    },
+    {
+      "name": "before_model adds a note",
+      "steps": [
+        {"send": {"id": 1, "method": "before_model", "params": {"run_id": "r1", "model": "m1", "system_prompt": "be brief", "tools": ["echo"], "user_request": {"text": "hi", "latest": "hi", "source": "conversation", "run_prompts": []}}}},
+        {"expect": {"id": 1, "result": {"decision": "note", "text": "model:m1"}}},
+        {"send": {"id": 2, "method": "before_model", "params": {"run_id": "r1", "model": "m2", "system_prompt": "", "tools": [], "user_request": null, "messages": null}}},
+        {"expect": {"id": 2, "result": {"decision": "note", "text": "model:m2"}}}
+      ]
+    },
+    {
+      "name": "before_tool allows, denies and rewrites",
+      "steps": [
+        {"send": {"id": 1, "method": "before_tool", "params": {"run_id": "r1", "call": {"id": "c1", "name": "read_file", "arguments": {"path": "a.txt"}}, "user_request": null, "latest_user_text": null}}},
+        {"expect": {"id": 1, "result": {"decision": "allow"}}},
+        {"send": {"id": 2, "method": "before_tool", "params": {"run_id": "r1", "call": {"id": "c2", "name": "bash", "arguments": {"deny": true}}, "latest_user_text": "do it"}}},
+        {"expect": {"id": 2, "result": {"decision": "deny", "reason": "denied"}}},
+        {"send": {"id": 3, "method": "before_tool", "params": {"run_id": "r1", "call": {"id": "c3", "name": "bash", "arguments": {"rewrite": true}}}}},
+        {"expect": {"id": 3, "result": {"decision": "modify", "arguments": {"rewritten": true}}}}
+      ]
+    },
+    {
+      "name": "a hook that throws answers an error and the plugin lives on",
+      "steps": [
+        {"send": {"id": 1, "method": "before_tool", "params": {"run_id": "r1", "call": {"id": "c1", "name": "bash", "arguments": {"throw": true}}}}},
+        {"expect": {"id": 1, "result": {"$absent": true}, "error": {"code": -32000, "message": {"$any": "string"}}}},
+        {"send": {"id": 2, "method": "before_tool", "params": {"run_id": "r1", "call": {"id": "c2", "name": "bash", "arguments": {}}}}},
+        {"expect": {"id": 2, "result": {"decision": "allow"}}}
+      ]
+    },
+    {
+      "name": "after_tool keeps, replaces, and passes unknown blocks on",
+      "steps": [
+        {"send": {"id": 1, "method": "after_tool", "params": {"run_id": "r1", "call": {"id": "c1", "name": "bash", "arguments": {}}, "output": {"content": [{"type": "text", "text": "nothing to hide"}], "is_error": false, "details": null}}}},
+        {"expect": {"id": 1, "result": {"content": {"$absent": true}, "is_error": {"$absent": true}}}},
+        {"send": {"id": 2, "method": "after_tool", "params": {"run_id": "r1", "call": {"id": "c2", "name": "bash", "arguments": {}}, "output": {"content": [{"type": "text", "text": "the secret is 42"}, {"type": "added_later", "payload": {"k": "secret"}}, {"type": "image", "data": "aGk=", "mimeType": "image/png"}], "is_error": false}}}},
+        {"expect": {"id": 2, "result": {"content": {"$exactly": [
+          {"type": "text", "text": "the [redacted] is 42"},
+          {"type": "added_later", "payload": {"k": "secret"}},
+          {"type": "image", "data": "aGk=", "mimeType": "image/png"}
+        ]}}}}
+      ]
+    },
+    {
+      "name": "stop accepts or continues",
+      "steps": [
+        {"send": {"id": 1, "method": "stop", "params": {"run_id": "r1", "answer": "this is unfinished", "stop_reason": "stop", "continues": 0}}},
+        {"expect": {"id": 1, "result": {"decision": "continue", "text": "finish"}}},
+        {"send": {"id": 2, "method": "stop", "params": {"run_id": "r1", "answer": "this is unfinished", "stop_reason": "stop", "continues": 1}}},
+        {"expect": {"id": 2, "result": {"decision": "accept"}}},
+        {"send": {"id": 3, "method": "stop", "params": {"run_id": "r1", "answer": "all done", "stop_reason": "length", "continues": 0, "messages": null}}},
+        {"expect": {"id": 3, "result": {"decision": "accept"}}}
+      ]
+    },
+    {
+      "name": "a tool answers with content",
+      "steps": [
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "echo", "arguments": {"text": "hello"}}}}},
+        {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "hello"}]}, "is_error": {"$absent": true}}}}
+      ]
+    },
+    {
+      "name": "a tool refuses, throws, or does not exist",
+      "steps": [
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "refuse", "arguments": {}}}}},
+        {"expect": {"id": 1, "result": {"content": [{"type": "text", "text": "refused"}], "is_error": true}}},
+        {"send": {"id": 2, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c2", "name": "fail", "arguments": {}}}}},
+        {"expect": {"id": 2, "result": {"$absent": true}, "error": {"code": -32000}}},
+        {"send": {"id": 3, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c3", "name": "no_such_tool", "arguments": {}}}}},
+        {"expect": {"id": 3, "result": {"$absent": true}, "error": {"code": -32602, "message": {"$any": "string"}}}},
+        {"send": {"id": 4, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c4", "name": "echo", "arguments": {"text": "still here"}}}}},
+        {"expect": {"id": 4, "result": {"content": [{"type": "text", "text": "still here"}]}}}
+      ]
+    },
+    {
+      "name": "runs start and end, and a run may get its own tools",
+      "steps": [
+        {"send": {"id": 1, "method": "run/start", "params": {"run_id": "r1", "label": null, "depth": 0, "parent_run_id": null, "delegated_by": null, "inherited": false}}},
+        {"expect": {"id": 1, "result": {"tools": {"$absent": true}}}},
+        {"send": {"id": 2, "method": "run/start", "params": {"run_id": "r2", "label": "tools", "depth": 1, "parent_run_id": "r1", "delegated_by": "c1", "inherited": true}}},
+        {"expect": {"id": 2, "result": {"tools": [{"name": "per_run", "description": {"$any": "string"}}]}}},
+        {"send": {"id": 3, "method": "tool/call", "params": {"run_id": "r2", "call": {"id": "c2", "name": "per_run", "arguments": {}}}}},
+        {"expect": {"id": 3, "result": {"content": [{"type": "text", "text": "per run"}]}}},
+        {"send": {"id": 4, "method": "run/end", "params": {"run_id": "r2", "outcome": "completed", "reason": null}}},
+        {"expect": {"id": 4, "result": {"$any": "object"}}},
+        {"send": {"id": 5, "method": "run/end", "params": {"run_id": "r1", "outcome": "added_later", "reason": "an outcome from a later host"}}},
+        {"expect": {"id": 5, "result": {"$any": "object"}}},
+        {"send": {"id": 6, "method": "tool/call", "params": {"run_id": "r3", "call": {"id": "c3", "name": "seen", "arguments": {}}}}},
+        {"expect": {"id": 6, "result": {"details": {"runs_started": 2, "runs_ended": 2}}}}
+      ]
+    },
+    {
+      "name": "events arrive and none is answered",
+      "steps": [
+        {"send": {"method": "event", "params": {"run_id": "r1", "event": {"type": "agentStart"}}}},
+        {"send": {"method": "event", "params": {"run_id": "r1", "event": {"type": "added_later", "x": 1}}}},
+        {"send": {"method": "event", "params": {"run_id": "r1", "event": {"type": "agentEnd"}}}},
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "seen", "arguments": {"wait_for_events": 3}}}}},
+        {"expect": {"id": 1, "result": {"details": {"events": 3}}}}
+      ]
+    },
+    {
+      "name": "an older host is refused",
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 1, "method": "initialize", "params": {"protocol": 0, "host": {"name": "conformance", "version": "1"}}}},
+        {"expect": {"id": 1, "result": {"$absent": true}, "error": {"code": {"$any": "number"}, "message": {"$any": "string"}}}}
+      ]
+    },
+    {
+      "name": "a tools-only host still gets the plugin's tools",
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 1, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}, "tools_only": true}}},
+        {"expect": {"id": 1, "result": {"protocol": 1, "tools": [{"name": "echo"}]}}},
+        {"send": {"id": 2, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "echo", "arguments": {"text": "hi"}}}}},
+        {"expect": {"id": 2, "result": {"content": {"$exactly": [{"type": "text", "text": "hi"}]}}}}
+      ]
+    },
+    {
+      "name": "a request without a method is answered -32600",
+      "steps": [
+        {"send": {"id": 1, "params": {}}},
+        {"expect": {"id": 1, "result": {"$absent": true}, "error": {"code": -32600}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
+      "name": "a reply is never answered",
+      "steps": [
+        {"send": {"id": 7, "error": {"code": -32601, "message": "unknown method"}}},
+        {"send": {"id": 8, "result": {}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
+      "name": "only a line feed ends a message",
+      "steps": [
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "echo", "arguments": {"text": "café 你好 🚀 a b c\u0085d"}}}}},
+        {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "café 你好 🚀 a b c\u0085d"}]}}}},
+        {"send_line": "{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"input\", \"params\": {\"run_id\": \"r1\", \"text\": \"hello\"}}\r"},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}},
+        {"send_line": "{\"jsonrpc\": \"2.0\",\r \"id\": 3, \"method\": \"input\",\r\"params\": {\"run_id\": \"r1\", \"text\": \"hello\"}}"},
+        {"expect": {"id": 3, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
+      "name": "a run may be given no tools at all",
+      "steps": [
+        {"send": {"id": 1, "method": "run/start", "params": {"run_id": "r1", "label": "none", "depth": 0, "inherited": false}}},
+        {"expect": {"id": 1, "result": {"tools": {"$exactly": []}}}},
+        {"send": {"id": 2, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "echo", "arguments": {"text": "hi"}}}}},
+        {"expect": {"id": 2, "result": {"$absent": true}, "error": {"code": -32602}}},
+        {"send": {"id": 3, "method": "tool/call", "params": {"run_id": "r2", "call": {"id": "c2", "name": "echo", "arguments": {"text": "hi"}}}}},
+        {"expect": {"id": 3, "result": {"content": {"$exactly": [{"type": "text", "text": "hi"}]}}}}
+      ]
+    },
+    {
+      "name": "requests overlap, and a cancel reaches the one it names",
+      "requires": ["concurrent"],
+      "steps": [
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "wait", "arguments": {}}}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}},
+        {"send": {"id": 3, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c2", "name": "wait", "arguments": {}}}}},
+        {"send": {"method": "cancel", "params": {"id": 1}}},
+        {"send": {"id": 4, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c3", "name": "seen", "arguments": {"wait_for_cancelled": 1}}}}},
+        {"expect": {"id": 4, "result": {"details": {"cancelled": 1}}}},
+        {"send": {"method": "cancel", "params": {"id": 3}}},
+        {"send": {"id": 5, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c4", "name": "seen", "arguments": {"wait_for_cancelled": 2}}}}},
+        {"expect": {"id": 5, "result": {"details": {"cancelled": 2}}}}
+      ]
+    },
+    {
+      "name": "the plugin exits when its input closes",
+      "steps": [
+        {"send": {"id": 1, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 1, "result": {"decision": "pass"}}},
+        {"close": true}
+      ]
+    },
+    {
+      "name": "the plugin exits when its input closes while a request waits",
+      "requires": ["concurrent"],
+      "steps": [
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "wait", "arguments": {}}}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}},
+        {"close": true}
+      ]
+    },
+    {
+      "name": "a tool calls a host function and gets its result",
+      "requires": ["host_functions"],
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 0, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}, "host_functions": ["echo"]}}},
+        {"expect": {"id": 0, "result": {"protocol": 1}}},
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "ask_host", "arguments": {"text": "hello"}}}}},
+        {"expect_request": {"method": "host/call", "id": {"$any": "string"}, "params": {"name": "echo", "arguments": {"text": "hello"}, "during": 1, "run_id": "r1"}}},
+        {"send": {"id": "$request", "result": {"text": "HELLO"}}},
+        {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "HELLO"}]}}}}
+      ]
+    },
+    {
+      "name": "a host function's error is the plugin's to handle",
+      "requires": ["host_functions"],
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 0, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}, "host_functions": ["echo"]}}},
+        {"expect": {"id": 0, "result": {"protocol": 1}}},
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "ask_host", "arguments": {"text": "hello"}}}}},
+        {"expect_request": {"method": "host/call", "id": {"$any": "string"}, "params": {"name": "echo", "arguments": {"text": "hello"}, "during": 1, "run_id": "r1"}}},
+        {"send": {"id": "$request", "error": {"code": -32000, "message": "nobody is there"}}},
+        {"expect": {"id": 1, "result": {"is_error": true, "content": {"$exactly": [{"type": "text", "text": "-32000: nobody is there"}]}}}}
+      ]
+    },
+    {
+      "name": "other requests are answered while a host call is open",
+      "requires": ["host_functions", "concurrent"],
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 0, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}, "host_functions": ["echo"]}}},
+        {"expect": {"id": 0, "result": {"protocol": 1}}},
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "ask_host", "arguments": {"text": "hello"}}}}},
+        {"expect_request": {"method": "host/call", "id": {"$any": "string"}, "params": {"name": "echo", "arguments": {"text": "hello"}, "during": 1, "run_id": "r1"}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}},
+        {"send": {"id": "$request", "result": {"text": "LATER"}}},
+        {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "LATER"}]}}}}
+      ]
+    }
+  ]
+}
