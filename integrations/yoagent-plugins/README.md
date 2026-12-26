@@ -44,6 +44,20 @@ let policy = Plugin::spawn(command).await?.required();
 let agent = Agent::from_config(ModelConfig::mock()).with_extension(policy);
 ```
 
+A plugin process is killed when its last handle is dropped. To let it finish
+first, close it: its input ends, it gets the time given, and is killed only
+if it has not gone by then.
+
+```rust,ignore
+policy.close(std::time::Duration::from_secs(5)).await;
+```
+
+`plugin.exited()` says why a plugin is gone: how its process exited and the
+last lines it wrote to standard error. A command that starts other
+processes (`npx`, a shell wrapper) can be given a process group of its own,
+which is killed with it: `PluginOptions::new().own_process_group(true)`
+(Unix).
+
 One plugin is one extension. How several plugins combine, in which order
 they run, and what a failure means are the loop's own rules for extensions.
 

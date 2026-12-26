@@ -89,4 +89,10 @@ pub trait Carrier: MaybeSend + MaybeSync {
     fn closed(&self) -> Option<String> {
         None
     }
+
+    /// End the plugin: tell it to stop in the carrier's own way, wait at
+    /// most `grace` for it to go, then stop it by force. Requests still
+    /// waiting fail. The default does nothing, for a carrier that owns
+    /// nothing to end (an object, a URL).
+    async fn close(&self, _grace: std::time::Duration) {}
 }

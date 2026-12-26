@@ -372,6 +372,7 @@ impl PluginInfo {
 pub struct PluginOptions {
     tools_only: bool,
     initialize_timeout: Duration,
+    pub(crate) own_process_group: bool,
 }
 
 impl Default for PluginOptions {
@@ -379,6 +380,7 @@ impl Default for PluginOptions {
         Self {
             tools_only: false,
             initialize_timeout: Duration::from_secs(30),
+            own_process_group: false,
         }
     }
 }
@@ -394,6 +396,19 @@ impl PluginOptions {
     /// trusts to offer tools but not to judge or change the run.
     pub fn tools_only(mut self) -> Self {
         self.tools_only = true;
+        self
+    }
+
+    /// Start a plugin process ([`Plugin::spawn_with`]) as the leader of a
+    /// process group of its own, and kill the whole group when the plugin
+    /// is closed or dropped. For a command that starts others: a launcher
+    /// (`npx`, a shell script) whose real plugin would otherwise live on.
+    /// Unix only; ignored elsewhere and by other carriers.
+    ///
+    /// Off by default: the plugin stays in the host's group (a terminal's
+    /// Ctrl+C reaches it), and only the command itself is killed.
+    pub fn own_process_group(mut self, yes: bool) -> Self {
+        self.own_process_group = yes;
         self
     }
 
@@ -544,9 +559,20 @@ impl Plugin {
         &self.info
     }
 
-    /// Why the plugin is gone, if it is.
+    /// Why the plugin is gone, if it is: for a process, how it exited and
+    /// the last it wrote to its standard error.
     pub fn exited(&self) -> Option<String> {
         self.carrier.closed()
+    }
+
+    /// End the plugin now, for every clone of it. A plugin process is told
+    /// to exit (its input is closed), given `grace` to do so, and then
+    /// killed. Runs still using the plugin find it gone: its checks refuse.
+    ///
+    /// Without this, a plugin process is killed at once when the last clone
+    /// is dropped, with no time to finish anything.
+    pub async fn close(&self, grace: Duration) {
+        self.carrier.close(grace).await;
     }
 }
 

@@ -2,9 +2,11 @@
 //! input and output (`PROTOCOL.md`, "Child process").
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -23,7 +25,112 @@ pub const PLUGIN_STDERR_TARGET: &str = "yoagent_plugins::stderr";
 /// queued (a request that is never read times out).
 const MAX_QUEUED_EVENTS: usize = 1024;
 
+/// How long the carrier waits, once the plugin's output has ended, for the
+/// process to exit and its standard error to end, so that it can say how
+/// it went.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// How often a process is looked at while waiting for it to exit.
+const EXIT_POLL: Duration = Duration::from_millis(10);
+
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, CarrierError>>>;
+
+/// The last lines a plugin wrote to its standard error, at most
+/// [`StderrTail::MAX_BYTES`]: what a crash usually says about itself.
+#[derive(Default)]
+struct StderrTail {
+    lines: VecDeque<String>,
+    bytes: usize,
+    /// The stream has ended: nothing more will come.
+    done: bool,
+}
+
+impl StderrTail {
+    const MAX_BYTES: usize = 4096;
+
+    fn push(&mut self, line: String) {
+        self.bytes += line.len();
+        self.lines.push_back(line);
+        while self.bytes > Self::MAX_BYTES && self.lines.len() > 1 {
+            if let Some(old) = self.lines.pop_front() {
+                self.bytes -= old.len();
+            }
+        }
+    }
+
+    /// `; last stderr:` and the kept lines, or nothing.
+    fn suffix(&self) -> String {
+        let tail = self.lines.iter().cloned().collect::<Vec<_>>().join("\n");
+        if tail.trim().is_empty() {
+            String::new()
+        } else {
+            format!("; last stderr:\n{tail}")
+        }
+    }
+}
+
+/// The leader `pid` as `waitid` sees it without collecting it (`WNOWAIT`):
+/// `Some(true)` exited (a zombie, its pid still held), `Some(false)`
+/// running, `None` not ours (collected, or reaped unseen under an ignored
+/// SIGCHLD).
+#[cfg(unix)]
+fn leader_state(pid: u32) -> Option<bool> {
+    let pid = libc::id_t::try_from(pid).ok()?;
+    // SAFETY: `info` is a zeroed `siginfo_t` we own, written by `waitid`
+    // only; `WNOWAIT` leaves a zombie for its owner to collect, `WNOHANG`
+    // never blocks. `si_signo` stays 0 while the child runs (the struct
+    // was zeroed; some systems do not fill it then) and is SIGCHLD once
+    // it has exited.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let ok = libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) == 0;
+        ok.then_some(info.si_signo == libc::SIGCHLD)
+    }
+}
+
+/// Kill the process group `group` names (taken, so once), while its leader
+/// `child` is still ours: running, or exited and not yet collected. Only
+/// then is the id still that group's; a collected leader's id may belong to
+/// someone else by now, and the group is left alone.
+fn kill_group(group: &Mutex<Option<u32>>, child: &mut tokio::process::Child) {
+    let Some(group) = group.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        let ours = child.id().and_then(leader_state).is_some();
+        let Some(pgid) = libc::pid_t::try_from(group).ok().filter(|_| ours) else {
+            tracing::debug!(
+                "a plugin's command is no longer ours to signal; its process group is left alone"
+            );
+            return;
+        };
+        // SAFETY: `killpg` takes two integers and touches no memory of
+        // ours. The leader is ours and uncollected (just asked, with the
+        // child locked by the caller): the id is still its group's.
+        if unsafe { libc::killpg(pgid, libc::SIGKILL) } == -1 {
+            let e = std::io::Error::last_os_error();
+            // ESRCH: the group is already gone.
+            if e.raw_os_error() != Some(libc::ESRCH) {
+                tracing::debug!("killing a plugin's process group: {e}");
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (group, child);
+}
+
+/// What is written to the plugin's input.
+enum Out {
+    Line(String),
+    /// Close the input: how a plugin is told to exit.
+    End,
+}
 
 /// The next line of `reader`, without its line end: `None` at the end of the
 /// stream. Only `\n` ends a line, and bytes that are not UTF-8 are replaced
@@ -45,7 +152,7 @@ async fn next_line<R: AsyncRead + Unpin>(
 /// One plugin process: its standard input as a queue of lines, and the
 /// requests waiting for a reply.
 pub(crate) struct ProcessCarrier {
-    out: mpsc::UnboundedSender<String>,
+    out: mpsc::UnboundedSender<Out>,
     pending: Mutex<Pending>,
     next_id: AtomicU64,
     /// Lines handed to the writer and not yet written.
@@ -55,17 +162,39 @@ pub(crate) struct ProcessCarrier {
     /// Why the process is gone, once it is.
     closed: Mutex<Option<String>>,
     receiver: OnceLock<Arc<dyn FromPlugin>>,
+    stderr_tail: Arc<Mutex<StderrTail>>,
+    /// The process group to kill with the plugin, when it leads one of its
+    /// own. Taken by the one kill.
+    group: Mutex<Option<u32>>,
+    /// The host closed the plugin ([`Carrier::close`]).
+    closed_by_host: AtomicBool,
     /// Killed when the carrier is dropped.
-    _child: tokio::process::Child,
+    child: Mutex<tokio::process::Child>,
+}
+
+impl Drop for ProcessCarrier {
+    fn drop(&mut self) {
+        // The group first, while its leader is still ours; the leader
+        // itself goes with the child (`kill_on_drop`).
+        let child = self.child.get_mut().unwrap_or_else(|e| e.into_inner());
+        kill_group(&self.group, child);
+    }
 }
 
 impl ProcessCarrier {
-    pub(crate) fn start(mut command: tokio::process::Command) -> Result<Arc<Self>, PluginError> {
+    pub(crate) fn start(
+        mut command: tokio::process::Command,
+        own_process_group: bool,
+    ) -> Result<Arc<Self>, PluginError> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        if own_process_group {
+            command.process_group(0);
+        }
         let mut child = command
             .spawn()
             .map_err(|e| PluginError::Spawn(e.to_string()))?;
@@ -73,17 +202,32 @@ impl ProcessCarrier {
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
 
+        // Its pid is its group's id, when it leads one.
+        let group = child.id().filter(|_| own_process_group && cfg!(unix));
+        let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
+        let tail = stderr_tail.clone();
         tokio::spawn(async move {
             // Read to the end whatever the plugin writes: a reader that
             // stopped would leave the plugin blocked on a full pipe.
             let mut stderr = BufReader::new(stderr);
             let mut buffer = Vec::new();
-            while let Ok(Some(line)) = next_line(&mut stderr, &mut buffer).await {
-                tracing::debug!(target: PLUGIN_STDERR_TARGET, "{line}");
+            loop {
+                match next_line(&mut stderr, &mut buffer).await {
+                    Ok(Some(line)) => {
+                        tracing::debug!(target: PLUGIN_STDERR_TARGET, "{line}");
+                        tail.lock().unwrap().push(line);
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::debug!(target: PLUGIN_STDERR_TARGET, "standard error could not be read: {e}");
+                        break;
+                    }
+                }
             }
+            tail.lock().unwrap().done = true;
         });
 
-        let (out, mut lines) = mpsc::unbounded_channel::<String>();
+        let (out, mut lines) = mpsc::unbounded_channel::<Out>();
         let carrier = Arc::new(Self {
             out,
             pending: Mutex::new(HashMap::new()),
@@ -92,15 +236,19 @@ impl ProcessCarrier {
             dropped_events: AtomicU64::new(0),
             closed: Mutex::new(None),
             receiver: OnceLock::new(),
-            _child: child,
+            stderr_tail,
+            group: Mutex::new(group),
+            closed_by_host: AtomicBool::new(false),
+            child: Mutex::new(child),
         });
         tokio::spawn(Self::read(Arc::downgrade(&carrier), stdout));
-        // The writer owns the plugin's input. Dropping the carrier drops
-        // `out`, which ends this task and closes that input; the process is
-        // killed at the same moment (`kill_on_drop`), not waited for.
+        // The writer owns the plugin's input, and closes it when it ends:
+        // at `Out::End` ([`Carrier::close`]), or when the carrier is dropped
+        // (which drops `out`; the process is then killed at the same
+        // moment, not waited for).
         let writer = Arc::downgrade(&carrier);
         tokio::spawn(async move {
-            while let Some(mut line) = lines.recv().await {
+            while let Some(Out::Line(mut line)) = lines.recv().await {
                 line.push('\n');
                 let written = async {
                     stdin.write_all(line.as_bytes()).await?;
@@ -150,13 +298,51 @@ impl ProcessCarrier {
                     };
                     carrier.receive(&line);
                 }
-                Ok(None) => break "it closed its output".to_string(),
-                Err(e) => break format!("its output could not be read: {e}"),
+                Ok(None) => break None,
+                Err(e) => break Some(format!("its output could not be read: {e}")),
             }
         };
+        // Its output has ended. Give it a moment to exit and to finish its
+        // standard error, so the reason says how it went.
+        let started = tokio::time::Instant::now();
+        let exit = loop {
+            let Some(carrier) = carrier.upgrade() else {
+                return;
+            };
+            let exit = carrier.exit_status();
+            let settled = exit.is_some() && carrier.stderr_tail.lock().unwrap().done;
+            if settled || started.elapsed() >= EXIT_GRACE {
+                break exit;
+            }
+            drop(carrier);
+            tokio::time::sleep(EXIT_POLL).await;
+        };
         if let Some(carrier) = carrier.upgrade() {
-            carrier.close(why);
+            let how = match (exit, why) {
+                (Some(status), _) => format!("it exited with {status}"),
+                (None, Some(why)) => why,
+                (None, None) => "it closed its output (its process is still running)".into(),
+            };
+            let tail = carrier.stderr_tail.lock().unwrap().suffix();
+            carrier.close(format!("{how}{tail}"));
         }
+    }
+
+    /// How the process exited, if it has. With a process group of its own
+    /// still to kill, the leader is first only looked at: once it is seen
+    /// exited its group is killed, and only then is it collected (which
+    /// frees its id, the group's).
+    fn exit_status(&self) -> Option<std::process::ExitStatus> {
+        let mut child = self.child.lock().unwrap();
+        #[cfg(unix)]
+        if self.group.lock().unwrap().is_some() {
+            match child.id().and_then(leader_state) {
+                Some(true) => kill_group(&self.group, &mut child),
+                Some(false) => return None,
+                None => {}
+            }
+        }
+        child.try_wait().ok().flatten()
     }
 
     fn receive(&self, line: &str) {
@@ -223,7 +409,7 @@ impl ProcessCarrier {
 
     fn send(&self, message: Value) -> bool {
         self.queued.fetch_add(1, Ordering::Relaxed);
-        let sent = self.out.send(message.to_string()).is_ok();
+        let sent = self.out.send(Out::Line(message.to_string())).is_ok();
         if !sent {
             self.queued.fetch_sub(1, Ordering::Relaxed);
         }
@@ -312,6 +498,34 @@ impl Carrier for ProcessCarrier {
     fn closed(&self) -> Option<String> {
         self.closed.lock().unwrap().clone()
     }
+
+    async fn close(&self, grace: Duration) {
+        if self.closed_by_host.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // A plugin that had already gone keeps its own reason (a host
+        // restarts a crashed plugin, not one it closed).
+        if self.exit_status().is_none() {
+            self.close("it was closed by the host".into());
+        }
+        // Closing its input is how a plugin is told to exit.
+        let _ = self.out.send(Out::End);
+        let started = tokio::time::Instant::now();
+        while self.exit_status().is_none() {
+            if started.elapsed() >= grace {
+                let mut child = self.child.lock().unwrap();
+                kill_group(&self.group, &mut child);
+                if let Err(e) = child.start_kill() {
+                    tracing::debug!("killing a plugin that did not exit: {e}");
+                }
+                break;
+            }
+            tokio::time::sleep(EXIT_POLL).await;
+        }
+        // Whatever its children: an exit seen above took the group already.
+        let mut child = self.child.lock().unwrap();
+        kill_group(&self.group, &mut child);
+    }
 }
 
 impl Plugin {
@@ -321,8 +535,9 @@ impl Plugin {
     ///
     /// The host builds the whole command: program, arguments, environment,
     /// working directory, and any sandbox wrapped around it. The process is
-    /// killed when the last clone of the plugin is dropped. Must be called
-    /// inside a Tokio runtime.
+    /// killed when the last clone of the plugin is dropped;
+    /// [`close`](Self::close) ends it with time to exit on its own. Must be
+    /// called inside a Tokio runtime.
     pub async fn spawn(command: tokio::process::Command) -> Result<Self, PluginError> {
         Self::spawn_with(command, PluginOptions::new()).await
     }
@@ -332,7 +547,7 @@ impl Plugin {
         command: tokio::process::Command,
         options: PluginOptions,
     ) -> Result<Self, PluginError> {
-        let carrier = ProcessCarrier::start(command)?;
+        let carrier = ProcessCarrier::start(command, options.own_process_group)?;
         Self::connect_with(carrier, options).await
     }
 }

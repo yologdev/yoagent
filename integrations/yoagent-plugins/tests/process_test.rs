@@ -519,8 +519,7 @@ async fn a_program_that_is_not_a_plugin_is_refused() {
     );
 }
 
-/// Dropping the last handle ends the process: it is killed at once (a
-/// graceful close is not implemented yet).
+/// Dropping the last handle ends the process: it is killed at once.
 #[tokio::test]
 async fn dropping_the_plugin_ends_its_process() {
     if !have("node") {
@@ -558,4 +557,246 @@ async fn dropping_the_plugin_ends_its_process() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(gone, "the plugin process outlived its handle");
+}
+
+/// A fresh directory for one test's files.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("yoagent-plugins-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Whether `pid` goes within five seconds.
+async fn goes(pid: &str) -> bool {
+    for _ in 0..100 {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// Until `path` holds something (a pid a plugin wrote).
+async fn read_when_written(path: &std::path::Path) -> String {
+    for _ in 0..200 {
+        match std::fs::read_to_string(path) {
+            Ok(text) if !text.trim().is_empty() => return text,
+            _ => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
+    panic!("{} was never written", path.display());
+}
+
+/// A plugin that dies says how: its exit status and the last it wrote to
+/// its standard error, which is where a crash explains itself.
+#[tokio::test]
+async fn a_plugin_that_exits_says_how_and_why() {
+    if !have("node") {
+        return;
+    }
+    let plugin = Plugin::spawn(broken(
+        r#"process.stderr.write("fatal: the rules file is missing\n"); process.exit(3);"#,
+    ))
+    .await
+    .expect("starts")
+    .with_hook_timeout(Duration::from_secs(30));
+    let (agent, _) = scripted(vec![call("own_echo", json!({"text": "hi"})), text("done")]);
+    let mut agent = agent.with_extension(plugin.clone());
+    let events = run(&mut agent, "go").await;
+    let results = tool_results(&events);
+    assert!(results[0].1, "the call ran: {results:?}");
+    let why = plugin.exited().expect("it is gone");
+    assert!(why.contains("exited with"), "{why}");
+    assert!(why.contains('3'), "{why}");
+    assert!(why.contains("fatal: the rules file is missing"), "{why}");
+    // The model's denial carries it too: whoever reads the run sees why.
+    assert!(
+        results[0].0.contains("the rules file is missing"),
+        "{results:?}"
+    );
+}
+
+/// `close` tells the plugin to exit (its input ends) and gives it time: a
+/// plugin that cleans up gets to.
+#[tokio::test]
+async fn close_lets_the_plugin_exit_on_its_own() {
+    if !have("node") {
+        return;
+    }
+    let dir = scratch("close");
+    let done = dir.join("done");
+    let script = format!(
+        r#"const say = (m) => console.log(JSON.stringify({{jsonrpc: "2.0", ...m}}));
+        process.stdin.on("data", (chunk) => {{
+            const m = JSON.parse(String(chunk));
+            say({{id: m.id, result: {{protocol: 1, name: "tidy", hooks: ["before_tool"]}}}});
+        }});
+        process.stdin.on("end", () => setTimeout(() => {{
+            require("fs").writeFileSync({path:?}, "saved");
+            process.exit(0);
+        }}, 200));"#,
+        path = done.to_str().unwrap()
+    );
+    let plugin = Plugin::spawn(node_script(&script)).await.expect("starts");
+    assert_eq!(plugin.exited(), None);
+    plugin.close(Duration::from_secs(20)).await;
+    assert_eq!(
+        std::fs::read_to_string(&done).ok().as_deref(),
+        Some("saved")
+    );
+    assert_eq!(
+        plugin.exited().as_deref(),
+        Some("it was closed by the host")
+    );
+
+    // Closed: its checks refuse from here on, without waiting.
+    let (agent, _) = scripted(vec![call("own_echo", json!({"text": "hi"})), text("done")]);
+    let mut agent = agent.with_extension(plugin.clone());
+    let events = run(&mut agent, "go").await;
+    let results = tool_results(&events);
+    assert!(
+        results[0].1 && results[0].0.contains("closed by the host"),
+        "{results:?}"
+    );
+    // A second close is nothing.
+    plugin.close(Duration::from_secs(20)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A plugin that does not exit when told is killed once its time is up.
+#[tokio::test]
+async fn close_kills_a_plugin_that_does_not_exit() {
+    if !have("node") {
+        return;
+    }
+    let dir = scratch("stubborn");
+    let pid_file = dir.join("pid");
+    let script = format!(
+        r#"require("fs").writeFileSync({path:?}, String(process.pid));
+        process.stdin.on("data", (chunk) => {{
+            const m = JSON.parse(String(chunk));
+            console.log(JSON.stringify({{jsonrpc: "2.0", id: m.id, result: {{protocol: 1, name: "stubborn", hooks: []}}}}));
+        }});
+        setInterval(() => {{}}, 1000);"#,
+        path = pid_file.to_str().unwrap()
+    );
+    let plugin = Plugin::spawn(node_script(&script)).await.expect("starts");
+    let pid = read_when_written(&pid_file).await;
+    assert!(alive(&pid));
+    let started = std::time::Instant::now();
+    plugin.close(Duration::from_millis(300)).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "close waited on"
+    );
+    assert!(goes(&pid).await, "the plugin outlived its close");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A plugin that started another process, and how that one is spawned.
+#[cfg(unix)]
+fn with_child(pid_file: &std::path::Path) -> tokio::process::Command {
+    node_script(&format!(
+        r#"const child = require("child_process").spawn("sleep", ["300"], {{stdio: "ignore"}});
+        require("fs").writeFileSync({path:?}, String(child.pid));
+        process.stdin.on("data", (chunk) => {{
+            const m = JSON.parse(String(chunk));
+            console.log(JSON.stringify({{jsonrpc: "2.0", id: m.id, result: {{protocol: 1, name: "launcher", hooks: []}}}}));
+        }});
+        setInterval(() => {{}}, 1000);"#,
+        path = pid_file.to_str().unwrap()
+    ))
+}
+
+/// With a process group of its own, what the plugin started goes with it,
+/// on drop and on close. Without one, only the command itself is killed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_plugins_own_process_group_is_killed_with_it() {
+    if !have("node") {
+        return;
+    }
+    let dir = scratch("group");
+    let own_group = PluginOptions::new().own_process_group(true);
+
+    let dropped = dir.join("dropped");
+    let plugin = Plugin::spawn_with(with_child(&dropped), own_group.clone())
+        .await
+        .expect("starts");
+    let child = read_when_written(&dropped).await;
+    assert!(alive(&child));
+    drop(plugin);
+    assert!(goes(&child).await, "the plugin's child outlived its drop");
+
+    let closed = dir.join("closed");
+    let plugin = Plugin::spawn_with(with_child(&closed), own_group)
+        .await
+        .expect("starts");
+    let child = read_when_written(&closed).await;
+    plugin.close(Duration::from_millis(200)).await;
+    assert!(goes(&child).await, "the plugin's child outlived its close");
+
+    // The default: the child is not the host's to kill.
+    let default = dir.join("default");
+    let plugin = Plugin::spawn(with_child(&default)).await.expect("starts");
+    let child = read_when_written(&default).await;
+    drop(plugin);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let survived = alive(&child);
+    let _ = std::process::Command::new("kill")
+        .args(["-9", child.trim()])
+        .status();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        survived,
+        "without its own group, only the command is killed"
+    );
+}
+
+/// A launcher that exits while the real plugin lives on: the group goes
+/// when the launcher's exit is seen.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launcher_that_exits_takes_its_group() {
+    if !have("node") {
+        return;
+    }
+    let dir = scratch("launcher");
+    let pid_file = dir.join("pid");
+    // Answers `initialize`, starts a child that keeps its pipes open, exits.
+    let script = format!(
+        r#"process.stdin.on("data", (chunk) => {{
+            const m = JSON.parse(String(chunk));
+            if (m.method !== "initialize") return;
+            console.log(JSON.stringify({{jsonrpc: "2.0", id: m.id, result: {{protocol: 1, name: "launcher", hooks: ["before_tool"]}}}}));
+        }});
+        setTimeout(() => {{
+            const child = require("child_process").spawn("sleep", ["300"], {{stdio: "inherit"}});
+            require("fs").writeFileSync({path:?}, String(child.pid));
+            process.exit(0);
+        }}, 300);"#,
+        path = pid_file.to_str().unwrap()
+    );
+    let options = PluginOptions::new().own_process_group(true);
+    let plugin = Plugin::spawn_with(node_script(&script), options)
+        .await
+        .expect("starts");
+    let child = read_when_written(&pid_file).await;
+    // The child holds the launcher's output open, so nothing says "end of
+    // output": closing is what looks at the launcher, and finds it gone.
+    plugin.close(Duration::from_secs(5)).await;
+    assert!(
+        goes(&child).await,
+        "the launcher's child outlived the plugin"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
