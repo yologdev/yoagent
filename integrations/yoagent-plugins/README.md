@@ -172,6 +172,9 @@ required.
 - **What it is.** `plugin.info()` gives the name, version, hooks and tools
   (each with the `source` inside the plugin that offers it) without
   starting a run.
+- **Measuring.** `plugin.timings()` / `take_timings()` give, per kind of
+  request and per tool, how many were made, how many failed or were cut
+  off, and their total and longest time as the host saw them.
 - **Logs.** A plugin's log lines are `tracing` events with target
   `yoagent_plugins::plugin` and the fields `plugin`, `run_id` and `source`.
 
@@ -220,17 +223,20 @@ checks credentials: that is for whatever stands in front.
 
 ## SDKs
 
-- JavaScript: [`sdk/node/yoagent-plugin.mjs`](sdk/node/yoagent-plugin.mjs). `definePlugin` runs a
-  Node process as a plugin; `createPlugin` makes the same plugin as an object
-  (`send(message)`), for a Cloudflare Worker through
-  [`yoagent-workers`](../yoagent-workers).
-- Python: [`sdk/python/yoagent_plugin.py`](sdk/python/yoagent_plugin.py).
+- JavaScript: [`sdk/node`](sdk/node) (package `yoagent-plugin`, with types).
+  `definePlugin` runs a process as a plugin, `httpPlugin` / `serveHttp`
+  serve it at a URL, and `createPlugin` makes it an object for a Cloudflare
+  Worker through [`yoagent-workers`](../yoagent-workers).
+- Python: [`sdk/python`](sdk/python) (package `yoagent-plugin`).
   `plugin.run()` for a process, `plugin.serve_http()` for a URL.
 
-Neither has dependencies: the Python SDK is one file, the JavaScript one
-two (Node's HTTP server is apart, so the main file runs anywhere). Another language implements
-[`PROTOCOL.md`](PROTOCOL.md) directly and checks itself with the
-[conformance suite](conformance/README.md):
+Neither has dependencies, and neither is published yet: copy the file or
+install from the folder.
+
+Another language needs no SDK. It implements [`PROTOCOL.md`](PROTOCOL.md)
+directly and checks itself with the [conformance suite](conformance/README.md),
+as the Go plugin in [`conformance/plugins/go`](conformance/plugins/go) does
+with the standard library alone:
 
 ```bash
 cargo run --example conformance -- node conformance/plugins/conformance.mjs

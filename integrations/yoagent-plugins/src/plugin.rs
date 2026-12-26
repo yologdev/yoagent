@@ -211,9 +211,104 @@ impl std::fmt::Display for CallError {
     }
 }
 
+/// How long a plugin's answers to one kind of request took, as the host
+/// saw it: from sending the request to having its answer or giving up, the
+/// way to the plugin and back included. Cumulative since the plugin was
+/// connected, or since the last [`Plugin::take_timings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HookTiming {
+    /// The protocol's name for the request: `initialize`, `run/start`,
+    /// `run/end`, `input`, `before_model`, `before_tool`, `after_tool`,
+    /// `stop`, or `tool/call`.
+    pub request: &'static str,
+    /// The tool, when `request` is `tool/call`.
+    pub tool: Option<String>,
+    /// Requests made.
+    pub calls: u64,
+    /// Requests that got no usable answer: an error, a time limit, a
+    /// plugin that was gone. A tool's own error result is an answer.
+    pub failed: u64,
+    /// Requests the run's cancellation ended before they were answered.
+    /// Their time up to then is in `total` and `max`.
+    pub cancelled: u64,
+    /// The time of all of them together.
+    pub total: Duration,
+    /// The longest single one.
+    pub max: Duration,
+}
+
+/// The timings of one plugin, shared by its clones.
+#[derive(Default)]
+struct Timings(Mutex<Vec<HookTiming>>);
+
+impl Timings {
+    fn record(
+        &self,
+        request: &'static str,
+        tool: Option<&str>,
+        took: Duration,
+        how: &Result<Value, CallError>,
+    ) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let at = all
+            .iter()
+            .position(|t| t.request == request && t.tool.as_deref() == tool);
+        let at = at.unwrap_or_else(|| {
+            all.push(HookTiming {
+                request,
+                tool: tool.map(str::to_string),
+                calls: 0,
+                failed: 0,
+                cancelled: 0,
+                total: Duration::ZERO,
+                max: Duration::ZERO,
+            });
+            all.len() - 1
+        });
+        let timing = &mut all[at];
+        timing.calls += 1;
+        match how {
+            Ok(_) => {}
+            Err(CallError::Cancelled) => timing.cancelled += 1,
+            Err(_) => timing.failed += 1,
+        }
+        timing.total += took;
+        timing.max = timing.max.max(took);
+    }
+
+    fn list(&self, reset: bool) -> Vec<HookTiming> {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if reset {
+            std::mem::take(&mut *all)
+        } else {
+            all.clone()
+        }
+    }
+}
+
 /// Ask and wait: at most `limit`, and no longer than `cancel` allows. Giving
 /// up drops the carrier's future, which is how the carrier learns of it.
+/// The time it took goes into `timings`.
 async fn ask(
+    timings: &Timings,
+    carrier: &dyn Carrier,
+    method: &'static str,
+    params: Value,
+    limit: Option<Duration>,
+    cancel: Option<&CancellationToken>,
+) -> Result<Value, CallError> {
+    let tool = match method {
+        "tool/call" => params["call"]["name"].as_str().map(str::to_string),
+        _ => None,
+    };
+    let started = yoagent::rt::Instant::now();
+    let answer = ask_untimed(carrier, method, params, limit, cancel).await;
+    timings.record(method, tool.as_deref(), started.elapsed(), &answer);
+    answer
+}
+
+async fn ask_untimed(
     carrier: &dyn Carrier,
     method: &str,
     params: Value,
@@ -623,6 +718,7 @@ pub struct Plugin {
     info: Arc<PluginInfo>,
     mode: ExtensionMode,
     limits: Limits,
+    timings: Arc<Timings>,
 }
 
 impl Plugin {
@@ -657,7 +753,8 @@ impl Plugin {
             hello["tools_only"] = json!(true);
         }
         let limit = Some(options.initialize_timeout);
-        let answer = match ask(&*carrier, "initialize", hello, limit, None).await {
+        let timings = Arc::new(Timings::default());
+        let answer = match ask(&timings, &*carrier, "initialize", hello, limit, None).await {
             Ok(answer) => answer,
             Err(CallError::Carrier(CarrierError::Plugin { message, .. })) => {
                 return Err(PluginError::Refused(message))
@@ -679,6 +776,7 @@ impl Plugin {
                 per_hook: HashMap::new(),
                 tool: Some(Duration::from_secs(300)),
             },
+            timings,
         })
     }
 
@@ -714,6 +812,20 @@ impl Plugin {
     /// What the plugin said about itself: its name, hooks and tools.
     pub fn info(&self) -> &PluginInfo {
         &self.info
+    }
+
+    /// How long this plugin's answers took, per kind of request and per
+    /// tool, since it was connected or since the last
+    /// [`take_timings`](Self::take_timings). Kept always: two clock reads
+    /// and a short lock per request.
+    pub fn timings(&self) -> Vec<HookTiming> {
+        self.timings.list(false)
+    }
+
+    /// [`timings`](Self::timings), and start counting from zero: called at
+    /// a run's end, the figures of that run alone (with one run at a time).
+    pub fn take_timings(&self) -> Vec<HookTiming> {
+        self.timings.list(true)
     }
 
     /// Why the plugin is gone, if it is: for a process, how it exited and
@@ -802,16 +914,23 @@ impl Extension for Plugin {
                 "inherited": run.inherited,
             });
             let limit = self.limits.of(Hook::Run);
-            let started = ask(&*self.carrier, "run/start", params, limit, Some(run.cancel))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|started| {
-                    // A plugin whose tools depend on the run lists them here.
-                    match started.get("tools").filter(|tools| !tools.is_null()) {
-                        Some(listed) => tool_infos(listed).map(Some),
-                        None => Ok(None),
-                    }
-                });
+            let started = ask(
+                &self.timings,
+                &*self.carrier,
+                "run/start",
+                params,
+                limit,
+                Some(run.cancel),
+            )
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|started| {
+                // A plugin whose tools depend on the run lists them here.
+                match started.get("tools").filter(|tools| !tools.is_null()) {
+                    Some(listed) => tool_infos(listed).map(Some),
+                    None => Ok(None),
+                }
+            });
             match started {
                 Ok(Some(listed)) => tools = listed,
                 Ok(None) => {}
@@ -855,6 +974,7 @@ impl PluginRun {
         let limit = self.plugin.limits.of(hook);
         Some(
             ask(
+                &self.plugin.timings,
                 &*self.plugin.carrier,
                 hook.name(),
                 params,
@@ -1199,6 +1319,7 @@ impl RunHooks for PluginRun {
         let params = json!({"run_id": self.run_id, "outcome": end, "reason": reason});
         // The run is over: its cancel token no longer bounds this.
         let ended = ask(
+            &self.plugin.timings,
             &*self.plugin.carrier,
             "run/end",
             params,
@@ -1277,6 +1398,7 @@ impl AgentTool for PluginTool {
         }
         let limit = self.plugin.limits.tool;
         let answer = ask(
+            &self.plugin.timings,
             &*self.plugin.carrier,
             "tool/call",
             request,

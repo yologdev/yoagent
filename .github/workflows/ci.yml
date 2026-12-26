@@ -259,6 +259,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: integrations/yoagent-plugins
+      # The Go conformance plugin (conformance/plugins/go) has no
+      # dependencies, so there is nothing to cache.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache: false
       - name: Format
         run: cargo fmt --manifest-path "$MANIFEST" -- --check
       - name: Clippy
@@ -284,6 +290,16 @@ jobs:
       # The JavaScript SDK as an object (the protocol's "Object" carrier).
       - name: JavaScript SDK as an object
         run: node --test integrations/yoagent-plugins/sdk/node/object.test.mjs
+      # The SDK packages as they would be published: what the npm package
+      # holds, and that each installs and imports.
+      - name: SDK packages
+        working-directory: integrations/yoagent-plugins/sdk
+        run: |
+          (cd node && npm pack --dry-run)
+          mkdir "$RUNNER_TEMP/js" && (cd "$RUNNER_TEMP/js" && npm init -y >/dev/null && npm install "$GITHUB_WORKSPACE/integrations/yoagent-plugins/sdk/node")
+          (cd "$RUNNER_TEMP/js" && node -e 'Promise.all([import("yoagent-plugin"), import("yoagent-plugin/serve-http")]).then(([sdk, http]) => { if (typeof sdk.definePlugin !== "function" || typeof http.serveHttp !== "function") process.exit(1); })')
+          python3 -m pip install --quiet --target "$RUNNER_TEMP/py" ./python
+          PYTHONPATH="$RUNNER_TEMP/py" python3 -c "import yoagent_plugin; yoagent_plugin.Plugin('check')"
 
   # Built-in tools shell out to unix commands, so Windows only checks compilation.
   windows-check:
