@@ -5,7 +5,7 @@ const seen = { events: 0, runs_started: 0, runs_ended: 0, cancelled: 0 };
 const noParameters = { type: "object", properties: {} };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-definePlugin({
+const definition = {
   name: "conformance",
   version: "1.0.0",
   filtersToolOutput: true,
@@ -108,4 +108,13 @@ definePlugin({
       seen.events += 1;
     },
   },
-});
+};
+
+// `--http`: served at a URL (the port is printed), else a child process.
+if (process.argv.includes("--http")) {
+  const { serveHttp } = await import("../../sdk/node/serve-http.mjs");
+  const server = await serveHttp(definition, { port: 0 });
+  console.log(server.address().port);
+} else {
+  definePlugin(definition);
+}

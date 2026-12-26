@@ -84,3 +84,61 @@ test("requests overlap, and cancel reaches the one it names", async () => {
   assert.equal(reply.id, 5);
   assert.equal(cancelled(), 1);
 });
+
+// The same plugin at a URL: `httpPlugin` takes web Requests.
+import { httpPlugin } from "./yoagent-plugin.mjs";
+
+const post = (body, session) =>
+  new Request("http://plugin.test/", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(session ? { "yoagent-plugin-session": session } : {}) },
+    body: JSON.stringify(body),
+  });
+
+test("httpPlugin answers over HTTP, one plugin per session", async () => {
+  const fetch = httpPlugin({
+    name: "at-a-url",
+    hooks: { beforeTool: () => ({ decision: "allow" }) },
+    tools: [
+      {
+        name: "ask",
+        description: "Ask the host",
+        execute: async (_args, { host }) => (await host.call("echo", { text: "hi" })).text,
+      },
+    ],
+  });
+
+  const started = await fetch(post({ jsonrpc: "2.0", id: 7, method: "initialize", params: { protocol: 1, host_functions: ["echo"] } }));
+  assert.equal(started.status, 200);
+  const session = started.headers.get("yoagent-plugin-session");
+  assert.ok(session);
+  assert.equal((await started.json()).result.name, "at-a-url");
+
+  // A request that asks nothing is answered as plain JSON.
+  const judged = await fetch(post({ jsonrpc: "2.0", id: 8, method: "before_tool", params: { call: {} } }, session));
+  assert.match(judged.headers.get("content-type"), /^application\/json/);
+  assert.deepEqual(await judged.json(), { jsonrpc: "2.0", id: 8, result: { decision: "allow" } });
+
+  // One that calls the host streams: its own request first, then, once the
+  // host has posted the answer, the reply.
+  const asking = await fetch(
+    post({ jsonrpc: "2.0", id: 9, method: "tool/call", params: { call: { id: "c1", name: "ask", arguments: {} } } }, session),
+  );
+  assert.match(asking.headers.get("content-type"), /^application\/x-ndjson/);
+  const reader = asking.body.getReader();
+  const decoder = new TextDecoder();
+  const own = JSON.parse(decoder.decode((await reader.read()).value));
+  assert.equal(own.method, "host/call");
+  assert.equal(own.params.during, 9);
+  const taken = await fetch(post({ jsonrpc: "2.0", id: own.id, result: { text: "HI" } }, session));
+  assert.equal(taken.status, 202);
+  const reply = JSON.parse(decoder.decode((await reader.read()).value));
+  assert.deepEqual(reply.result.content, [{ type: "text", text: "HI" }]);
+  assert.equal((await reader.read()).done, true);
+
+  // Without its session, or after it ended, the plugin is not there.
+  assert.equal((await fetch(post({ jsonrpc: "2.0", id: 10, method: "before_tool", params: {} }))).status, 404);
+  assert.equal((await fetch(new Request("http://plugin.test/", { method: "DELETE", headers: { "yoagent-plugin-session": session } }))).status, 204);
+  assert.equal((await fetch(post({ jsonrpc: "2.0", id: 11, method: "before_tool", params: {} }, session))).status, 404);
+  assert.equal((await fetch(new Request("http://plugin.test/"))).status, 405);
+});

@@ -96,8 +96,12 @@ pub mod agent;
 pub mod agent_loop;
 pub mod context;
 pub mod extension;
+pub mod http;
 pub mod llm_compaction;
 pub mod mcp;
+#[cfg(all(feature = "native", unix))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "native", unix))))]
+pub mod process_group;
 pub mod provider;
 pub mod retry;
 pub mod rt;

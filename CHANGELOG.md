@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **`yoagent::http` and `yoagent::process_group`: two of yoagent's own rules, public for crates that work beside it.** A crate that sends HTTP requests or starts processes for an agent (a plugin host) had to copy rules that were private here. `http::client()` builds a `reqwest::Client` the way yoagent builds its own: it trusts the certificates added with `tls::add_root_certificates`, and follows a redirect only within the origin first asked (`http::refused_redirect(&error)` reads a refusal from the request's error). `http::Secrets` (`of_url`, `with_values`, `redact`) replaces a connection's configured credentials in text, by the rules the MCP HTTP transport uses. `process_group::leader(pid)` looks at a child that leads its own process group without collecting it, and `process_group::kill(pid)` kills that group only while the child is still this process's to wait for — what `StdioOptions::own_process_group` does (Unix, `native`). `reqwest` is re-exported as `yoagent::http::reqwest`, which makes a new major version of `reqwest` a breaking change of yoagent. Nothing yoagent does itself changes.
+
 ## 0.28.4 (2026-12-25)
 
 Retries and reasoning effort: a gateway's 502 or 504 is retried, rate limits can have a time budget of their own, OpenRouter gets the thinking level, a Claude model is sent only the effort levels it takes, and a host can ask what effort a level will be sent as. No breaking change; four behaviour changes: a tool cancelled mid-run keeps its own result unless an installed extension declares `filters_tool_output` (a redacting `after_tool` must declare it); `XHigh` on Claude 4.6 and Mythos Preview is sent as `high`; a 502 or 504 now costs up to three more attempts; and OpenRouter requests with a thinking level carry the effort.

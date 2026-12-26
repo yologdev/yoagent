@@ -15,6 +15,11 @@
 //   const plugin = createPlugin({ name: "policy", hooks: { ... } });
 //   // plugin.send(message) resolves to the reply
 //
+// At a URL (a Worker's `fetch`, Deno, Bun; for Node see serve-http.mjs):
+//
+//   import { httpPlugin } from "./yoagent-plugin.mjs";
+//   export default { fetch: httpPlugin({ name: "policy", hooks: { ... } }) };
+//
 // Hook parameters and answers are the protocol's own JSON (snake_case).
 // In a child process standard output is the protocol's: log with `log(...)`
 // or to standard error, never with console.log. This file uses nothing of
@@ -255,6 +260,115 @@ export function createPlugin(
   }
 
   return { send };
+}
+
+// Sessions kept at once by `httpPlugin`; the oldest goes first.
+const MAX_SESSIONS = 1024;
+
+/**
+ * A plugin at a URL (PROTOCOL.md, "HTTP"): returns `fetch(request)`, which
+ * takes a web `Request` and resolves to a `Response`. Use it as a Worker's
+ * `fetch`, with Deno or Bun, or behind Node's server (serve-http.mjs).
+ *
+ * Each `initialize` starts a plugin of its own (`createPlugin(definition)`)
+ * under a session id the host sends back with every later message, so
+ * several hosts do not share a run's tools or its granted host functions.
+ * The sessions live in this function's memory: where requests may reach
+ * different instances (Workers), put it where one instance answers them
+ * all (a Durable Object).
+ */
+export function httpPlugin(definition) {
+  const sessions = new Map(); // id -> { plugin, hostCalls: Map(id -> resolve) }
+  const encoder = new TextEncoder();
+  const line = (message) => encoder.encode(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  const empty = (status, headers) => new Response(null, { status, headers });
+  const isId = (id) => typeof id === "number" || typeof id === "string";
+
+  return async function fetch(request) {
+    const named = request.headers.get("yoagent-plugin-session");
+    if (request.method === "DELETE") {
+      sessions.delete(named);
+      return empty(204);
+    }
+    if (request.method !== "POST") return empty(405, { allow: "POST, DELETE" });
+    let message;
+    try {
+      message = await request.json();
+    } catch {
+      return empty(400);
+    }
+    if (message === null || typeof message !== "object" || Array.isArray(message)) return empty(400);
+
+    const isRequest = isId(message.id) && typeof message.method === "string";
+    let sessionId = named;
+    let session;
+    if (isRequest && message.method === "initialize") {
+      sessionId = crypto.randomUUID();
+      session = { plugin: createPlugin(definition), hostCalls: new Map() };
+      sessions.set(sessionId, session);
+      if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
+    } else {
+      session = sessions.get(named);
+      if (!session) return empty(404);
+    }
+
+    if (!isRequest) {
+      if (typeof message.method !== "string" && isId(message.id) && ("result" in message || "error" in message)) {
+        // The host's answer to one of this plugin's own requests.
+        const resolve = session.hostCalls.get(message.id);
+        session.hostCalls.delete(message.id);
+        resolve?.(message);
+      } else {
+        await session.plugin.send(message);
+      }
+      return empty(202);
+    }
+
+    // The plugin's own requests go out as lines of the response, which is
+    // then a stream; a plugin that asks nothing answers with plain JSON.
+    let controller = null;
+    const early = [];
+    let asked;
+    const asks = new Promise((resolve) => (asked = resolve));
+    const host = {
+      send(own) {
+        return new Promise((resolve) => {
+          session.hostCalls.set(own.id, resolve);
+          if (controller) controller.enqueue(line(own));
+          else early.push(line(own));
+          asked();
+        });
+      },
+    };
+    const reply = session.plugin.send(message, host);
+    const headers = message.method === "initialize" ? { "yoagent-plugin-session": sessionId } : {};
+    const first = await Promise.race([reply.then((answer) => ({ answer })), asks.then(() => ({}))]);
+    if (first.answer) {
+      if (message.method === "initialize" && first.answer.error) sessions.delete(sessionId);
+      return new Response(JSON.stringify({ jsonrpc: "2.0", ...first.answer }), {
+        status: 200,
+        headers: { "content-type": "application/json", ...headers },
+      });
+    }
+    const body = new ReadableStream({
+      start(stream) {
+        controller = stream;
+        for (const sent of early) stream.enqueue(sent);
+        reply.then((answer) => {
+          try {
+            stream.enqueue(line(answer));
+            stream.close();
+          } catch {
+            // The host hung up: nobody reads the answer.
+          }
+        });
+      },
+      cancel() {
+        controller = { enqueue() {} };
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "application/x-ndjson", ...headers } });
+  };
 }
 
 /**

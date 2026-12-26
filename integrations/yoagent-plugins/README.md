@@ -177,11 +177,46 @@ required.
 
 ## Carriers
 
-The protocol does not depend on how messages travel. `Plugin::spawn` uses a
-child process (JSON lines over standard input and output). Anything else
-that implements `Carrier` works with `Plugin::connect`; without the default
-`process` feature the crate has no carrier of its own and builds for
-wasm32.
+The protocol does not depend on how messages travel. Three ways are
+specified in [`PROTOCOL.md`](PROTOCOL.md):
+
+- **A child process** (`Plugin::spawn`, feature `process`): JSON lines over
+  standard input and output.
+- **A URL** (`Plugin::connect_http`, feature `http`): every message is a
+  `POST`; the reply is the response, or the last line of a streamed one
+  when the plugin calls the host while it answers.
+- **A JavaScript object** in a Cloudflare Worker, through
+  [`yoagent-workers`](../yoagent-workers).
+
+Anything else that implements `Carrier` works with `Plugin::connect`.
+Without the default features the crate has no carrier of its own and
+builds for wasm32.
+
+### A plugin at a URL
+
+```rust,ignore
+use yoagent_plugins::{HttpOptions, Plugin, PluginOptions};
+
+let http = HttpOptions::new().header("Authorization", "Bearer …")?;
+let plugin = Plugin::connect_http_with("https://plugins.example/policy", http, PluginOptions::new()).await?;
+```
+
+Requests go out with the HTTP client yoagent builds for itself
+(`yoagent::http::client`): it trusts the certificates the host added with
+`yoagent::tls::add_root_certificates`, and follows a redirect only within
+the URL's origin, so the headers do not travel to another host. Errors and
+logs name the URL's origin only, and a header value or a piece of the URL
+that a server quotes back is replaced with `[redacted]`. A request that
+fails (an error status, a body that is not the reply) fails that hook, by
+the rules below; the plugin is not considered gone, except when a server
+that named a session no longer knows it. `plugin.close(grace)` tells such
+a server the session is over.
+
+The server side is in both SDKs: `httpPlugin(definition)` is a web
+`fetch` handler (a Worker, Deno, Bun), `serveHttp` in
+[`sdk/node/serve-http.mjs`](sdk/node/serve-http.mjs) puts Node's server in
+front of it, and Python has `plugin.serve_http(port=…)`. None of them
+checks credentials: that is for whatever stands in front.
 
 ## SDKs
 
@@ -189,9 +224,11 @@ wasm32.
   Node process as a plugin; `createPlugin` makes the same plugin as an object
   (`send(message)`), for a Cloudflare Worker through
   [`yoagent-workers`](../yoagent-workers).
-- Python: [`sdk/python/yoagent_plugin.py`](sdk/python/yoagent_plugin.py)
+- Python: [`sdk/python/yoagent_plugin.py`](sdk/python/yoagent_plugin.py).
+  `plugin.run()` for a process, `plugin.serve_http()` for a URL.
 
-Both are single files with no dependencies. Another language implements
+Neither has dependencies: the Python SDK is one file, the JavaScript one
+two (Node's HTTP server is apart, so the main file runs anywhere). Another language implements
 [`PROTOCOL.md`](PROTOCOL.md) directly and checks itself with the
 [conformance suite](conformance/README.md):
 
@@ -201,10 +238,7 @@ cargo run --example conformance -- node conformance/plugins/conformance.mjs
 
 ## Not yet
 
-- Calls from a plugin to the host (a draft in the protocol, not part of
-  version 1).
-- Carriers for JavaScript objects and HTTP.
 - Progress from a running tool, and restarting a plugin that exited.
-- A graceful close. Dropping the last `Plugin` closes the process's input
-  and kills it at once; process groups and exit reasons are not handled
-  yet.
+- `die_with_parent` and Windows process groups for a plugin process.
+- The conformance suite runs over the process carrier only. The HTTP
+  servers of both SDKs are tested end to end in `tests/http_test.rs`.

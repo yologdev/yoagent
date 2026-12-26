@@ -23,6 +23,9 @@ raises `HostCallError` with what the host answered.
 
 Standard output is the protocol's: log with `plugin.log(...)` or to standard
 error, never with print.
+
+`plugin.serve_http(port=8787)` serves the same plugin at a URL instead (the
+protocol's HTTP carrier); logs then go to standard error.
 """
 
 import json
@@ -116,6 +119,9 @@ class Plugin:
         self._host_call_count = 0
         self._lock = threading.Lock()
         self._out = threading.Lock()
+        # Over HTTP: request id -> where the messages of that request go
+        # (its response). `None` on standard output.
+        self._sinks = None
 
     def hook(self, name):
         """Register `function(params, ctx)` as the hook `name`. The `event`
@@ -164,12 +170,29 @@ class Plugin:
         self.run_end = function
         return function
 
-    def _send(self, message):
+    def _send(self, message, during=None):
+        """Send `message`; over HTTP, on the response to the request
+        `during`. Whether it went anywhere."""
+        message = {"jsonrpc": "2.0", **message}
         # `allow_nan=False`: NaN is not JSON, and the host would skip the line.
-        line = json.dumps({"jsonrpc": "2.0", **message}, allow_nan=False) + "\n"
-        with self._out:
-            sys.stdout.write(line)
-            sys.stdout.flush()
+        line = json.dumps(message, allow_nan=False) + "\n"
+        if self._sinks is None:
+            with self._out:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            return True
+        with self._lock:
+            sink = self._sinks.get(during)
+        if sink is not None:
+            sink((message, line))
+            return True
+        if message.get("method") == "log":
+            params = message["params"]
+            with self._out:
+                sys.stderr.write(f"[{params['level']}] {params['message']}\n")
+            return True
+        # The request is over: its response takes nothing more.
+        return False
 
     def log(self, message, level="info", run_id=None, source=None):
         params = {"level": level, "message": str(message), "run_id": run_id, "source": source}
@@ -187,7 +210,10 @@ class Plugin:
             params["run_id"] = run_id
         if source is not None:
             params["source"] = source
-        self._send({"id": call_id, "method": "host/call", "params": params})
+        if not self._send({"id": call_id, "method": "host/call", "params": params}, during):
+            with self._lock:
+                self._host_calls.pop(call_id, None)
+            raise HostCallError(-32800, "the request this call belongs to is over")
         # The host answers every call, also when it gave up on the request
         # the call belongs to.
         answered.wait()
@@ -278,15 +304,17 @@ class Plugin:
         return {} if result is None else result
 
     def _answer(self, request_id, method, params, ctx):
+        def answer(reply):
+            self._send({"id": request_id, **reply}, request_id)
+
         try:
-            self._send({"id": request_id, "result": self._handle(method, params, ctx)})
+            answer({"result": self._handle(method, params, ctx)})
         except ProtocolError as error:
-            self._send({"id": request_id, "error": {"code": error.code, "message": str(error)}})
+            answer({"error": {"code": error.code, "message": str(error)}})
         except Exception as error:  # the host gets the message, not a dead process
-            self._send({"id": request_id, "error": {"code": -32000, "message": str(error)}})
+            answer({"error": {"code": -32000, "message": str(error)}})
         except BaseException as error:  # `sys.exit()` in a handler ends its thread only
-            message = f"the handler ended with {type(error).__name__}"
-            self._send({"id": request_id, "error": {"code": -32000, "message": message}})
+            answer({"error": {"code": -32000, "message": f"the handler ended with {type(error).__name__}"}})
         finally:
             with self._lock:
                 self._running.pop(request_id, None)
@@ -347,3 +375,105 @@ class Plugin:
         # still running are not waited for.
         sys.stdout.flush()
         os._exit(0)
+
+    def serve_http(self, host="127.0.0.1", port=8787, on_ready=None):
+        """Serve this plugin at `http://host:port/` (any path) until the
+        process ends: the protocol's HTTP carrier. `port=0` lets the system
+        pick one; `on_ready(port)` is called once it listens.
+
+        One plugin object answers every host that connects, so they share
+        what it keeps (granted host functions are those of the last
+        `initialize`): run one server per host that must not. It listens on
+        the loopback address unless told otherwise and checks no
+        credentials: put it behind something that does before it is
+        reachable from elsewhere."""
+        import queue
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        plugin = self
+        plugin._sinks = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _empty(self, status):
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_DELETE(self):
+                self._empty(204)
+
+            def do_POST(self):
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    message = json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
+                except ValueError:
+                    return self._empty(400)
+                if not isinstance(message, dict):
+                    return self._empty(400)
+                method = message.get("method")
+                request_id = message.get("id")
+                is_request = type(request_id) in (int, str)
+                if not isinstance(method, str):
+                    if is_request and ("result" in message or "error" in message):
+                        plugin._replied(message)
+                    return self._empty(202)
+                params = message.get("params")
+                if not isinstance(params, dict):
+                    params = {}
+                if not is_request:
+                    plugin._notified(method, params)
+                    return self._empty(202)
+                # What the request sends goes out on its response: its own
+                # host calls as lines, then the reply.
+                lines = queue.Queue()
+                run_id = params.get("run_id")
+                ctx = Context(run_id=run_id, host=Host(plugin, request_id, run_id))
+                with plugin._lock:
+                    plugin._running[request_id] = ctx
+                    plugin._sinks[request_id] = lines.put
+                threading.Thread(
+                    target=plugin._answer, args=(request_id, method, params, ctx), daemon=True
+                ).start()
+
+                def is_reply(sent):
+                    return "method" not in sent and sent.get("id") == request_id
+
+                try:
+                    sent, line = lines.get()
+                    if is_reply(sent):
+                        body = line.encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    while True:
+                        chunk = line.encode("utf-8")
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                        self.wfile.flush()
+                        if is_reply(sent):
+                            break
+                        sent, line = lines.get()
+                    self.wfile.write(b"0\r\n\r\n")
+                except OSError:
+                    # The host hung up: it gave up on this request.
+                    ctx.cancelled.set()
+                finally:
+                    with plugin._lock:
+                        plugin._sinks.pop(request_id, None)
+
+        server = ThreadingHTTPServer((host, port), Handler)
+        server.daemon_threads = True
+        if on_ready:
+            on_ready(server.server_address[1])
+        server.serve_forever()
