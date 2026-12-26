@@ -29,8 +29,12 @@ use yoagent::rt::{MaybeSend, MaybeSync};
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 pub trait HostFunction: MaybeSend + MaybeSync {
     /// Do it. The result is a JSON object; an error's text goes back to the
-    /// plugin. The future is dropped when the request the plugin was
-    /// answering ends first (its time ran out, the run was cancelled).
+    /// plugin.
+    ///
+    /// On the child-process carrier the future is dropped when the request
+    /// the plugin was answering ends first (its time ran out, the run was
+    /// cancelled), or when the plugin is closed or dropped; a plugin has at
+    /// most 64 calls open. Other carriers may let a call run to its end.
     async fn call(&self, call: HostCall<'_>) -> Result<Value, HostError>;
 }
 
@@ -42,8 +46,11 @@ pub struct HostCall<'a> {
     pub name: &'a str,
     /// Its arguments, as the plugin sent them (a JSON object, or `null`).
     pub arguments: &'a Value,
-    /// The plugin that called: the name it gave in `initialize`. Known to
-    /// the host, not claimed by the caller.
+    /// The plugin that called, by the name it gave itself in `initialize`:
+    /// good for a message. It is the plugin's own word, and two plugins
+    /// may give the same one. What cannot be forged is which plugin a
+    /// function was granted to: a host that must know who calls grants
+    /// each plugin its own function value.
     pub plugin: &'a str,
     /// The run the plugin says the call is for.
     pub run_id: Option<&'a str>,
@@ -536,6 +543,13 @@ impl FromPlugin for Inbox {
         if method != "host/call" {
             return refuse(-32601, format!("unknown method {method}"));
         }
+        // Not while it is still starting: it has not said what it is.
+        let Some(plugin) = self.name.get() else {
+            return refuse(
+                -32600,
+                "no host call before `initialize` is answered".into(),
+            );
+        };
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let Some(function) = self.functions.get(name) else {
             // Unknown and not granted read the same: a plugin learns
@@ -549,7 +563,7 @@ impl FromPlugin for Inbox {
         let call = HostCall {
             name,
             arguments: params.get("arguments").unwrap_or(&Value::Null),
-            plugin: self.name.get().map(String::as_str).unwrap_or(""),
+            plugin,
             run_id: text("run_id"),
             source: text("source"),
         };

@@ -1064,3 +1064,56 @@ async fn a_host_call_ends_with_the_request_it_belongs_to() {
         assert_eq!(plugin.exited(), None, "{runtime}: the plugin lives on");
     }
 }
+
+/// What a plugin asked of the host is no longer wanted once the plugin is
+/// closed: a host call still open then is stopped, whatever request it
+/// named.
+#[tokio::test]
+async fn closing_a_plugin_ends_its_open_host_calls() {
+    if !have("node") {
+        return;
+    }
+    let echo = Echo::new(Answer::Never);
+    let options = PluginOptions::new().host_function("echo", echo.clone());
+    let plugin = Plugin::spawn_with(conformance_plugin("node"), options)
+        .await
+        .expect("starts")
+        .with_tool_timeout(None);
+    let (agent, _) = scripted(vec![
+        call("ask_host", json!({"text": "hello"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin.clone());
+    let mut rx = agent.prompt("go").await;
+    for _ in 0..500 {
+        if !echo.calls.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        echo.calls.lock().unwrap().len(),
+        1,
+        "the function was called"
+    );
+    assert!(!echo.dropped.load(std::sync::atomic::Ordering::SeqCst));
+    plugin.close(Duration::from_secs(5)).await;
+    let mut dropped = false;
+    for _ in 0..100 {
+        dropped = echo.dropped.load(std::sync::atomic::Ordering::SeqCst);
+        if dropped {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        dropped,
+        "the host function ran on after its plugin was closed"
+    );
+    // The run ends too: the tool call failed with the plugin.
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while rx.recv().await.is_some() {}
+    });
+    assert!(ended.await.is_ok(), "the run did not end");
+    agent.finish().await;
+}

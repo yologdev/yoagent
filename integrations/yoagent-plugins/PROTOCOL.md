@@ -282,18 +282,22 @@ Result: a JSON object, the function's own.
 | `-32000` | The function failed. The message says why. |
 | `-32800` | The request named in `during` ended first. |
 
-- **Who called.** The host knows which plugin called, from the connection.
-  `source` is the plugin's own claim about which part of it called: good
-  for a message, not for deciding what is allowed.
+- **Who called.** The host knows which plugin called from the connection
+  the call came in on, and grants functions per connection. The plugin's
+  `name`, and `source` (which part of it called), are the plugin's own
+  words: good for a message, not for deciding what is allowed.
 - **A call belongs to a request.** It names it in `during`, and ends when
   that request ends, however it ends (answered, given up, cancelled): the
   host then stops the function and answers the call `-32800`. A call
   without `during`, or naming a request that is already over, belongs to
-  none and runs to its own end.
+  none: it ends when the plugin does. A host MAY bound how many calls a
+  plugin has open and refuse one beyond that with `-32000`. A call made
+  before `initialize` is answered is refused with `-32600`.
 - **Time.** The time limit of the request keeps running while its host call
   waits. A host gives no limit to a hook whose host calls wait on a person.
-- **Every call is answered**, so a plugin may wait for the reply without a
-  limit of its own.
+- **Every call is answered** while the connection lives, so a plugin may
+  wait for the reply without a limit of its own. When its input closes,
+  open calls get no reply.
 - **A tools-only plugin** may call the functions it was granted, like any
   other.
 

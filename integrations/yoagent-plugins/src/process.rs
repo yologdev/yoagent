@@ -34,6 +34,11 @@ const EXIT_GRACE: Duration = Duration::from_millis(500);
 /// How often a process is looked at while waiting for it to exit.
 const EXIT_POLL: Duration = Duration::from_millis(10);
 
+/// How many host calls one plugin may have open at once. A plugin chooses
+/// how many it makes, and each one may put a question to a person: past
+/// this many, a call is refused.
+const MAX_OPEN_HOST_CALLS: usize = 64;
+
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, CarrierError>>>;
 
 /// The last lines a plugin wrote to its standard error, at most
@@ -170,6 +175,11 @@ pub(crate) struct ProcessCarrier {
     /// For each host request with host calls open: what ends them when
     /// the request ends.
     host_calls: Mutex<HashMap<u64, CancellationToken>>,
+    /// Ends every host call still open: when the plugin is closed or
+    /// dropped. The parent of every token in `host_calls`.
+    all_host_calls: CancellationToken,
+    /// Host calls being served.
+    open_host_calls: Arc<AtomicUsize>,
     /// The host closed the plugin ([`Carrier::close`]).
     closed_by_host: AtomicBool,
     /// Killed when the carrier is dropped.
@@ -182,6 +192,8 @@ impl Drop for ProcessCarrier {
         // itself goes with the child (`kill_on_drop`).
         let child = self.child.get_mut().unwrap_or_else(|e| e.into_inner());
         kill_group(&self.group, child);
+        // What it asked of the host is no longer wanted.
+        self.all_host_calls.cancel();
     }
 }
 
@@ -243,6 +255,8 @@ impl ProcessCarrier {
             stderr_tail,
             group: Mutex::new(group),
             host_calls: Mutex::new(HashMap::new()),
+            all_host_calls: CancellationToken::new(),
+            open_host_calls: Arc::new(AtomicUsize::new(0)),
             closed_by_host: AtomicBool::new(false),
             child: Mutex::new(child),
         });
@@ -449,32 +463,56 @@ impl ProcessCarrier {
             self.send(reply(Err(error)));
             return;
         };
+        // How many it may have open is the host's to bound, not the
+        // plugin's to choose.
+        struct Open(Arc<AtomicUsize>);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        if self.open_host_calls.fetch_add(1, Ordering::Relaxed) >= MAX_OPEN_HOST_CALLS {
+            self.open_host_calls.fetch_sub(1, Ordering::Relaxed);
+            tracing::warn!(
+                method,
+                "a plugin has too many host calls open; this one is refused"
+            );
+            let error = CarrierError::Plugin {
+                code: -32000,
+                message: format!("more than {MAX_OPEN_HOST_CALLS} host calls are open"),
+            };
+            self.send(reply(Err(error)));
+            return;
+        }
+        let open = Open(self.open_host_calls.clone());
         // The call belongs to the host request the plugin is answering,
         // and ends with it. One that names none, or one that is over,
-        // is on its own.
-        let ended = params
-            .get("during")
-            .and_then(Value::as_u64)
-            .and_then(|during| {
-                let pending = self.pending.lock().unwrap();
-                pending.contains_key(&during).then(|| {
+        // ends with the plugin. `pending` is held while the token is
+        // made: the request cannot end in between and leave a token
+        // nobody cancels (`GiveUp` takes the two in the same order).
+        let ended = {
+            let pending = self.pending.lock().unwrap();
+            let during = params.get("during").and_then(Value::as_u64);
+            match during.filter(|during| pending.contains_key(during)) {
+                Some(during) => {
                     let mut calls = self.host_calls.lock().unwrap();
-                    calls.entry(during).or_default().clone()
-                })
-            });
+                    let token = calls.entry(during);
+                    token
+                        .or_insert_with(|| self.all_host_calls.child_token())
+                        .clone()
+                }
+                None => self.all_host_calls.clone(),
+            }
+        };
         let carrier = Arc::downgrade(self);
         tokio::spawn(async move {
-            let ended = async {
-                match &ended {
-                    Some(ended) => ended.cancelled().await,
-                    None => std::future::pending().await,
-                }
-            };
+            let _open = open;
+            let ended = ended.cancelled();
             let outcome = tokio::select! {
                 biased;
                 _ = ended => Err(CarrierError::Plugin {
                     code: -32800,
-                    message: "the request this call belongs to has ended".into(),
+                    message: "the request this call belongs to, or the plugin, has ended".into(),
                 }),
                 outcome = receiver.request(&method, params) => outcome,
             };
@@ -511,20 +549,18 @@ struct GiveUp<'a> {
 
 impl Drop for GiveUp<'_> {
     fn drop(&mut self) {
-        self.carrier.end_host_calls(self.id);
-        if self.answered {
-            return;
-        }
+        // The request leaves `pending` and its host calls end under one
+        // lock: a host call arriving now either still finds the request
+        // (and its token, cancelled here) or does not find it at all.
+        let waiting = {
+            let mut pending = self.carrier.pending.lock().unwrap();
+            let waiting = pending.remove(&self.id).is_some();
+            self.carrier.end_host_calls(self.id);
+            waiting
+        };
         // Only a request still waiting is cancelled: one the reader already
-        // failed (the plugin is gone) is not in `pending`.
-        if self
-            .carrier
-            .pending
-            .lock()
-            .unwrap()
-            .remove(&self.id)
-            .is_some()
-        {
+        // answered or failed (the plugin is gone) is not in `pending`.
+        if !self.answered && waiting {
             self.carrier.notify("cancel", json!({"id": self.id}));
         }
     }
@@ -601,6 +637,7 @@ impl Carrier for ProcessCarrier {
                 None => "it was closed by the host".into(),
             };
             self.close(why);
+            self.all_host_calls.cancel();
             // Closing its input is how a plugin is told to exit.
             let _ = self.out.send(Out::End);
         }

@@ -71,7 +71,8 @@ struct AskOwner;
 #[async_trait::async_trait]
 impl HostFunction for AskOwner {
     async fn call(&self, call: HostCall<'_>) -> Result<serde_json::Value, HostError> {
-        // `call.plugin` is who asks: known to the host, not claimed.
+        // `call.plugin` is the asking plugin's own name for itself. This
+        // function was granted to one plugin, which is what says who asks.
         let answer = ask_the_person(call.arguments["question"].as_str()).await;
         Ok(serde_json::json!({ "answer": answer }))
     }
