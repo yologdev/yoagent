@@ -72,20 +72,22 @@ let agent = Agent::from_config(config)
     .with_extension(policy.clone())
     .with_tool_source(tools.clone());
 
-policy.set(Plugin::spawn(command_v1).await?);
+policy.set(Plugin::spawn(command_v1).await?)?;
 // ... later, a new version:
-if let Some(old) = policy.set(Plugin::spawn(command_v2).await?) {
+if let Some(old) = policy.set(Plugin::spawn(command_v2).await?)? {
     old.close(Duration::from_secs(5)).await;
 }
 
 // Tool plugins, loaded and removed at any time, also in the middle of a
 // run. Their tools are offered as `<name>__<tool>` from the next turn.
 let search = Plugin::spawn_with(search_command, PluginOptions::new().tools_only()).await?;
-tools.set("search", search);
+tools.set("search", search)?;
 tools.remove("search");
 ```
 
-Nothing restarts by itself: the host starts the new plugin, puts it in, and
+The slot's mode and what it declares to the loop (`.required()`,
+`.filters_tool_output()`) are the slot's own; a plugin that declares more
+than its slot is refused. Nothing restarts by itself: the host starts the new plugin, puts it in, and
 ends the old one. A run that started with the old plugin keeps it to its
 end, so end the old one after its runs.
 

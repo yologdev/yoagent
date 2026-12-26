@@ -160,6 +160,10 @@ pub enum PluginError {
     },
     /// Its answer to `initialize` cannot be used. Says what is wrong.
     Invalid(String),
+    /// It cannot be put where the host tried to put it (a
+    /// [`PluginSlot`](crate::PluginSlot), a [`PluginTools`](crate::PluginTools)
+    /// name). Says why.
+    Unfit(String),
 }
 
 impl std::fmt::Display for PluginError {
@@ -176,6 +180,7 @@ impl std::fmt::Display for PluginError {
                 write!(f, "the plugin named no protocol version (a whole number)")
             }
             Self::Invalid(why) => write!(f, "the plugin's `initialize` answer is unusable: {why}"),
+            Self::Unfit(why) => write!(f, "the plugin cannot be used here: {why}"),
         }
     }
 }
@@ -1216,6 +1221,13 @@ struct PluginTool {
 }
 
 impl Plugin {
+    /// This plugin under `mode`, whatever it was made with: for a place that
+    /// has a mode of its own.
+    pub(crate) fn with_mode(mut self, mode: ExtensionMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
     /// One of this plugin's `initialize` tools under the name `offered_as`,
     /// for a host that offers it outside the plugin's hooks.
     pub(crate) fn tool_outside_runs(
@@ -1256,10 +1268,13 @@ impl AgentTool for PluginTool {
 
     async fn execute(&self, params: Value, ctx: ToolContext) -> Result<ToolResult, ToolError> {
         let name = &self.plugin.info.name;
-        let request = json!({
-            "run_id": self.run_id,
+        let mut request = json!({
             "call": {"id": ctx.tool_call_id, "name": self.info.name, "arguments": params},
         });
+        // Left out, not null, for a tool offered outside the plugin's runs.
+        if let Some(run_id) = &self.run_id {
+            request["run_id"] = json!(run_id);
+        }
         let limit = self.plugin.limits.tool;
         let answer = ask(
             &*self.plugin.carrier,

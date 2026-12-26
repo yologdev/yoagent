@@ -138,7 +138,7 @@ block it does not know as a failed request.
 
 #### Tool result
 
-`tool/call`: `run_id` is missing when the host offers the tool outside the
+`tool/call`: `run_id` is left out when the host offers the tool outside the
 plugin's runs (a plugin taken into use for its tools while a session is
 already running); the tool is then one of those `initialize` listed.
 

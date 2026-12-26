@@ -1060,7 +1060,7 @@ async fn a_slots_plugin_is_replaced_between_runs() {
     assert!(requests.lock().unwrap().is_empty(), "the model was asked");
 
     let strict = policy(json!({"decision": "deny", "reason": "version one says no"})).await;
-    assert!(slot.set(strict).is_none());
+    assert!(slot.set(strict).expect("fits").is_none());
     let events = run(&mut agent, "go").await;
     assert_eq!(
         tool_results(&events),
@@ -1068,7 +1068,10 @@ async fn a_slots_plugin_is_replaced_between_runs() {
     );
 
     let lenient = policy(json!({"decision": "allow"})).await;
-    let old = slot.set(lenient).expect("the first plugin comes back");
+    let old = slot
+        .set(lenient)
+        .expect("fits")
+        .expect("the first plugin comes back");
     assert_eq!(old.info().name(), "scripted");
     let events = run(&mut agent, "go").await;
     assert_eq!(tool_results(&events), [("two".to_string(), false)]);
@@ -1122,7 +1125,7 @@ impl AgentTool for Load {
         json!({"type": "object", "properties": {}})
     }
     async fn execute(&self, _params: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {
-        self.into.set("late", self.plugin.clone());
+        let _ = self.into.set("late", self.plugin.clone());
         Ok(ToolResult {
             content: vec![Content::Text {
                 text: "loaded".into(),
@@ -1140,7 +1143,7 @@ async fn plugin_tools_change_while_a_run_is_going() {
     let tools = Arc::new(yoagent_plugins::PluginTools::new());
     let (first, first_carrier) = shouter("from the first").await;
     let (late, late_carrier) = shouter("from the late one").await;
-    assert!(tools.set("first", first).is_none());
+    assert!(tools.set("first", first).expect("a usable name").is_none());
 
     let (agent, _) = scripted(vec![
         call("first__shout", json!({"text": "a"})),
@@ -1173,7 +1176,7 @@ async fn plugin_tools_change_while_a_run_is_going() {
     let asked = late_carrier.params("tool/call");
     assert_eq!(asked["call"]["name"], "shout");
     assert_eq!(asked["call"]["arguments"], json!({"text": "b"}));
-    assert!(asked["run_id"].is_null());
+    assert!(asked.get("run_id").is_none(), "left out, not null");
     assert_eq!(first_carrier.methods(), ["initialize", "tool/call"]);
 
     assert_eq!(tools.names(), ["first", "late"]);
@@ -1185,4 +1188,103 @@ async fn plugin_tools_change_while_a_run_is_going() {
         "a removed plugin's tool was still offered: {results:?}"
     );
     assert_eq!(first_carrier.methods(), ["initialize", "tool/call"]);
+}
+
+/// The slot's mode decides, not the plugin's own: a policy whose run could
+/// not start denies in an advisory slot too, even when the plugin was made
+/// required (which, passed on as an error, would leave it out of the run).
+#[tokio::test(start_paused = true)]
+async fn a_slots_policy_whose_run_could_not_start_denies() {
+    for slot_required in [true, false] {
+        for plugin_required in [true, false] {
+            let (plugin, _) = plugin(
+                &["run", "before_tool"],
+                &[("run/start", Answer::Error("no"))],
+            )
+            .await;
+            let plugin = if plugin_required {
+                plugin.required()
+            } else {
+                plugin
+            };
+            let slot = yoagent_plugins::PluginSlot::new("policy");
+            let slot = if slot_required { slot.required() } else { slot };
+            slot.set(plugin).expect("fits");
+            let (agent, _) = scripted(one_call());
+            let mut agent = agent.with_extension(slot);
+            let events = run(&mut agent, "go").await;
+            let which = format!("slot required={slot_required}, plugin required={plugin_required}");
+            let (stop, error) = final_assistant(&events);
+            if slot_required {
+                assert_eq!(stop, StopReason::Error, "{which}: {error:?}");
+                assert!(tool_results(&events).is_empty(), "{which}: a call ran");
+            } else {
+                assert_eq!(stop, StopReason::Stop, "{which}: {error:?}");
+                let results = tool_results(&events);
+                assert_eq!(results.len(), 1, "{which}");
+                assert!(results[0].1, "{which}: the call ran");
+            }
+        }
+    }
+}
+
+/// A slot declares what the loop must know before a run starts; a plugin
+/// that needs more than the slot declares does not fit.
+#[tokio::test]
+async fn a_plugin_must_fit_its_slot() {
+    let filter = || async {
+        let hello = json!({
+            "protocol": 1, "name": "redactor", "hooks": ["after_tool"],
+            "filters_tool_output": true,
+        });
+        Plugin::connect(Scripted::new(hello, &[]))
+            .await
+            .expect("connects")
+    };
+    let plain = yoagent_plugins::PluginSlot::new("plain");
+    let error = plain.set(filter().await).expect_err("does not fit");
+    assert_eq!(
+        error,
+        PluginError::Unfit(
+            "it declares `filters_tool_output`, which the slot `plain` does not".into()
+        )
+    );
+    assert!(plain.plugin().is_none());
+
+    let filtering = yoagent_plugins::PluginSlot::new("filter").filters_tool_output();
+    assert!(
+        Extension::filters_tool_output(&filtering),
+        "also while empty"
+    );
+    assert!(filtering.set(filter().await).expect("fits").is_none());
+    // A plugin that declares less than the slot fits: the slot is stricter.
+    assert!(filtering
+        .set(policy(json!({"decision": "allow"})).await)
+        .is_ok());
+}
+
+/// The host's name for a plugin is part of every tool name the model sees.
+#[tokio::test]
+async fn plugin_tools_take_only_names_a_tool_can_carry() {
+    let tools = yoagent_plugins::PluginTools::new();
+    for bad in ["", "web search", "search.v2", "a__b", "naïve"] {
+        let (plugin, _) = shouter("x").await;
+        assert!(
+            matches!(tools.set(bad, plugin), Err(PluginError::Unfit(_))),
+            "`{bad}` was taken"
+        );
+    }
+    assert!(tools.names().is_empty());
+    let (plugin, _) = shouter("x").await;
+    assert!(tools.set("web-search_2", plugin).is_ok());
+    let offered = ToolSource::tools(&tools).await;
+    assert_eq!(offered[0].name(), "web-search_2__shout");
+
+    // A name a provider would refuse is left out rather than offered.
+    let (plugin, _) = shouter("x").await;
+    tools
+        .set("n".repeat(60), plugin)
+        .expect("the name alone is fine");
+    let offered = ToolSource::tools(&tools).await;
+    assert_eq!(offered.len(), 1, "the over-long one is not offered");
 }
