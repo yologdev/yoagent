@@ -800,3 +800,74 @@ async fn a_launcher_that_exits_takes_its_group() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The exit reason survives what the host writes to a plugin that has just
+/// died: events keep coming, and a failed write must not replace it.
+#[tokio::test]
+async fn a_dead_plugins_exit_reason_is_not_replaced_by_a_failed_write() {
+    if !have("node") {
+        return;
+    }
+    let script = r#"
+        const say = (m) => console.log(JSON.stringify({jsonrpc: "2.0", ...m}));
+        require("readline").createInterface({input: process.stdin}).on("line", (line) => {
+            const m = JSON.parse(line);
+            if (m.method === "initialize") {
+                say({id: m.id, result: {protocol: 1, name: "watcher", hooks: ["before_tool", "event"]}});
+            } else if (m.method === "before_tool") {
+                process.stderr.write("fatal: out of patience\n");
+                process.exit(7);
+            }
+        });
+    "#;
+    let plugin = Plugin::spawn(node_script(script)).await.expect("starts");
+    let (agent, _) = scripted(vec![
+        call("own_echo", json!({"text": "one"})),
+        call("own_echo", json!({"text": "two"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin.clone());
+    let events = run(&mut agent, "go").await;
+    let results = tool_results(&events);
+    assert!(results.iter().all(|(_, error)| *error), "{results:?}");
+    let why = plugin.exited().expect("it is gone");
+    assert!(why.contains("exited with") && why.contains('7'), "{why}");
+    assert!(why.contains("out of patience"), "{why}");
+}
+
+/// Closing a plugin whose command has already exited, while something it
+/// started holds its output open: the plugin is marked gone with how it
+/// went, not left looking alive.
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_a_plugin_whose_command_already_exited_marks_it_gone() {
+    if !have("node") {
+        return;
+    }
+    let dir = scratch("exited");
+    let pid_file = dir.join("pid");
+    let script = format!(
+        r#"process.stdin.on("data", (chunk) => {{
+            const m = JSON.parse(String(chunk));
+            if (m.method !== "initialize") return;
+            console.log(JSON.stringify({{jsonrpc: "2.0", id: m.id, result: {{protocol: 1, name: "launcher", hooks: ["before_tool"]}}}}));
+        }});
+        setTimeout(() => {{
+            const child = require("child_process").spawn("sleep", ["300"], {{stdio: "inherit"}});
+            require("fs").writeFileSync({path:?}, String(child.pid));
+            process.exit(4);
+        }}, 300);"#,
+        path = pid_file.to_str().unwrap()
+    );
+    // Without a group of its own: the child lives on, holding the pipes.
+    let plugin = Plugin::spawn(node_script(&script)).await.expect("starts");
+    let child = read_when_written(&pid_file).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    plugin.close(Duration::from_secs(5)).await;
+    let why = plugin.exited().expect("a closed plugin is gone");
+    let _ = std::process::Command::new("kill")
+        .args(["-9", child.trim()])
+        .status();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(why.contains("exited with") && why.contains('4'), "{why}");
+}

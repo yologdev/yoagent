@@ -261,7 +261,11 @@ impl ProcessCarrier {
                 carrier.queued.fetch_sub(1, Ordering::Relaxed);
                 if let Err(e) = written {
                     // It no longer reads: nothing sent from here on arrives.
-                    carrier.close(format!("its input could not be written: {e}"));
+                    // Usually it has died, and how it went says more than
+                    // the failed write.
+                    let why = format!("its input could not be written: {e}");
+                    drop(carrier);
+                    Self::gone(writer, Some(why)).await;
                     return;
                 }
             }
@@ -302,8 +306,14 @@ impl ProcessCarrier {
                 Err(e) => break Some(format!("its output could not be read: {e}")),
             }
         };
-        // Its output has ended. Give it a moment to exit and to finish its
-        // standard error, so the reason says how it went.
+        Self::gone(carrier, why).await;
+    }
+
+    /// The plugin has stopped reading or writing: mark it gone, saying how
+    /// its process went when it has exited, else `why` (or that its output
+    /// closed while it runs on). Gives it a moment to exit and to finish
+    /// its standard error first, so the reason carries both.
+    async fn gone(carrier: Weak<Self>, why: Option<String>) {
         let started = tokio::time::Instant::now();
         let exit = loop {
             let Some(carrier) = carrier.upgrade() else {
@@ -332,7 +342,11 @@ impl ProcessCarrier {
     /// still to kill, the leader is first only looked at: once it is seen
     /// exited its group is killed, and only then is it collected (which
     /// frees its id, the group's).
-    fn exit_status(&self) -> Option<std::process::ExitStatus> {
+    ///
+    /// A status that cannot be read (a host that ignores SIGCHLD has it
+    /// collected unseen) is an exit too, with an unknown status: the
+    /// process is gone either way.
+    fn exit_status(&self) -> Option<String> {
         let mut child = self.child.lock().unwrap();
         #[cfg(unix)]
         if self.group.lock().unwrap().is_some() {
@@ -342,7 +356,11 @@ impl ProcessCarrier {
                 None => {}
             }
         }
-        child.try_wait().ok().flatten()
+        match child.try_wait() {
+            Ok(Some(status)) => Some(status.to_string()),
+            Ok(None) => None,
+            Err(e) => Some(format!("an unknown status ({e})")),
+        }
     }
 
     fn receive(&self, line: &str) {
@@ -500,16 +518,24 @@ impl Carrier for ProcessCarrier {
     }
 
     async fn close(&self, grace: Duration) {
-        if self.closed_by_host.swap(true, Ordering::SeqCst) {
-            return;
+        // Every caller waits until the process is gone; the first one marks
+        // it and tells it to exit.
+        if !self.closed_by_host.swap(true, Ordering::SeqCst) {
+            // A plugin that had already gone keeps its own reason (a host
+            // restarts a crashed plugin, not one it closed). Said here: its
+            // output may be held open by something it started, so the
+            // reader may never see it end.
+            let why = match self.exit_status() {
+                Some(status) => {
+                    let tail = self.stderr_tail.lock().unwrap().suffix();
+                    format!("it exited with {status}{tail}")
+                }
+                None => "it was closed by the host".into(),
+            };
+            self.close(why);
+            // Closing its input is how a plugin is told to exit.
+            let _ = self.out.send(Out::End);
         }
-        // A plugin that had already gone keeps its own reason (a host
-        // restarts a crashed plugin, not one it closed).
-        if self.exit_status().is_none() {
-            self.close("it was closed by the host".into());
-        }
-        // Closing its input is how a plugin is told to exit.
-        let _ = self.out.send(Out::End);
         let started = tokio::time::Instant::now();
         while self.exit_status().is_none() {
             if started.elapsed() >= grace {
