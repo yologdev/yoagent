@@ -85,6 +85,13 @@ export function definePlugin({
   onRunStart,
   onRunEnd,
 }) {
+  // A misspelt hook would be a policy that is never asked.
+  for (const [key, hook] of Object.entries(hooks)) {
+    if (!(key in HOOKS)) {
+      throw new Error(`unknown hook \`${key}\`: the hooks are ${Object.keys(HOOKS).join(", ")}`);
+    }
+    if (hook != null && typeof hook !== "function") throw new Error(`hook \`${key}\` is not a function`);
+  }
   const byMethod = new Map();
   for (const [key, method] of Object.entries(HOOKS)) {
     if (hooks[key]) byMethod.set(method, hooks[key]);
@@ -150,7 +157,11 @@ export function definePlugin({
     const { id, method } = message;
     const isRequest = typeof id === "number" || typeof id === "string";
     if (typeof method !== "string") {
-      if (isRequest) send({ id, error: { code: -32600, message: "a request has a method" } });
+      // With a `result` or an `error` it is a reply (to a request of this
+      // plugin's own), not a broken request.
+      if (isRequest && !("result" in message) && !("error" in message)) {
+        send({ id, error: { code: -32600, message: "a request has a method" } });
+      }
       return;
     }
     const given = message.params;

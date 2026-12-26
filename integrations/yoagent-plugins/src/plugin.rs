@@ -90,7 +90,8 @@ pub enum PluginError {
     NoAnswer(String),
     /// It answered `initialize` with an error: it refuses this host.
     Refused(String),
-    /// It speaks another protocol version (`None`: it named none).
+    /// It speaks another protocol version (`None`: it named none, or not as
+    /// a whole number).
     Protocol {
         /// The version the plugin answered with.
         plugin: Option<u64>,
@@ -110,7 +111,7 @@ impl std::fmt::Display for PluginError {
                 "the plugin speaks protocol {v}, this host {PROTOCOL}: upgrade the older side"
             ),
             Self::Protocol { plugin: None } => {
-                write!(f, "the plugin named no protocol version")
+                write!(f, "the plugin named no protocol version (a whole number)")
             }
             Self::Invalid(why) => write!(f, "the plugin's `initialize` answer is unusable: {why}"),
         }
@@ -127,6 +128,8 @@ enum CallError {
     Cancelled,
     /// A reply that is not what the method may answer.
     Invalid(String),
+    /// The run's `run/start` failed, so the plugin is not asked in it.
+    NotStarted(String),
 }
 
 impl std::fmt::Display for CallError {
@@ -136,6 +139,7 @@ impl std::fmt::Display for CallError {
             Self::Timeout(limit) => write!(f, "no answer within {limit:?}"),
             Self::Cancelled => f.write_str("the run was cancelled"),
             Self::Invalid(why) => write!(f, "an unusable answer ({why})"),
+            Self::NotStarted(why) => write!(f, "it could not start this run ({why})"),
         }
     }
 }
@@ -321,8 +325,10 @@ impl PluginInfo {
                 .filter(|hook| declared.contains(&hook.name()))
                 .collect()
         };
+        // Ignored, as the protocol says (a newer plugin may name more), but
+        // said aloud: a misspelt hook is a policy that judges nothing.
         for unknown in declared.iter().filter(|n| Hook::from_name(n).is_none()) {
-            tracing::debug!(plugin = %name, hook = %unknown, "a hook this host does not know; ignored");
+            tracing::warn!(plugin = %name, hook = %unknown, "a hook this host does not know; ignored");
         }
         let tools = match answer.get("tools").filter(|tools| !tools.is_null()) {
             Some(tools) => tool_infos(tools).map_err(PluginError::Invalid)?,
@@ -333,6 +339,18 @@ impl PluginInfo {
             flag("rechecks_modified_calls")?,
             flag("messages")?,
         );
+        // A flag is about a hook: without it the host would treat the plugin
+        // as a filter (or recheck) that is never asked.
+        for (set, flag, hook) in [
+            (filters, "filters_tool_output", "after_tool"),
+            (rechecks, "rechecks_modified_calls", "before_tool"),
+        ] {
+            if set && !declared.contains(&hook) {
+                return Err(PluginError::Invalid(format!(
+                    "`{flag}` without the `{hook}` hook"
+                )));
+            }
+        }
         Ok(Self {
             version: answer
                 .get("version")
@@ -477,6 +495,9 @@ impl Plugin {
         };
         let info = PluginInfo::parse(&answer, options.tools_only)?;
         let _ = inbox.name.set(info.name.clone());
+        if info.has(Hook::Event) && !carrier.carries_notifications() {
+            tracing::warn!(plugin = %info.name, "the plugin asked for events, which this carrier does not carry; it gets none");
+        }
         Ok(Self {
             carrier,
             info: Arc::new(info),
@@ -529,6 +550,35 @@ impl Plugin {
     }
 }
 
+impl Plugin {
+    /// `run/start` failed. An error here makes the loop fail the run for a
+    /// required or filtering plugin, which is right, but leave any other
+    /// one out of the run: its checks would then pass everything. So a
+    /// plugin with a check stays in the run, and each check fails closed.
+    fn not_started(
+        &self,
+        run: &RunContext<'_>,
+        why: String,
+    ) -> Result<Box<dyn RunHooks>, ExtensionError> {
+        let checks = [Hook::Input, Hook::BeforeTool, Hook::AfterTool]
+            .into_iter()
+            .any(|hook| self.info.has(hook));
+        let fails_the_run = self.mode == ExtensionMode::Required || self.info.filters_tool_output;
+        if fails_the_run || !checks || run.cancel.is_cancelled() {
+            return Err(ExtensionError::new(format!("run/start: {why}")));
+        }
+        tracing::warn!(run_id = %run.run_id, plugin = %self.info.name, "run/start failed; the plugin's checks refuse for this run: {why}");
+        Ok(Box::new(PluginRun {
+            tools: Vec::new(),
+            plugin: self.clone(),
+            run_id: run.run_id.to_string(),
+            cancel: run.cancel.clone(),
+            failure: Mutex::new(None),
+            not_started: Some(why),
+        }))
+    }
+}
+
 impl std::fmt::Debug for Plugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Plugin")
@@ -571,11 +621,18 @@ impl Extension for Plugin {
             let limit = self.limits.of(Hook::Run);
             let started = ask(&*self.carrier, "run/start", params, limit, Some(run.cancel))
                 .await
-                .map_err(|e| ExtensionError::new(format!("run/start: {e}")))?;
-            // A plugin whose tools depend on the run lists them here.
-            if let Some(listed) = started.get("tools").filter(|tools| !tools.is_null()) {
-                tools = tool_infos(listed)
-                    .map_err(|e| ExtensionError::new(format!("run/start: {e}")))?;
+                .map_err(|e| e.to_string())
+                .and_then(|started| {
+                    // A plugin whose tools depend on the run lists them here.
+                    match started.get("tools").filter(|tools| !tools.is_null()) {
+                        Some(listed) => tool_infos(listed).map(Some),
+                        None => Ok(None),
+                    }
+                });
+            match started {
+                Ok(Some(listed)) => tools = listed,
+                Ok(None) => {}
+                Err(why) => return self.not_started(run, why),
             }
         }
         Ok(Box::new(PluginRun {
@@ -584,6 +641,7 @@ impl Extension for Plugin {
             run_id: run.run_id.to_string(),
             cancel: run.cancel.clone(),
             failure: Mutex::new(None),
+            not_started: None,
         }))
     }
 }
@@ -596,6 +654,9 @@ struct PluginRun {
     run_id: String,
     cancel: CancellationToken,
     failure: Mutex<Option<String>>,
+    /// Why `run/start` failed, for a run the plugin stays in only to
+    /// refuse: its checks fail closed and nothing else is sent.
+    not_started: Option<String>,
 }
 
 impl PluginRun {
@@ -603,6 +664,9 @@ impl PluginRun {
     async fn ask(&self, hook: Hook, mut params: Value) -> Option<Result<Value, CallError>> {
         if !self.plugin.info.has(hook) {
             return None;
+        }
+        if let Some(why) = &self.not_started {
+            return Some(Err(CallError::NotStarted(why.clone())));
         }
         params["run_id"] = json!(self.run_id);
         let limit = self.plugin.limits.of(hook);
@@ -644,6 +708,24 @@ fn text_of(value: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// The text a decision is for (`note`, `continue`): without it the decision
+/// is not one.
+fn needed_text(answer: &Value) -> Option<String> {
+    answer
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// Why a plugin refused. The refusal stands without one.
+fn reason_of(answer: &Value) -> String {
+    match answer.get("reason").and_then(Value::as_str) {
+        Some(reason) if !reason.is_empty() => reason.to_string(),
+        _ => "(the plugin gave no reason)".to_string(),
+    }
 }
 
 fn call_json(call: &ToolCallRequest<'_>) -> Value {
@@ -719,7 +801,7 @@ impl RunHooks for PluginRun {
             None => InputDecision::Pass,
             Some(Ok(answer)) => match answer["decision"].as_str() {
                 Some("pass") => InputDecision::Pass,
-                Some("reject") => InputDecision::Reject(text_of(&answer, "reason")),
+                Some("reject") => InputDecision::Reject(reason_of(&answer)),
                 other => InputDecision::Reject(
                     self.failed(Hook::Input, format!("unknown decision {other:?}")),
                 ),
@@ -730,7 +812,7 @@ impl RunHooks for PluginRun {
     }
 
     async fn before_model(&mut self, turn: &TurnContext<'_>) -> TurnDecision {
-        if !self.plugin.info.has(Hook::BeforeModel) {
+        if !self.plugin.info.has(Hook::BeforeModel) || self.not_started.is_some() {
             return TurnDecision::Continue;
         }
         let params = json!({
@@ -744,9 +826,12 @@ impl RunHooks for PluginRun {
             None => TurnDecision::Continue,
             Some(Ok(answer)) => match answer["decision"].as_str() {
                 Some("continue") => TurnDecision::Continue,
-                Some("note") => TurnDecision::Note(text_of(&answer, "text")),
-                Some("stop") => TurnDecision::Stop(text_of(&answer, "reason")),
-                Some("fail") => TurnDecision::Fail(text_of(&answer, "reason")),
+                Some("note") => match needed_text(&answer) {
+                    Some(text) => TurnDecision::Note(text),
+                    None => TurnDecision::Fail("before_model: `note` without `text`".into()),
+                },
+                Some("stop") => TurnDecision::Stop(reason_of(&answer)),
+                Some("fail") => TurnDecision::Fail(reason_of(&answer)),
                 other => TurnDecision::Fail(format!("before_model: unknown decision {other:?}")),
             },
             // A cancelled run is not the plugin's failure.
@@ -780,7 +865,7 @@ impl RunHooks for PluginRun {
             ) {
                 (Some("allow"), _) => ToolDecision::Allow,
                 (Some("modify"), Some(arguments)) => ToolDecision::Modify(arguments.clone()),
-                (Some("deny"), _) => ToolDecision::Deny(text_of(&answer, "reason")),
+                (Some("deny"), _) => ToolDecision::Deny(reason_of(&answer)),
                 (other, _) => {
                     deny(self.failed(Hook::BeforeTool, format!("unusable decision {other:?}")))
                 }
@@ -839,7 +924,7 @@ impl RunHooks for PluginRun {
     }
 
     async fn on_stop(&mut self, stop: &StopContext<'_>) -> StopDecision {
-        if !self.plugin.info.has(Hook::Stop) {
+        if !self.plugin.info.has(Hook::Stop) || self.not_started.is_some() {
             return StopDecision::Accept;
         }
         let (answer_text, stop_reason) = match stop.answer {
@@ -863,8 +948,14 @@ impl RunHooks for PluginRun {
             None => StopDecision::Accept,
             Some(Ok(answer)) => match answer["decision"].as_str() {
                 Some("accept") => StopDecision::Accept,
-                Some("continue") => StopDecision::Continue(text_of(&answer, "text")),
-                Some("fail") => StopDecision::Fail(text_of(&answer, "reason")),
+                Some("continue") => match needed_text(&answer) {
+                    Some(text) => StopDecision::Continue(text),
+                    None => {
+                        self.failed(Hook::Stop, "`continue` without `text`");
+                        StopDecision::Accept
+                    }
+                },
+                Some("fail") => StopDecision::Fail(reason_of(&answer)),
                 other => {
                     self.failed(Hook::Stop, format!("unknown decision {other:?}"));
                     StopDecision::Accept
@@ -880,7 +971,10 @@ impl RunHooks for PluginRun {
     fn on_event(&self, event: &AgentEvent) {
         let info = &self.plugin.info;
         let carrier = &self.plugin.carrier;
-        if !info.has(Hook::Event) || !carrier.carries_notifications() || carrier.closed().is_some()
+        if !info.has(Hook::Event)
+            || self.not_started.is_some()
+            || !carrier.carries_notifications()
+            || carrier.closed().is_some()
         {
             return;
         }
@@ -906,7 +1000,8 @@ impl RunHooks for PluginRun {
     }
 
     async fn finish(&mut self, outcome: &RunOutcome) {
-        if !self.plugin.info.has(Hook::Run) {
+        // A run the plugin did not start has no end to tell it of.
+        if !self.plugin.info.has(Hook::Run) || self.not_started.is_some() {
             return;
         }
         let (end, reason) = match outcome.end() {
@@ -927,7 +1022,7 @@ impl RunHooks for PluginRun {
             None,
         );
         if let Err(e) = ended.await {
-            tracing::debug!(plugin = %self.plugin.info.name, "run/end: {e}");
+            tracing::warn!(plugin = %self.plugin.info.name, run_id = %self.run_id, "run/end: {e}");
         }
     }
 }
@@ -989,7 +1084,12 @@ impl AgentTool for PluginTool {
             None => false,
         };
         if is_error {
-            return Err(ToolError::Failed(texts(&content)));
+            let text = texts(&content);
+            return Err(ToolError::Failed(if text.is_empty() {
+                format!("plugin {name}: the tool failed without a message")
+            } else {
+                text
+            }));
         }
         Ok(ToolResult {
             content,

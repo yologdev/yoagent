@@ -83,8 +83,8 @@ Result:
 | `version` | string, optional | The plugin's own version. Informational. |
 | `hooks` | list of strings | The hooks it wants: any of `run`, `input`, `before_model`, `before_tool`, `after_tool`, `stop`, `event`; `[]` for none. Unknown names are ignored. Required: a host refuses a plugin whose `hooks` is missing or not a list of strings, since it would judge nothing without saying so. |
 | `tools` | list of [tools](#tool), optional | The tools it offers to every run. |
-| `filters_tool_output` | boolean, optional | Its `after_tool` removes something that must not get out. The host then withholds partial tool output, and withholds a result this hook could not filter. |
-| `rechecks_modified_calls` | boolean, optional | Its `before_tool` is asked again when a later extension rewrote the arguments: a second request with the same `call.id` and the new arguments, not marked as a second look. A `deny` there wins; a `modify` there is ignored. |
+| `filters_tool_output` | boolean, optional | Its `after_tool` removes something that must not get out. The host then withholds partial tool output, and withholds a result this hook could not filter. A host refuses a plugin that sets it without the `after_tool` hook. |
+| `rechecks_modified_calls` | boolean, optional | Its `before_tool` is asked again when a later extension rewrote the arguments: a second request with the same `call.id` and the new arguments, not marked as a second look. A `deny` there wins; a `modify` there is ignored. A host refuses a plugin that sets it without the `before_tool` hook. |
 | `messages` | boolean, optional | Send the conversation with `before_model` and `stop`. |
 | `events` | list of strings, optional | With the `event` hook: the [event](#event) types to send. Missing: all. |
 
@@ -165,8 +165,9 @@ read the parts. Missing when the host found no request.
 #### Messages and events
 
 `messages` (when the plugin asked for them) is the conversation in the
-host's own JSON form: for yoagent, its `Message` serialization, which is
-also what it stores in sessions. `stop_reason` is the answer's stop reason
+host's own JSON form: for yoagent, its message serialization, which is
+also what it stores in sessions (at `stop` the list may hold the host's
+custom messages too, which the model never sees). `stop_reason` is the answer's stop reason
 in the same form (`stop`, `length`, ...). `answer` is the answer's text.
 `continues` counts how often this run was already told to continue at
 `stop`.
@@ -236,6 +237,15 @@ The host installs each plugin as **required** or **advisory**. Beyond the
 table: a required plugin's failure fails the run; an advisory plugin's is
 logged and the run goes on. A cancelled run is not a plugin's failure.
 
+A plugin whose `run/start` failed is asked nothing more in that run, and
+gets no `run/end` for it. Its `input`, `before_tool` and `after_tool` then
+fail as the table says, so a policy that could not start a run denies in
+it.
+
+A decision that needs a `text` (`note`, `continue`) and has none, or an
+empty one, is a failed request. A refusal (`reject`, `deny`, `stop`,
+`fail`) stands without its `reason`.
+
 How long the host waits is the host's setting, per hook. A hook a person
 answers may be given no limit.
 
@@ -296,8 +306,8 @@ The host starts the plugin as a process and owns its standard streams.
 
 - **Framing.** JSON-RPC 2.0, one message per line, UTF-8, `\n` (U+000A)
   between messages and none inside one. U+000A is the only line end: a
-  reader MUST NOT split at U+2028, U+2029 or a lone U+000D, which JSON
-  allows unescaped inside strings. Bytes that are not UTF-8 are read as
+  reader MUST NOT split at U+2028 or U+2029, which JSON allows unescaped
+  inside strings, nor at a lone U+000D, which may stand between tokens. Bytes that are not UTF-8 are read as
   U+FFFD, not as the end of the stream. The host writes to the plugin's standard
   input and reads its standard output. There is no size limit in the
   protocol; a host MAY refuse a line it finds too large and treat the
@@ -311,7 +321,8 @@ The host starts the plugin as a process and owns its standard streams.
 - **A line that is not a message** (not JSON, not an object, empty) is
   skipped by whoever reads it, host or plugin. It is not answered, and the
   messages after it are read as usual. A plugin answers `-32600` to an
-  object that has an `id` but no `method`.
+  object that has an `id` and none of `method`, `result` and `error`. One
+  with a `result` or an `error` is a reply, and is never answered.
 - **Closing.** The host closes the plugin's standard input. The plugin MUST
   exit when it reads end of input; it need not answer requests still
   running. A host MAY kill the plugin instead of waiting for it to exit, so
@@ -355,5 +366,5 @@ through `conformance/cases.json`: a list of messages to send and replies to
 expect, which needs no yoagent to run.
 
 The host side is checked by this crate's tests (`tests/rules_test.rs`): a
-scripted plugin that fails in each way the [Failure](#failure) table
-names.
+scripted plugin that fails each request of the [Failure](#failure) table
+in each way, except `run/end`.

@@ -76,7 +76,8 @@ list in the case names items the plugin's list must contain. `{"$any":
 that type; `{"$absent": true}` requires the member to be missing or `null`;
 `{"$exactly": [...]}` is a list of exactly those items, in order.
 
-When a case ends, everything the plugin sent must have been expected. A
+When a case ends, the runner closes the plugin's input and reads its
+output to the end; everything the plugin sent must have been expected. A
 reply nothing asked for (to a notification, a second one, with `id: null`)
 fails the case. Its `log` notifications are allowed, and so is an answer to
 a request the case cancelled.

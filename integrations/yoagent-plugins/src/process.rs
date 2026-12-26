@@ -50,6 +50,8 @@ pub(crate) struct ProcessCarrier {
     next_id: AtomicU64,
     /// Lines handed to the writer and not yet written.
     queued: AtomicUsize,
+    /// Events not sent because the plugin was that far behind.
+    dropped_events: AtomicU64,
     /// Why the process is gone, once it is.
     closed: Mutex<Option<String>>,
     receiver: OnceLock<Arc<dyn FromPlugin>>,
@@ -87,6 +89,7 @@ impl ProcessCarrier {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             queued: AtomicUsize::new(0),
+            dropped_events: AtomicU64::new(0),
             closed: Mutex::new(None),
             receiver: OnceLock::new(),
             _child: child,
@@ -175,17 +178,25 @@ impl ProcessCarrier {
                     .as_u64()
                     .and_then(|id| self.pending.lock().unwrap().remove(&id))
                 else {
-                    // Answered after the host gave up: nobody waits.
+                    // An id this host gave out: answered after it gave up,
+                    // nobody waits. Any other id is the plugin's mistake,
+                    // and its requests will look unanswered.
+                    let given_out = id
+                        .as_u64()
+                        .is_some_and(|id| id < self.next_id.load(Ordering::Relaxed));
+                    if !given_out {
+                        tracing::warn!(%id, "a plugin answered a request this host did not send; skipped");
+                    }
                     return;
                 };
                 let answer = match message.get("error").filter(|error| !error.is_null()) {
                     Some(error) => Err(CarrierError::Plugin {
                         code: error.get("code").and_then(Value::as_i64).unwrap_or(-32000),
-                        message: error
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("(no message)")
-                            .to_string(),
+                        message: match error.get("message").and_then(Value::as_str) {
+                            Some(message) => message.to_string(),
+                            // Not the protocol's shape: say what came.
+                            None => error.as_str().unwrap_or("(no message)").to_string(),
+                        },
                     }),
                     None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
                 };
@@ -276,6 +287,15 @@ impl Carrier for ProcessCarrier {
 
     fn notify(&self, method: &str, params: Value) {
         if method == "event" && self.queued.load(Ordering::Relaxed) >= MAX_QUEUED_EVENTS {
+            // Said at the 1st, 2nd, 4th, 8th… drop: an observer that misses
+            // events must be visible, without a line per event.
+            let dropped = self.dropped_events.fetch_add(1, Ordering::Relaxed) + 1;
+            if dropped.is_power_of_two() {
+                tracing::warn!(
+                    dropped,
+                    "a plugin is not reading fast enough; events are being dropped"
+                );
+            }
             return;
         }
         self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));

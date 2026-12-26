@@ -30,8 +30,7 @@ definePlugin({
 
 ## Using it
 
-```rust,no_run
-# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+```rust
 use yoagent::provider::ModelConfig;
 use yoagent::Agent;
 use yoagent_plugins::Plugin;
@@ -43,7 +42,6 @@ command.arg("no-secrets.mjs");
 
 let policy = Plugin::spawn(command).await?.required();
 let agent = Agent::from_config(ModelConfig::mock()).with_extension(policy);
-# let _ = agent; Ok(()) }
 ```
 
 One plugin is one extension. How several plugins combine, in which order

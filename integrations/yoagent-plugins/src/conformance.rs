@@ -190,6 +190,29 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Read the plugin's output to its end, keeping the messages.
+    async fn drain(&mut self, wait: Duration) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let line = match tokio::time::timeout_at(deadline, self.lines.next_line()).await {
+                Err(_) => {
+                    return Err("the plugin did not close its output after its input closed".into())
+                }
+                Ok(Err(e)) => return Err(format!("the plugin's output could not be read: {e}")),
+                Ok(Ok(None)) => return Ok(()),
+                Ok(Ok(Some(line))) => line,
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let message: Value = serde_json::from_str(&line)
+                .map_err(|_| format!("the plugin wrote a line that is not JSON: {line}"))?;
+            self.seen.push(message);
+        }
+    }
+}
+
 /// Whether `message` is what `expected` is about: the reply with its id, or
 /// the notification with its method.
 fn same_message(expected: &Value, message: &Value) -> bool {
@@ -229,6 +252,10 @@ async fn run_case(case: &Value, initialize: &Value, mut command: Command) -> Res
             .await
             .map_err(|e| format!("step {}: {e}", at + 1))?;
     }
+    // Read whatever else the plugin wrote: its input is closed, so it exits
+    // and its output ends.
+    session.stdin = None;
+    session.drain(WAIT).await?;
     // Everything the plugin sent must have been expected: a reply to a
     // notification, a second reply, or a request of its own is a fault. Its
     // log lines, and an answer to a request the case cancelled, are not.

@@ -59,3 +59,38 @@ async fn a_plugin_that_does_not_conform_is_reported() {
     // Everything but "a newer host..." (which only reads `protocol`).
     assert_eq!(failed, report.cases.len() - skipped - 1, "{report}");
 }
+
+/// A message nothing asked for fails the case, also when it comes after
+/// the case's last expected message.
+#[tokio::test]
+async fn a_stray_message_fails_its_case() {
+    if !common::have("node") {
+        return;
+    }
+    // Conforms, except that it answers every request twice, the second
+    // time a little later.
+    let script = r#"
+        const say = (m) => console.log(JSON.stringify({jsonrpc: "2.0", ...m}));
+        require("readline").createInterface({input: process.stdin}).on("line", (line) => {
+            const m = JSON.parse(line);
+            const result = m.method === "initialize" ? {protocol: 1, name: "twice", hooks: ["input"]} : {decision: "pass"};
+            say({id: m.id, result});
+            if (m.method !== "initialize") setTimeout(() => say({id: m.id, result}), 50);
+        }).on("close", () => setTimeout(() => process.exit(0), 200));
+    "#;
+    let cases = r#"{"initialize": {"protocol": 1, "host": {"name": "t"}}, "cases": [
+        {"name": "one answer", "steps": [
+            {"send": {"id": 1, "method": "input", "params": {"run_id": "r", "text": "hi"}}},
+            {"expect": {"id": 1, "result": {"decision": "pass"}}}
+        ]}
+    ]}"#;
+    let report = conformance::run(cases, &[], || {
+        let mut command = tokio::process::Command::new("node");
+        command.args(["-e", script]);
+        command
+    })
+    .await
+    .expect("the suite is readable");
+    let failure = report.cases[0].failure.clone().unwrap_or_default();
+    assert!(failure.contains("nothing asked for"), "{report}");
+}

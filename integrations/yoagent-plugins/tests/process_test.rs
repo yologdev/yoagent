@@ -342,6 +342,10 @@ async fn output_that_is_not_utf8_does_not_end_the_plugin() {
         const say = (m) => console.log(JSON.stringify({jsonrpc: "2.0", ...m}));
         const junk = Buffer.from([0xff, 0xfe, 0x0a]);
         process.stderr.write(junk);
+        // More than a pipe holds: a host that stopped reading standard
+        // error at the bad bytes would leave this plugin blocked.
+        require("fs").writeSync(2, Buffer.alloc(1 << 20, 0x2e));
+        process.stderr.write("\n");
         require("readline").createInterface({input: process.stdin}).on("line", (line) => {
             const m = JSON.parse(line);
             process.stderr.write(junk);
@@ -398,6 +402,7 @@ async fn a_plugin_that_closes_its_input_is_gone() {
     let ended = tokio::time::timeout(Duration::from_secs(30), run(&mut agent, "go")).await;
     let events = ended.expect("the calls did not wait for the limit");
     let results = tool_results(&events);
+    assert_eq!(results.len(), 2, "{results:?}");
     assert!(
         results
             .iter()

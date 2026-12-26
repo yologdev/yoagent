@@ -203,7 +203,11 @@ class Plugin:
         hook = None if method == "event" else self.hooks.get(method)
         if hook is None:
             raise ProtocolError(-32601, f"unknown method {method}")
-        return hook(params, ctx) or {}
+        # Only "nothing" stands for `{}`: any other wrong answer (a list, a
+        # number) goes out as it is, and the host refuses it. Turning it
+        # into `{}` would tell the host "keep the output" for a filter.
+        result = hook(params, ctx)
+        return {} if result is None else result
 
     def _answer(self, request_id, method, params, ctx):
         try:
@@ -212,6 +216,9 @@ class Plugin:
             self._send({"id": request_id, "error": {"code": error.code, "message": str(error)}})
         except Exception as error:  # the host gets the message, not a dead process
             self._send({"id": request_id, "error": {"code": -32000, "message": str(error)}})
+        except BaseException as error:  # `sys.exit()` in a handler ends its thread only
+            message = f"the handler ended with {type(error).__name__}"
+            self._send({"id": request_id, "error": {"code": -32000, "message": message}})
         finally:
             with self._lock:
                 self._running.pop(request_id, None)
@@ -246,7 +253,9 @@ class Plugin:
             request_id = message.get("id")
             is_request = type(request_id) in (int, str)
             if not isinstance(method, str):
-                if is_request:
+                # With a `result` or an `error` it is a reply (to a request
+                # of this plugin's own), not a broken request.
+                if is_request and "result" not in message and "error" not in message:
                     error = {"code": -32600, "message": "a request has a method"}
                     self._send({"id": request_id, "error": error})
                 continue

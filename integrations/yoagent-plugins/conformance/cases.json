@@ -205,12 +205,23 @@
       ]
     },
     {
+      "name": "a reply is never answered",
+      "steps": [
+        {"send": {"id": 7, "error": {"code": -32601, "message": "unknown method"}}},
+        {"send": {"id": 8, "result": {}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}}
+      ]
+    },
+    {
       "name": "only a line feed ends a message",
       "steps": [
         {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "echo", "arguments": {"text": "café 你好 🚀 a b c\u0085d"}}}}},
         {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "café 你好 🚀 a b c\u0085d"}]}}}},
         {"send_line": "{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"input\", \"params\": {\"run_id\": \"r1\", \"text\": \"hello\"}}\r"},
-        {"expect": {"id": 2, "result": {"decision": "pass"}}}
+        {"expect": {"id": 2, "result": {"decision": "pass"}}},
+        {"send_line": "{\"jsonrpc\": \"2.0\",\r \"id\": 3, \"method\": \"input\",\r\"params\": {\"run_id\": \"r1\", \"text\": \"hello\"}}"},
+        {"expect": {"id": 3, "result": {"decision": "pass"}}}
       ]
     },
     {

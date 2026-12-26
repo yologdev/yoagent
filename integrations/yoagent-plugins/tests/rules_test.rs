@@ -301,9 +301,27 @@ async fn an_advisory_plugins_fail_does_not_end_the_run() {
 async fn a_turn_or_stop_hook_that_cannot_answer_follows_the_mode() {
     for hook in ["before_model", "stop", "run"] {
         let method = if hook == "run" { "run/start" } else { hook };
-        for (how, answer) in failures() {
+        let mut ways = failures();
+        // A decision without the text it is for is not one.
+        match hook {
+            "before_model" => ways.push((
+                "a note without text",
+                Answer::Result(json!({"decision": "note"})),
+            )),
+            "stop" => ways.push((
+                "a continue without text",
+                Answer::Result(json!({"decision": "continue", "text": ""})),
+            )),
+            _ => ways.push((
+                "tools that are no list",
+                Answer::Result(json!({"tools": "all of them"})),
+            )),
+        }
+        for (how, answer) in ways {
             // Any object without `tools` is a valid answer to `run/start`.
-            if hook == "run" && matches!(answer, Answer::Result(Value::Object(_))) {
+            let no_tools = |answer: &Value| answer.get("tools").is_none();
+            if hook == "run" && matches!(&answer, Answer::Result(v) if v.is_object() && no_tools(v))
+            {
                 continue;
             }
             for required in [true, false] {
@@ -442,7 +460,7 @@ async fn a_plugins_decisions_are_applied() {
 }
 
 #[tokio::test]
-async fn a_denial_a_rejection_and_a_continue_carry_the_plugins_words() {
+async fn a_denial_a_failure_and_a_rejection_carry_the_plugins_words() {
     let (plugin, _) = plugin(
         &["before_tool", "stop"],
         &[
@@ -763,6 +781,14 @@ async fn a_plugin_that_cannot_be_used_says_why() {
             "`filters_tool_output` is not a boolean",
         ),
         (
+            json!({"protocol": 1, "name": "p", "hooks": ["before_tool"], "filters_tool_output": true}),
+            "`filters_tool_output` without the `after_tool` hook",
+        ),
+        (
+            json!({"protocol": 1, "name": "p", "hooks": ["after_tool"], "rechecks_modified_calls": true}),
+            "`rechecks_modified_calls` without the `before_tool` hook",
+        ),
+        (
             json!({"protocol": 1, "name": "p", "hooks": ["event"], "events": "agentEnd"}),
             "`events` is not a list of strings",
         ),
@@ -790,4 +816,180 @@ async fn a_plugin_that_cannot_be_used_says_why() {
         connect(Answer::Hang).await,
         PluginError::NoAnswer("no answer within 2s".into())
     );
+}
+
+/// The ways `run/start` can fail.
+fn failed_starts() -> Vec<(&'static str, Answer)> {
+    vec![
+        ("an error", Answer::Error("no")),
+        ("no answer", Answer::Hang),
+        ("gone", Answer::Gone),
+        ("not an object", Answer::Result(json!("ok"))),
+        (
+            "tools that are no list",
+            Answer::Result(json!({"tools": "all of them"})),
+        ),
+    ]
+}
+
+/// A policy that could not start a run does not sit the run out, which
+/// would allow everything: it stays, and denies. It is asked nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_policy_whose_run_could_not_start_denies_in_it() {
+    for (how, answer) in failed_starts() {
+        for required in [true, false] {
+            let (plugin, carrier) =
+                plugin(&["run", "before_tool"], &[("run/start", answer.clone())]).await;
+            let plugin = if required { plugin.required() } else { plugin };
+            let (agent, _) = scripted(one_call());
+            let mut agent = agent.with_extension(plugin);
+            let events = run(&mut agent, "go").await;
+            let (stop, error) = final_assistant(&events);
+            if required {
+                assert_eq!(stop, StopReason::Error, "{how}: {error:?}");
+                assert!(error.unwrap_or_default().contains("run/start"), "{how}");
+                assert!(tool_results(&events).is_empty(), "{how}: a call ran");
+            } else {
+                assert_eq!(stop, StopReason::Stop, "{how}: {error:?}");
+                let results = tool_results(&events);
+                assert_eq!(results.len(), 1, "{how}: {results:?}");
+                assert!(results[0].1, "{how}: the call ran");
+                assert!(
+                    results[0].0.contains("could not start this run"),
+                    "{how}: {results:?}"
+                );
+            }
+            assert_eq!(carrier.methods(), ["initialize", "run/start"], "{how}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_check_whose_run_could_not_start_rejects() {
+    for (how, answer) in failed_starts() {
+        let (plugin, carrier) = plugin(&["run", "input"], &[("run/start", answer)]).await;
+        let (agent, requests) = scripted(vec![text("never sent")]);
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "go").await;
+        let reason = rejection(&events).unwrap_or_else(|| panic!("{how}: the input passed"));
+        assert!(
+            reason.contains("could not start this run"),
+            "{how}: {reason}"
+        );
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "{how}: the model was asked"
+        );
+        assert_eq!(carrier.methods(), ["initialize", "run/start"], "{how}");
+    }
+}
+
+/// A filter is what the loop fails the run for, in either mode: the flag
+/// reaches the loop.
+#[tokio::test(start_paused = true)]
+async fn a_filter_whose_run_could_not_start_fails_the_run() {
+    for (how, answer) in failed_starts() {
+        let hello = json!({
+            "protocol": 1, "name": "scripted", "hooks": ["run", "after_tool"],
+            "filters_tool_output": true,
+        });
+        let carrier = Scripted::new(hello, &[("run/start", answer)]);
+        let plugin = Plugin::connect(carrier.clone()).await.expect("connects");
+        let plugin = plugin.with_hook_timeout(Duration::from_millis(200));
+        let (agent, _) = scripted(one_call());
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "go").await;
+        let (stop, error) = final_assistant(&events);
+        assert_eq!(stop, StopReason::Error, "{how}: {error:?}");
+        assert!(tool_results(&events).is_empty(), "{how}: a call ran");
+    }
+}
+
+/// `stop` at `before_model` ends the run before the model is asked, in
+/// either mode, and is not a failure.
+#[tokio::test]
+async fn a_plugin_can_stop_the_run_before_the_model_is_asked() {
+    for required in [true, false] {
+        let (plugin, _) = plugin(
+            &["before_model"],
+            &[(
+                "before_model",
+                Answer::Result(json!({"decision": "stop", "reason": "over budget"})),
+            )],
+        )
+        .await;
+        let plugin = if required { plugin.required() } else { plugin };
+        let (agent, requests) = scripted(vec![text("never sent")]);
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "go").await;
+        assert!(requests.lock().unwrap().is_empty(), "the model was asked");
+        let Some(AgentEvent::AgentEnd { messages, .. }) = events.last() else {
+            panic!("no AgentEnd");
+        };
+        let said = format!("{messages:?}");
+        assert!(said.contains("over budget"), "{said}");
+        assert!(!said.contains("Error"), "a stop is not a failure: {said}");
+    }
+}
+
+/// A refusal stands without its reason, and says that none was given.
+#[tokio::test]
+async fn a_refusal_without_a_reason_stands() {
+    let (plugin, _) = plugin(
+        &["before_tool"],
+        &[("before_tool", Answer::Result(json!({"decision": "deny"})))],
+    )
+    .await;
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(plugin.required());
+    let events = run(&mut agent, "go").await;
+    assert_eq!(
+        tool_results(&events),
+        [(
+            "Tool call denied: (the plugin gave no reason)".to_string(),
+            true
+        )]
+    );
+    assert_eq!(final_assistant(&events).0, StopReason::Stop);
+}
+
+/// A cancelled run is not the plugin's failure, even a required one's.
+#[tokio::test]
+async fn a_cancelled_run_is_not_a_required_plugins_failure() {
+    for hook in ["before_tool", "before_model", "stop"] {
+        let (plugin, carrier) = plugin(&[hook], &[(hook, Answer::Hang)]).await;
+        let which = match hook {
+            "before_tool" => Hook::BeforeTool,
+            "before_model" => Hook::BeforeModel,
+            _ => Hook::Stop,
+        };
+        let plugin = plugin.with_timeout_for(which, None).required();
+        let (agent, _) = scripted(one_call());
+        let mut agent = agent.with_extension(plugin);
+        let mut rx = agent.prompt("go").await;
+        // Until the plugin is asked.
+        for _ in 0..500 {
+            if carrier.methods().iter().any(|m| m == hook) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            carrier.methods().iter().any(|m| m == hook),
+            "{hook}: not asked"
+        );
+        agent.abort();
+        let mut events = Vec::new();
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+        });
+        assert!(ended.await.is_ok(), "{hook}: the run did not end");
+        agent.finish().await;
+        let said = format!("{events:?}");
+        assert!(!said.contains("stop_reason: Error"), "{hook}: {said}");
+        assert!(!said.contains("[Extension failed:"), "{hook}: {said}");
+        assert_eq!(*carrier.given_up.lock().unwrap(), [hook], "{hook}");
+    }
 }
