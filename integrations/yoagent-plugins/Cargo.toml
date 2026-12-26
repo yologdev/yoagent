@@ -1,0 +1,59 @@
+[package]
+name = "yoagent-plugins"
+version = "0.0.0"
+edition = "2021"
+resolver = "3"
+description = "Run yoagent extensions outside the agent's process, in any language: one yoagent Extension per plugin, speaking a small request/reply protocol"
+license = "MIT"
+repository = "https://github.com/yologdev/yoagent"
+documentation = "https://docs.rs/yoagent-plugins"
+readme = "README.md"
+keywords = ["agent", "llm", "plugin", "yoagent"]
+categories = ["asynchronous", "development-tools"]
+authors = ["Yuanhao <yuanhao@yolog.dev>"]
+# Notes for contributors' coding agents, not for users of the crate.
+exclude = ["CLAUDE.md"]
+# Not published yet: the first release follows the hardened process carrier.
+publish = false
+rust-version = "1.86"
+
+[features]
+default = ["process"]
+# The child-process carrier (`Plugin::spawn`) and the conformance runner.
+# Without it the crate is the protocol and the plugin client only, which
+# build for wasm32.
+process = ["tokio/process", "tokio/io-util", "tokio/rt", "tokio/time", "dep:libc"]
+
+[dependencies]
+# yoagent's types are in this crate's API: a yoagent minor bump is a minor
+# bump here. No default features: whether the agent has the native tools is
+# the application's choice, not this crate's.
+yoagent = { path = "../..", version = "0.28.0", default-features = false }
+async-trait = "0.1"
+serde = "1"
+serde_json = "1"
+# 1.40: `Command::process_group`.
+tokio = { version = "1.40", default-features = false, features = ["sync", "macros"] }
+# The crate yoagent hands its cancellation tokens out as.
+tokio-util = "0.7"
+tracing = "0.1"
+
+# Signalling a plugin's process group (`PluginOptions::own_process_group`).
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+yoagent = { path = "../..", version = "0.28.0" }
+
+[[example]]
+name = "conformance"
+required-features = ["process"]
+
+[[test]]
+name = "process_test"
+required-features = ["process"]
+
+[[test]]
+name = "conformance_test"
+required-features = ["process"]

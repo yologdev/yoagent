@@ -10,6 +10,9 @@
 //!
 //! - `ai`: the Workers AI binding (`env.AI`) as a yoagent `DecisionBackend`,
 //!   with presets for Cloudflare's Clef decision models.
+//! - `plugin`: a JavaScript object as a yoagent plugin (an `Extension` whose
+//!   hooks the object answers): one in the same Worker, a service binding, a
+//!   Durable Object stub, or a Worker loaded at run time.
 //!
 //! ```toml
 //! # wrangler.toml
@@ -36,3 +39,5 @@
 
 #[cfg(target_arch = "wasm32")]
 pub mod ai;
+#[cfg(target_arch = "wasm32")]
+pub mod plugin;
