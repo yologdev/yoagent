@@ -1026,3 +1026,163 @@ async fn a_plugin_is_told_the_host_functions_it_was_granted() {
     Plugin::connect(carrier.clone()).await.expect("connects");
     assert!(carrier.params("initialize").get("host_functions").is_none());
 }
+
+/// A policy plugin whose `before_tool` answers `decision`.
+async fn policy(decision: Value) -> Plugin {
+    plugin(
+        &["before_tool"],
+        &[("before_tool", Answer::Result(decision))],
+    )
+    .await
+    .0
+}
+
+/// A slot's plugin is replaced between runs: each run uses the one that is
+/// in the slot when it starts.
+#[tokio::test]
+async fn a_slots_plugin_is_replaced_between_runs() {
+    let slot = yoagent_plugins::PluginSlot::new("policy").required();
+    let (agent, requests) = scripted(vec![
+        call("own_echo", json!({"text": "one"})),
+        text("done"),
+        call("own_echo", json!({"text": "two"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(slot.clone());
+
+    // Required and empty: no run without its policy.
+    let events = run(&mut agent, "go").await;
+    let (stop, error) = final_assistant(&events);
+    assert_eq!(stop, StopReason::Error);
+    assert!(error
+        .unwrap_or_default()
+        .contains("no plugin is in the slot"));
+    assert!(requests.lock().unwrap().is_empty(), "the model was asked");
+
+    let strict = policy(json!({"decision": "deny", "reason": "version one says no"})).await;
+    assert!(slot.set(strict).is_none());
+    let events = run(&mut agent, "go").await;
+    assert_eq!(
+        tool_results(&events),
+        [("Tool call denied: version one says no".to_string(), true)]
+    );
+
+    let lenient = policy(json!({"decision": "allow"})).await;
+    let old = slot.set(lenient).expect("the first plugin comes back");
+    assert_eq!(old.info().name(), "scripted");
+    let events = run(&mut agent, "go").await;
+    assert_eq!(tool_results(&events), [("two".to_string(), false)]);
+}
+
+/// An advisory slot that is empty takes no part in the run.
+#[tokio::test]
+async fn an_empty_advisory_slot_takes_no_part() {
+    let slot = yoagent_plugins::PluginSlot::new("optional");
+    let (agent, _) = scripted(one_call());
+    let mut agent = agent.with_extension(slot.clone());
+    let events = run(&mut agent, "go").await;
+    assert_eq!(tool_results(&events), [("hi there".to_string(), false)]);
+    assert!(slot.clear().is_none());
+}
+
+/// A plugin offering the tool `shout`, which answers `says`.
+async fn shouter(says: &str) -> (Plugin, Arc<Scripted>) {
+    let hello = json!({
+        "protocol": 1, "name": "shouter", "hooks": ["before_tool"],
+        "tools": [{"name": "shout", "description": "Shout"}],
+    });
+    let answer = json!({"content": [{"type": "text", "text": says}]});
+    let carrier = Scripted::new(hello, &[("tool/call", Answer::Result(answer))]);
+    let options = PluginOptions::new().tools_only();
+    let plugin = Plugin::connect_with(carrier.clone(), options)
+        .await
+        .expect("connects");
+    (plugin, carrier)
+}
+
+/// The agent's own tool that loads a plugin into the tool source while the
+/// run is going.
+struct Load {
+    into: Arc<yoagent_plugins::PluginTools>,
+    plugin: Plugin,
+}
+
+#[async_trait::async_trait]
+impl AgentTool for Load {
+    fn name(&self) -> &str {
+        "load"
+    }
+    fn label(&self) -> &str {
+        "Load"
+    }
+    fn description(&self) -> &str {
+        "Load a plugin"
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    async fn execute(&self, _params: Value, _ctx: ToolContext) -> Result<ToolResult, ToolError> {
+        self.into.set("late", self.plugin.clone());
+        Ok(ToolResult {
+            content: vec![Content::Text {
+                text: "loaded".into(),
+            }],
+            details: Value::Null,
+        })
+    }
+}
+
+/// Plugins are put into a tool source, and taken out, while the agent
+/// lives: a plugin loaded in the middle of a run is offered from the next
+/// turn, under the host's name for it, and none of its hooks are asked.
+#[tokio::test]
+async fn plugin_tools_change_while_a_run_is_going() {
+    let tools = Arc::new(yoagent_plugins::PluginTools::new());
+    let (first, first_carrier) = shouter("from the first").await;
+    let (late, late_carrier) = shouter("from the late one").await;
+    assert!(tools.set("first", first).is_none());
+
+    let (agent, _) = scripted(vec![
+        call("first__shout", json!({"text": "a"})),
+        call("load", json!({})),
+        call("late__shout", json!({"text": "b"})),
+        text("done"),
+        // The next run, after `first` was taken out.
+        call("first__shout", json!({"text": "c"})),
+        text("done"),
+    ]);
+    let load = Load {
+        into: tools.clone(),
+        plugin: late,
+    };
+    let mut agent = agent
+        .with_tools(vec![Box::new(load)])
+        .with_tool_source(tools.clone());
+    let events = run(&mut agent, "go").await;
+    assert_eq!(
+        tool_results(&events),
+        [
+            ("from the first".to_string(), false),
+            ("loaded".to_string(), false),
+            ("from the late one".to_string(), false)
+        ]
+    );
+    // The plugin is asked for its own tool name, outside any run, and for
+    // nothing else: no hook, no run/start.
+    assert_eq!(late_carrier.methods(), ["initialize", "tool/call"]);
+    let asked = late_carrier.params("tool/call");
+    assert_eq!(asked["call"]["name"], "shout");
+    assert_eq!(asked["call"]["arguments"], json!({"text": "b"}));
+    assert!(asked["run_id"].is_null());
+    assert_eq!(first_carrier.methods(), ["initialize", "tool/call"]);
+
+    assert_eq!(tools.names(), ["first", "late"]);
+    assert!(tools.remove("first").is_some());
+    let events = run(&mut agent, "go").await;
+    let results = tool_results(&events);
+    assert!(
+        results[0].1,
+        "a removed plugin's tool was still offered: {results:?}"
+    );
+    assert_eq!(first_carrier.methods(), ["initialize", "tool/call"]);
+}

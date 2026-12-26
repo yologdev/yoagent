@@ -58,6 +58,37 @@ processes (`npx`, a shell wrapper) can be given a process group of its own,
 which is killed with it: `PluginOptions::new().own_process_group(true)`
 (Unix).
 
+## Replacing a plugin while the agent lives
+
+An agent's extensions are fixed when it is built. Two types are that fixed
+thing with a plugin inside, which the host may change:
+
+```rust,ignore
+// A policy that can be updated: each run uses the plugin that is in the
+// slot when it starts. Required: no run starts while the slot is empty.
+let policy = PluginSlot::new("policy").required();
+let tools = Arc::new(PluginTools::new());
+let agent = Agent::from_config(config)
+    .with_extension(policy.clone())
+    .with_tool_source(tools.clone());
+
+policy.set(Plugin::spawn(command_v1).await?);
+// ... later, a new version:
+if let Some(old) = policy.set(Plugin::spawn(command_v2).await?) {
+    old.close(Duration::from_secs(5)).await;
+}
+
+// Tool plugins, loaded and removed at any time, also in the middle of a
+// run. Their tools are offered as `<name>__<tool>` from the next turn.
+let search = Plugin::spawn_with(search_command, PluginOptions::new().tools_only()).await?;
+tools.set("search", search);
+tools.remove("search");
+```
+
+Nothing restarts by itself: the host starts the new plugin, puts it in, and
+ends the old one. A run that started with the old plugin keeps it to its
+end, so end the old one after its runs.
+
 ## Host functions
 
 A plugin can ask the host for something while it answers: put a question to

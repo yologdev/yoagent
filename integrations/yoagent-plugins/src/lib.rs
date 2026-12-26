@@ -48,6 +48,7 @@
 
 mod carrier;
 mod plugin;
+mod reload;
 
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "process")))]
@@ -63,3 +64,4 @@ pub use plugin::{
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "process")))]
 pub use process::PLUGIN_STDERR_TARGET;
+pub use reload::{PluginSlot, PluginTools};

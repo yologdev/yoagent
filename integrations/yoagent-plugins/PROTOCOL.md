@@ -138,6 +138,10 @@ block it does not know as a failed request.
 
 #### Tool result
 
+`tool/call`: `run_id` is missing when the host offers the tool outside the
+plugin's runs (a plugin taken into use for its tools while a session is
+already running); the tool is then one of those `initialize` listed.
+
 `tool/call` answers `{content, details?, is_error?}`. `details` is any JSON
 value for the host's user interface; the model does not see it. With
 `is_error: true` the content's text is the error the model reads; a host

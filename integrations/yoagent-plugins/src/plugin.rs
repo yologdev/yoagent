@@ -967,7 +967,8 @@ impl RunHooks for PluginRun {
             .map(|info| {
                 Arc::new(PluginTool {
                     plugin: self.plugin.clone(),
-                    run_id: self.run_id.clone(),
+                    run_id: Some(self.run_id.clone()),
+                    offered_as: info.name.clone(),
                     info: info.clone(),
                 }) as Arc<dyn AgentTool>
             })
@@ -1205,22 +1206,44 @@ impl RunHooks for PluginRun {
     }
 }
 
-/// A tool the plugin offers, for one run.
+/// A tool the plugin offers: to one run, or (no `run_id`) outside any.
 struct PluginTool {
     plugin: Plugin,
-    run_id: String,
+    run_id: Option<String>,
     info: ToolInfo,
+    /// The name the model sees: the tool's own, or one the host chose.
+    offered_as: String,
+}
+
+impl Plugin {
+    /// One of this plugin's `initialize` tools under the name `offered_as`,
+    /// for a host that offers it outside the plugin's hooks.
+    pub(crate) fn tool_outside_runs(
+        &self,
+        info: &ToolInfo,
+        offered_as: String,
+    ) -> Arc<dyn AgentTool> {
+        // Not `Send` on wasm32, where nothing is.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let tool: Arc<dyn AgentTool> = Arc::new(PluginTool {
+            plugin: self.clone(),
+            run_id: None,
+            info: info.clone(),
+            offered_as,
+        });
+        tool
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl AgentTool for PluginTool {
     fn name(&self) -> &str {
-        &self.info.name
+        &self.offered_as
     }
 
     fn label(&self) -> &str {
-        &self.info.name
+        &self.offered_as
     }
 
     fn description(&self) -> &str {
