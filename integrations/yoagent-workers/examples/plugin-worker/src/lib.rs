@@ -15,6 +15,22 @@ use wasm_bindgen::prelude::*;
 use yoagent::provider::mock::{MockResponse, MockToolCall};
 use yoagent::provider::{MockProvider, ModelConfig};
 use yoagent::{Agent, AgentEvent, AgentTool, Content, ToolContext, ToolError, ToolResult};
+use yoagent_workers::plugin::{HostCall, HostError, HostFunction, PluginOptions};
+
+/// The host function the policy asks before a delete. A real host would
+/// put the question to a person; this one always says no.
+struct Confirm;
+
+#[async_trait::async_trait(?Send)]
+impl HostFunction for Confirm {
+    async fn call(&self, call: HostCall<'_>) -> Result<Value, HostError> {
+        let tool = call.arguments["tool"].as_str().unwrap_or("that");
+        Ok(json!({
+            "allowed": false,
+            "why": format!("{} asked, and nobody confirmed {tool}", call.plugin),
+        }))
+    }
+}
 
 /// A tool that answers its own name: enough to see whether it ran.
 struct Note(&'static str);
@@ -56,7 +72,8 @@ fn call(name: &str) -> MockResponse {
 /// why the plugin could not be used.
 #[wasm_bindgen]
 pub async fn run(plugin: JsValue) -> Result<String, JsError> {
-    let plugin = yoagent_workers::plugin::connect(plugin)
+    let options = PluginOptions::new().host_function("confirm", Confirm);
+    let plugin = yoagent_workers::plugin::connect_with(plugin, options)
         .await
         .map_err(|e| JsError::new(&e.to_string()))?;
     let name = plugin.info().name().to_string();

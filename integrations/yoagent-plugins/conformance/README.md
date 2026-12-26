@@ -16,7 +16,8 @@ cargo run --example conformance -- python3 conformance/plugins/conformance.py
 ```
 
 A plugin that handles one request at a time adds `--lacks concurrent`,
-which skips the cases that need overlapping requests.
+which skips the cases that need overlapping requests; an SDK without host
+calls adds `--lacks host_functions`.
 
 ## The conformance plugin
 
@@ -27,7 +28,7 @@ With `tools_only: true` it starts as usual. It answers `initialize` with:
 - `hooks`: all seven (`run`, `input`, `before_model`, `before_tool`,
   `after_tool`, `stop`, `event`).
 - `filters_tool_output`: `true`.
-- `tools`: `echo`, `fail`, `refuse`, `wait`, `seen`, each with a
+- `tools`: `echo`, `fail`, `refuse`, `wait`, `ask_host`, `seen`, each with a
   description and a `parameters` schema.
 
 Hooks:
@@ -51,6 +52,7 @@ Tools:
 | `fail` | Fails (throw, raise): the reply is an error. |
 | `refuse` | Answers the text `refused` with `is_error: true`. |
 | `wait` | Does not answer until the host cancels the request. Counts the cancel. |
+| `ask_host` | Calls the host function `echo` with its `text` argument, as a call that belongs to this request (`during`, `run_id`). Answers the `text` of the result as one text block; when the host answers an error, the text `<code>: <message>` with `is_error: true`. |
 | `seen` | Answers with `details`: `{events, runs_started, runs_ended, cancelled}`, the counts so far. With the argument `wait_for_cancelled: n` or `wait_for_events: n`, it first waits until that count is at least `n`. |
 
 ## The case file
@@ -58,7 +60,7 @@ Tools:
 `initialize` is the params of the `initialize` request the runner sends
 before each case's steps; a case with `"initialize": false` sends its own.
 Every case runs against a fresh plugin process. A case's `requires` lists
-what the plugin must be able to do (`concurrent`).
+what the plugin must be able to do (`concurrent`, `host_functions`).
 
 A step is one of:
 
@@ -67,6 +69,7 @@ A step is one of:
 | `send` | Write this message as one line. The runner adds `"jsonrpc": "2.0"`. |
 | `send_line` | Write this text as one line, as it is. |
 | `expect` | The plugin sends the reply with this `id` (or, without `id`, the notification with this `method`), and it matches. Other messages may come first. |
+| `expect_request` | The plugin sends a request of its own with this `method` (a host call), and it matches. A later `send` whose `id` is `"$request"` answers it. |
 | `close` | Close the plugin's input; it exits. |
 
 Matching is by subset: every member named in the case must be in the

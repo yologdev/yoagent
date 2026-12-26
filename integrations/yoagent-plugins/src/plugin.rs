@@ -16,6 +16,61 @@ use yoagent::types::{
 };
 
 use crate::carrier::{Carrier, CarrierError, FromPlugin};
+use yoagent::rt::{MaybeSend, MaybeSync};
+
+/// Something the host does for a plugin that asks: put a question to the
+/// person, get an approval, say where the workspace is. Granted to a plugin
+/// by name with [`PluginOptions::host_function`]; the plugin calls it while
+/// it answers a hook or runs a tool.
+///
+/// What functions exist, and what their arguments mean, is the host's own:
+/// the protocol defines none.
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+pub trait HostFunction: MaybeSend + MaybeSync {
+    /// Do it. The result is a JSON object; an error's text goes back to the
+    /// plugin. The future is dropped when the request the plugin was
+    /// answering ends first (its time ran out, the run was cancelled).
+    async fn call(&self, call: HostCall<'_>) -> Result<Value, HostError>;
+}
+
+/// One call of a [`HostFunction`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct HostCall<'a> {
+    /// The function's name, as granted.
+    pub name: &'a str,
+    /// Its arguments, as the plugin sent them (a JSON object, or `null`).
+    pub arguments: &'a Value,
+    /// The plugin that called: the name it gave in `initialize`. Known to
+    /// the host, not claimed by the caller.
+    pub plugin: &'a str,
+    /// The run the plugin says the call is for.
+    pub run_id: Option<&'a str>,
+    /// What inside the plugin called (a package, a file), as the plugin
+    /// says: good for a message, not for deciding what is allowed.
+    pub source: Option<&'a str>,
+}
+
+/// Why a [`HostFunction`] did not do what was asked. Its text is what the
+/// plugin gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostError(pub String);
+
+impl HostError {
+    /// An error saying `why`.
+    pub fn new(why: impl Into<String>) -> Self {
+        Self(why.into())
+    }
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HostError {}
 
 /// The protocol version this crate speaks. A plugin that answers
 /// `initialize` with another one is refused.
@@ -368,11 +423,25 @@ impl PluginInfo {
 }
 
 /// How a plugin is taken into use. See [`Plugin::connect_with`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PluginOptions {
     tools_only: bool,
     initialize_timeout: Duration,
     pub(crate) own_process_group: bool,
+    host_functions: HashMap<String, Arc<dyn HostFunction>>,
+}
+
+impl std::fmt::Debug for PluginOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut functions: Vec<&String> = self.host_functions.keys().collect();
+        functions.sort();
+        f.debug_struct("PluginOptions")
+            .field("tools_only", &self.tools_only)
+            .field("initialize_timeout", &self.initialize_timeout)
+            .field("own_process_group", &self.own_process_group)
+            .field("host_functions", &functions)
+            .finish()
+    }
 }
 
 impl Default for PluginOptions {
@@ -381,6 +450,7 @@ impl Default for PluginOptions {
             tools_only: false,
             initialize_timeout: Duration::from_secs(30),
             own_process_group: false,
+            host_functions: HashMap::new(),
         }
     }
 }
@@ -396,6 +466,22 @@ impl PluginOptions {
     /// trusts to offer tools but not to judge or change the run.
     pub fn tools_only(mut self) -> Self {
         self.tools_only = true;
+        self
+    }
+
+    /// Let the plugin call `function` under `name`. A plugin may call only
+    /// what it was granted here, and is told the names when it starts; a
+    /// plugin granted nothing can call nothing. Granting the same name
+    /// again replaces the function.
+    pub fn host_function(
+        mut self,
+        name: impl Into<String>,
+        function: impl HostFunction + 'static,
+    ) -> Self {
+        // Not `Send` on wasm32, where nothing is.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let function: Arc<dyn HostFunction> = Arc::new(function);
+        self.host_functions.insert(name.into(), function);
         self
     }
 
@@ -433,14 +519,56 @@ impl Limits {
     }
 }
 
-/// Receives what the plugin sends on its own: its log lines.
+/// Receives what the plugin sends on its own: its log lines, and its calls
+/// of the host functions it was granted.
 #[derive(Default)]
 struct Inbox {
     /// Set once `initialize` named the plugin.
     name: OnceLock<String>,
+    functions: HashMap<String, Arc<dyn HostFunction>>,
 }
 
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl FromPlugin for Inbox {
+    async fn request(&self, method: &str, params: Value) -> Result<Value, CarrierError> {
+        let refuse = |code: i64, message: String| Err(CarrierError::Plugin { code, message });
+        if method != "host/call" {
+            return refuse(-32601, format!("unknown method {method}"));
+        }
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        let Some(function) = self.functions.get(name) else {
+            // Unknown and not granted read the same: a plugin learns
+            // nothing about what the host has for others.
+            return refuse(
+                -32602,
+                format!("no host function named `{name}` for this plugin"),
+            );
+        };
+        let text = |key: &str| params.get(key).and_then(Value::as_str);
+        let call = HostCall {
+            name,
+            arguments: params.get("arguments").unwrap_or(&Value::Null),
+            plugin: self.name.get().map(String::as_str).unwrap_or(""),
+            run_id: text("run_id"),
+            source: text("source"),
+        };
+        match function.call(call).await {
+            Ok(result) if result.is_object() => Ok(result),
+            Ok(_) => {
+                tracing::error!(
+                    function = name,
+                    "a host function's result is not an object; the plugin gets an error"
+                );
+                refuse(
+                    -32603,
+                    format!("the host function `{name}` answered no object"),
+                )
+            }
+            Err(e) => refuse(-32000, e.to_string()),
+        }
+    }
+
     fn notification(&self, method: &str, params: &Value) {
         if method != "log" {
             tracing::debug!(method, "a notification this host does not know; ignored");
@@ -490,12 +618,22 @@ impl Plugin {
         carrier: Arc<dyn Carrier>,
         options: PluginOptions,
     ) -> Result<Self, PluginError> {
-        let inbox = Arc::new(Inbox::default());
-        carrier.attach(inbox.clone());
+        let mut granted: Vec<&String> = options.host_functions.keys().collect();
+        granted.sort();
         let mut hello = json!({
             "protocol": PROTOCOL,
             "host": {"name": "yoagent-plugins", "version": env!("CARGO_PKG_VERSION")},
         });
+        if !granted.is_empty() {
+            hello["host_functions"] = json!(granted);
+        }
+        // Not `Send` on wasm32, where nothing is.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let inbox = Arc::new(Inbox {
+            name: OnceLock::new(),
+            functions: options.host_functions.clone(),
+        });
+        carrier.attach(inbox.clone());
         if options.tools_only {
             hello["tools_only"] = json!(true);
         }

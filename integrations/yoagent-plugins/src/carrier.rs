@@ -47,10 +47,18 @@ impl std::error::Error for CarrierError {}
 
 /// What a plugin sends without being asked. Given to the carrier with
 /// [`Carrier::attach`].
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 pub trait FromPlugin: MaybeSend + MaybeSync {
     /// A notification from the plugin (`log`, or one this crate does not
     /// know).
     fn notification(&self, method: &str, params: &Value);
+
+    /// A request from the plugin (`host/call`): its result, or the error
+    /// to answer it with. The carrier answers the plugin with what this
+    /// returns, and ends the wait (dropping this future) when the host's
+    /// own request that the call belongs to (`params.during`) ends.
+    async fn request(&self, method: &str, params: Value) -> Result<Value, CarrierError>;
 }
 
 /// Delivers requests to one plugin and brings their replies back.

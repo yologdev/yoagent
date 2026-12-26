@@ -37,16 +37,21 @@
 //! Like every binding, an object from `env` belongs to one request: connect
 //! inside the handler.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use js_sys::{Array, Promise, Reflect, JSON};
 use serde_json::{json, Value};
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
-use yoagent_plugins::{Carrier, CarrierError};
+use wasm_bindgen_futures::{future_to_promise, JsFuture};
+use yoagent_plugins::{Carrier, CarrierError, FromPlugin};
 
-pub use yoagent_plugins::{Hook, Plugin, PluginError, PluginInfo, PluginOptions, ToolInfo};
+pub use yoagent_plugins::{
+    Hook, HostCall, HostError, HostFunction, Plugin, PluginError, PluginInfo, PluginOptions,
+    ToolInfo,
+};
 
 use crate::ai::describe;
 
@@ -71,6 +76,29 @@ pub async fn connect_with(
 /// object's `send`.
 pub struct ObjectCarrier {
     object: JsValue,
+    /// What the plugin gets as `send`'s second argument once a receiver is
+    /// attached: an object whose own `send` takes the plugin's requests
+    /// (its host calls).
+    host: RefCell<Option<Host>>,
+}
+
+/// The host as the plugin sees it, and the closure behind its `send`, kept
+/// alive as long as the carrier.
+struct Host {
+    object: JsValue,
+    _send: Closure<dyn Fn(JsValue) -> Promise>,
+}
+
+/// A reply to the plugin's request `id`, as a JavaScript object.
+fn reply_to(id: &Value, outcome: Result<Value, CarrierError>) -> JsValue {
+    let reply = match outcome {
+        Ok(result) => json!({"id": id, "result": result}),
+        Err(CarrierError::Plugin { code, message }) => {
+            json!({"id": id, "error": {"code": code, "message": message}})
+        }
+        Err(other) => json!({"id": id, "error": {"code": -32000, "message": other.to_string()}}),
+    };
+    JSON::parse(&reply.to_string()).unwrap_or(JsValue::NULL)
 }
 
 impl ObjectCarrier {
@@ -79,6 +107,7 @@ impl ObjectCarrier {
     pub fn new(object: impl Into<JsValue>) -> Self {
         Self {
             object: object.into(),
+            host: RefCell::new(None),
         }
     }
 
@@ -95,7 +124,11 @@ impl ObjectCarrier {
         let Some(send) = send.dyn_ref::<js_sys::Function>() else {
             return Err("the object has no `send` function".into());
         };
-        Reflect::apply(send, &self.object, &Array::of1(&message)).map_err(|e| describe(&e))
+        let arguments = match self.host.borrow().as_ref() {
+            Some(host) => Array::of2(&message, &host.object),
+            None => Array::of1(&message),
+        };
+        Reflect::apply(send, &self.object, &arguments).map_err(|e| describe(&e))
     }
 }
 
@@ -181,5 +214,40 @@ impl Carrier for ObjectCarrier {
 
     fn carries_notifications(&self) -> bool {
         true
+    }
+
+    fn attach(&self, receiver: Arc<dyn FromPlugin>) {
+        // The plugin's requests arrive as calls of this function, one
+        // message each, and resolve to their reply. They run to their own
+        // end: this carrier does not end a host call with the request it
+        // belongs to.
+        let send = Closure::<dyn Fn(JsValue) -> Promise>::new(move |message: JsValue| {
+            let receiver = receiver.clone();
+            future_to_promise(async move {
+                let message: Value = JSON::stringify(&message)
+                    .ok()
+                    .and_then(|text| text.as_string())
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(Value::Null);
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                let outcome = match message.get("method").and_then(Value::as_str) {
+                    Some(method) => {
+                        let params = message.get("params").cloned().unwrap_or(Value::Null);
+                        receiver.request(method, params).await
+                    }
+                    None => Err(CarrierError::Plugin {
+                        code: -32600,
+                        message: "a request has a method".into(),
+                    }),
+                };
+                Ok(reply_to(&id, outcome))
+            })
+        });
+        let object = js_sys::Object::new();
+        let _ = Reflect::set(&object, &JsValue::from_str("send"), send.as_ref());
+        *self.host.borrow_mut() = Some(Host {
+            object: object.into(),
+            _send: send,
+        });
     }
 }

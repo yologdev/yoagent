@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::carrier::{Carrier, CarrierError, FromPlugin};
 use crate::plugin::{Plugin, PluginError, PluginOptions};
@@ -166,6 +167,9 @@ pub(crate) struct ProcessCarrier {
     /// The process group to kill with the plugin, when it leads one of its
     /// own. Taken by the one kill.
     group: Mutex<Option<u32>>,
+    /// For each host request with host calls open: what ends them when
+    /// the request ends.
+    host_calls: Mutex<HashMap<u64, CancellationToken>>,
     /// The host closed the plugin ([`Carrier::close`]).
     closed_by_host: AtomicBool,
     /// Killed when the carrier is dropped.
@@ -238,6 +242,7 @@ impl ProcessCarrier {
             receiver: OnceLock::new(),
             stderr_tail,
             group: Mutex::new(group),
+            host_calls: Mutex::new(HashMap::new()),
             closed_by_host: AtomicBool::new(false),
             child: Mutex::new(child),
         });
@@ -363,7 +368,7 @@ impl ProcessCarrier {
         }
     }
 
-    fn receive(&self, line: &str) {
+    fn receive(self: &Arc<Self>, line: &str) {
         if line.trim().is_empty() {
             return;
         }
@@ -413,15 +418,77 @@ impl ProcessCarrier {
                     receiver.notification(method, &params);
                 }
             }
-            // A request from the plugin: this host offers no host functions.
+            // A request from the plugin: a call of a host function.
             (Some(method), Some(id)) => {
-                tracing::debug!(method, "a request from a plugin; this host answers none");
-                let error = json!({"code": -32601, "message": format!("unknown method {method}")});
-                self.send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                self.answer(id.clone(), method.to_string(), params);
             }
             (None, None) => {
                 tracing::warn!("a plugin wrote a message with neither method nor id; skipped");
             }
+        }
+    }
+
+    /// Answer the plugin's request `id`, on a task of its own: the reader
+    /// goes on reading meanwhile, and the plugin may have several open.
+    fn answer(self: &Arc<Self>, id: Value, method: String, params: Value) {
+        let reply = move |outcome: Result<Value, CarrierError>| match outcome {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(CarrierError::Plugin { code, message }) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            }
+            Err(other) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": other.to_string()}})
+            }
+        };
+        let Some(receiver) = self.receiver.get().cloned() else {
+            let error = CarrierError::Plugin {
+                code: -32601,
+                message: format!("unknown method {method}"),
+            };
+            self.send(reply(Err(error)));
+            return;
+        };
+        // The call belongs to the host request the plugin is answering,
+        // and ends with it. One that names none, or one that is over,
+        // is on its own.
+        let ended = params
+            .get("during")
+            .and_then(Value::as_u64)
+            .and_then(|during| {
+                let pending = self.pending.lock().unwrap();
+                pending.contains_key(&during).then(|| {
+                    let mut calls = self.host_calls.lock().unwrap();
+                    calls.entry(during).or_default().clone()
+                })
+            });
+        let carrier = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let ended = async {
+                match &ended {
+                    Some(ended) => ended.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let outcome = tokio::select! {
+                biased;
+                _ = ended => Err(CarrierError::Plugin {
+                    code: -32800,
+                    message: "the request this call belongs to has ended".into(),
+                }),
+                outcome = receiver.request(&method, params) => outcome,
+            };
+            if let Some(carrier) = carrier.upgrade() {
+                carrier.send(reply(outcome));
+            }
+        });
+    }
+
+    /// The host request `id` is over, however it went: its open host
+    /// calls end with it.
+    fn end_host_calls(&self, id: u64) {
+        if let Some(ended) = self.host_calls.lock().unwrap().remove(&id) {
+            ended.cancel();
         }
     }
 
@@ -444,6 +511,7 @@ struct GiveUp<'a> {
 
 impl Drop for GiveUp<'_> {
     fn drop(&mut self) {
+        self.carrier.end_host_calls(self.id);
         if self.answered {
             return;
         }

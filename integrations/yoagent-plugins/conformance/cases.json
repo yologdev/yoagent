@@ -268,6 +268,47 @@
         {"expect": {"id": 2, "result": {"decision": "pass"}}},
         {"close": true}
       ]
+    },
+    {
+      "name": "a tool calls a host function and gets its result",
+      "requires": ["host_functions"],
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 0, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}, "host_functions": ["echo"]}}},
+        {"expect": {"id": 0, "result": {"protocol": 1}}},
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "ask_host", "arguments": {"text": "hello"}}}}},
+        {"expect_request": {"method": "host/call", "id": {"$any": "string"}, "params": {"name": "echo", "arguments": {"text": "hello"}, "during": 1, "run_id": "r1"}}},
+        {"send": {"id": "$request", "result": {"text": "HELLO"}}},
+        {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "HELLO"}]}}}}
+      ]
+    },
+    {
+      "name": "a host function's error is the plugin's to handle",
+      "requires": ["host_functions"],
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 0, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}, "host_functions": ["echo"]}}},
+        {"expect": {"id": 0, "result": {"protocol": 1}}},
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "ask_host", "arguments": {"text": "hello"}}}}},
+        {"expect_request": {"method": "host/call", "id": {"$any": "string"}, "params": {"name": "echo", "arguments": {"text": "hello"}, "during": 1, "run_id": "r1"}}},
+        {"send": {"id": "$request", "error": {"code": -32000, "message": "nobody is there"}}},
+        {"expect": {"id": 1, "result": {"is_error": true, "content": {"$exactly": [{"type": "text", "text": "-32000: nobody is there"}]}}}}
+      ]
+    },
+    {
+      "name": "other requests are answered while a host call is open",
+      "requires": ["host_functions", "concurrent"],
+      "initialize": false,
+      "steps": [
+        {"send": {"id": 0, "method": "initialize", "params": {"protocol": 1, "host": {"name": "conformance", "version": "1"}, "host_functions": ["echo"]}}},
+        {"expect": {"id": 0, "result": {"protocol": 1}}},
+        {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "ask_host", "arguments": {"text": "hello"}}}}},
+        {"expect_request": {"method": "host/call", "id": {"$any": "string"}, "params": {"name": "echo", "arguments": {"text": "hello"}, "during": 1, "run_id": "r1"}}},
+        {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
+        {"expect": {"id": 2, "result": {"decision": "pass"}}},
+        {"send": {"id": "$request", "result": {"text": "LATER"}}},
+        {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "LATER"}]}}}}
+      ]
     }
   ]
 }

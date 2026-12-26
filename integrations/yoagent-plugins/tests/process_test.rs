@@ -8,7 +8,9 @@ use std::time::Duration;
 use common::*;
 use serde_json::json;
 use yoagent::*;
-use yoagent_plugins::{Hook, Plugin, PluginError, PluginOptions};
+use yoagent_plugins::{
+    Hook, HostCall, HostError, HostFunction, Plugin, PluginError, PluginOptions,
+};
 
 const RUNTIMES: [&str; 2] = ["node", "python3"];
 
@@ -71,7 +73,7 @@ async fn a_plugin_says_what_it_is() {
         let tools: Vec<&str> = info.tools().iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             tools,
-            ["echo", "fail", "refuse", "wait", "seen"],
+            ["echo", "fail", "refuse", "wait", "ask_host", "seen"],
             "{runtime}"
         );
         assert!(plugin.exited().is_none());
@@ -870,4 +872,195 @@ async fn closing_a_plugin_whose_command_already_exited_marks_it_gone() {
         .status();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(why.contains("exited with") && why.contains('4'), "{why}");
+}
+
+/// What a host function was called with.
+#[derive(Debug, Clone, PartialEq)]
+struct Called {
+    name: String,
+    arguments: serde_json::Value,
+    plugin: String,
+    run_id: Option<String>,
+}
+
+/// A host function for the tests: records its call, then answers as told.
+#[derive(Clone)]
+struct Echo {
+    calls: std::sync::Arc<std::sync::Mutex<Vec<Called>>>,
+    answer: Answer,
+    /// Set when a call that never answers is dropped.
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Shout,
+    Fail,
+    NoObject,
+    Never,
+}
+
+impl Echo {
+    fn new(answer: Answer) -> Self {
+        Self {
+            calls: Default::default(),
+            answer,
+            dropped: Default::default(),
+        }
+    }
+}
+
+struct SetOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl HostFunction for Echo {
+    async fn call(&self, call: HostCall<'_>) -> Result<serde_json::Value, HostError> {
+        self.calls.lock().unwrap().push(Called {
+            name: call.name.to_string(),
+            arguments: call.arguments.clone(),
+            plugin: call.plugin.to_string(),
+            run_id: call.run_id.map(str::to_string),
+        });
+        match self.answer {
+            Answer::Shout => {
+                let text = call.arguments["text"].as_str().unwrap_or_default();
+                Ok(json!({"text": text.to_uppercase()}))
+            }
+            Answer::Fail => Err(HostError::new("nobody is there")),
+            Answer::NoObject => Ok(json!("just text")),
+            Answer::Never => {
+                let _dropped = SetOnDrop(self.dropped.clone());
+                std::future::pending().await
+            }
+        }
+    }
+}
+
+/// One run in which the model calls the conformance plugin's `ask_host`
+/// tool: the tool's result.
+async fn ask_host(plugin: Plugin) -> (String, bool) {
+    let (agent, _) = scripted(vec![
+        call("ask_host", json!({"text": "hello"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin);
+    let events = run(&mut agent, "go").await;
+    let results = tool_results(&events);
+    assert_eq!(results.len(), 1, "{results:?}");
+    results.into_iter().next().unwrap()
+}
+
+/// A plugin calls a host function it was granted, while it runs a tool, and
+/// the host knows who called.
+#[tokio::test]
+async fn a_plugin_calls_a_host_function_it_was_granted() {
+    for runtime in ["node", "python3"] {
+        if !have(runtime) {
+            continue;
+        }
+        let echo = Echo::new(Answer::Shout);
+        let options = PluginOptions::new().host_function("echo", echo.clone());
+        let plugin = Plugin::spawn_with(conformance_plugin(runtime), options)
+            .await
+            .expect("starts");
+        assert_eq!(
+            ask_host(plugin).await,
+            ("HELLO".to_string(), false),
+            "{runtime}"
+        );
+        let calls = echo.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "{runtime}");
+        assert_eq!(calls[0].name, "echo");
+        assert_eq!(calls[0].arguments, json!({"text": "hello"}));
+        // Who called is what the host knows, not what the call claims.
+        assert_eq!(calls[0].plugin, "conformance");
+        assert!(calls[0].run_id.is_some(), "{runtime}: the run is named");
+    }
+}
+
+/// A plugin can call only what it was granted, and every way a host
+/// function fails is an error the plugin gets, not a hang.
+#[tokio::test]
+async fn a_host_call_that_cannot_be_served_is_an_error_the_plugin_gets() {
+    for runtime in ["node", "python3"] {
+        if !have(runtime) {
+            continue;
+        }
+        let ways = [
+            (
+                "nothing granted",
+                PluginOptions::new(),
+                "-32602: no host function named `echo`",
+            ),
+            (
+                "another one granted",
+                PluginOptions::new().host_function("ask_user", Echo::new(Answer::Shout)),
+                "-32602: no host function named `echo`",
+            ),
+            (
+                "the function fails",
+                PluginOptions::new().host_function("echo", Echo::new(Answer::Fail)),
+                "-32000: nobody is there",
+            ),
+            (
+                "the function answers no object",
+                PluginOptions::new().host_function("echo", Echo::new(Answer::NoObject)),
+                "-32603: the host function `echo` answered no object",
+            ),
+        ];
+        for (how, options, expected) in ways {
+            let plugin = Plugin::spawn_with(conformance_plugin(runtime), options)
+                .await
+                .expect("starts");
+            let (text, is_error) = ask_host(plugin).await;
+            assert!(is_error, "{runtime} {how}: {text}");
+            assert!(text.starts_with(expected), "{runtime} {how}: {text}");
+        }
+    }
+}
+
+/// A host call ends with the request it belongs to: when the host gives up
+/// on the tool call, the host function is dropped, not left running.
+#[tokio::test]
+async fn a_host_call_ends_with_the_request_it_belongs_to() {
+    for runtime in ["node", "python3"] {
+        if !have(runtime) {
+            continue;
+        }
+        let echo = Echo::new(Answer::Never);
+        let options = PluginOptions::new().host_function("echo", echo.clone());
+        let plugin = Plugin::spawn_with(conformance_plugin(runtime), options)
+            .await
+            .expect("starts")
+            .with_tool_timeout(Some(Duration::from_millis(500)));
+        let (text, is_error) = ask_host(plugin.clone()).await;
+        assert!(
+            is_error && text.contains("no answer within"),
+            "{runtime}: {text}"
+        );
+        assert_eq!(
+            echo.calls.lock().unwrap().len(),
+            1,
+            "{runtime}: it was called"
+        );
+        let mut dropped = false;
+        for _ in 0..100 {
+            dropped = echo.dropped.load(std::sync::atomic::Ordering::SeqCst);
+            if dropped {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            dropped,
+            "{runtime}: the host function ran on after its request ended"
+        );
+        assert_eq!(plugin.exited(), None, "{runtime}: the plugin lives on");
+    }
 }

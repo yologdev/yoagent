@@ -993,3 +993,36 @@ async fn a_cancelled_run_is_not_a_required_plugins_failure() {
         assert_eq!(*carrier.given_up.lock().unwrap(), [hook], "{hook}");
     }
 }
+
+struct Nothing;
+
+#[async_trait::async_trait]
+impl yoagent_plugins::HostFunction for Nothing {
+    async fn call(
+        &self,
+        _call: yoagent_plugins::HostCall<'_>,
+    ) -> Result<Value, yoagent_plugins::HostError> {
+        Ok(json!({}))
+    }
+}
+
+/// A plugin is told which host functions it may call, by name, and nothing
+/// about them when it was granted none.
+#[tokio::test]
+async fn a_plugin_is_told_the_host_functions_it_was_granted() {
+    let carrier = Scripted::new(hello(&[]), &[]);
+    let options = PluginOptions::new()
+        .host_function("workspace", Nothing)
+        .host_function("ask_user", Nothing);
+    Plugin::connect_with(carrier.clone(), options)
+        .await
+        .expect("connects");
+    assert_eq!(
+        carrier.params("initialize")["host_functions"],
+        json!(["ask_user", "workspace"])
+    );
+
+    let carrier = Scripted::new(hello(&[]), &[]);
+    Plugin::connect(carrier.clone()).await.expect("connects");
+    assert!(carrier.params("initialize").get("host_functions").is_none());
+}

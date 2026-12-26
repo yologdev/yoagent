@@ -8,7 +8,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "sdk", "python"))
 
-from yoagent_plugin import Plugin  # noqa: E402
+from yoagent_plugin import HostCallError, Plugin  # noqa: E402
 
 plugin = Plugin("conformance", version="1.0.0", filters_tool_output=True)
 seen = {"events": 0, "runs_started": 0, "runs_ended": 0, "cancelled": 0}
@@ -65,6 +65,18 @@ def wait(arguments, ctx):
     ctx.cancelled.wait()
     count("cancelled")
     return "cancelled"
+
+
+@plugin.tool(
+    "ask_host",
+    "Call the host function `echo` and answer what it said",
+    {"type": "object", "properties": {"text": {"type": "string"}}},
+)
+def ask_host(arguments, ctx):
+    try:
+        return ctx.host.call("echo", {"text": arguments["text"]})["text"]
+    except HostCallError as error:
+        return {"content": [{"type": "text", "text": f"{error.code}: {error}"}], "is_error": True}
 
 
 @plugin.tool(

@@ -38,7 +38,7 @@ const expected = {
   plugin: "no-deletes",
   hooks: ["before_tool"],
   tools: [
-    { name: "delete_note", text: "Tool call denied: this agent may not delete", is_error: true },
+    { name: "delete_note", text: "Tool call denied: no-deletes asked, and nobody confirmed delete_note", is_error: true },
     { name: "list_notes", text: "list_notes ran", is_error: false },
   ],
 };

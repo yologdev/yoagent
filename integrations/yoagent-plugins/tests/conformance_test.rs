@@ -55,7 +55,7 @@ async fn a_plugin_that_does_not_conform_is_reported() {
     assert!(!report.passed());
     let failed = report.cases.iter().filter(|c| c.failure.is_some()).count();
     let skipped = report.cases.iter().filter(|c| c.skipped).count();
-    assert_eq!(skipped, 2, "the two cases that need overlapping requests");
+    assert_eq!(skipped, 3, "the cases that need overlapping requests");
     // Everything but "a newer host..." (which only reads `protocol`).
     assert_eq!(failed, report.cases.len() - skipped - 1, "{report}");
 }

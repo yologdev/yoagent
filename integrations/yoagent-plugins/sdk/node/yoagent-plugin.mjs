@@ -80,30 +80,38 @@ function describe({ name, description = "", parameters, source }) {
  *
  * - `tools`: `{ name, description, parameters, source?, execute(args, ctx) }`.
  *   `execute` returns a string, or `{ content, details?, is_error? }`.
- *   `ctx` is `{ runId, callId, signal }`; `signal` aborts when the host
- *   gives up on the call.
+ *   `ctx` is `{ runId, callId, signal, host }`; `signal` aborts when the
+ *   host gives up on the call.
  * - `hooks`: any of `input`, `beforeModel`, `beforeTool`, `afterTool`,
- *   `stop`, each `(params, { signal }) => answer`, and `event`, which gets
- *   `(params)` and answers nothing.
+ *   `stop`, each `(params, { signal, host }) => answer`, and `event`, which
+ *   gets `(params)` and answers nothing.
+ * - `host` (in both): `host.functions` lists the host functions this plugin
+ *   was granted; `await host.call(name, args, { source }?)` calls one and
+ *   returns its result, or throws what the host answered (`error.code`).
  * - `onInitialize(params)`: sees what the host said when it started the
  *   plugin (`host`, `tools_only`). Throw to refuse to start.
  * - `onRunStart(params)` may return `{ tools }` for that run alone;
  *   `onRunEnd(params)`.
  * - `events`: the event types to receive (all, when left out).
  */
-export function createPlugin({
-  name,
-  version,
-  tools = [],
-  hooks = {},
-  filtersToolOutput = false,
-  rechecksModifiedCalls = false,
-  messages = false,
-  events,
-  onInitialize,
-  onRunStart,
-  onRunEnd,
-}) {
+export function createPlugin(
+  {
+    name,
+    version,
+    tools = [],
+    hooks = {},
+    filtersToolOutput = false,
+    rechecksModifiedCalls = false,
+    messages = false,
+    events,
+    onInitialize,
+    onRunStart,
+    onRunEnd,
+  },
+  // `toHost(message)`: where this plugin's own requests go when the host is
+  // not handed to `send` (a child process: standard output).
+  { toHost: requestHost } = {},
+) {
   // A misspelt hook would be a policy that is never asked.
   for (const [key, hook] of Object.entries(hooks)) {
     if (!(key in HOOKS)) {
@@ -120,13 +128,46 @@ export function createPlugin({
   const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
   const runTools = new Map(); // run id -> Map(name -> tool), for runs with their own
   const running = new Map(); // request id -> AbortController
+  let granted = []; // the host functions the host said this plugin may call
+  const hostCalls = new Map(); // own request id -> { resolve }
+  let hostCallCount = 0;
 
-  async function handle(method, params, signal) {
+  /** The `host` a hook or tool gets while it answers the request `during`. */
+  function hostFor(during, runId, host) {
+    return {
+      functions: granted,
+      async call(name, args = {}, { source } = {}) {
+        const id = `h${++hostCallCount}`;
+        const params = { name, arguments: args, during, run_id: runId, source };
+        const request = { id, method: "host/call", params };
+        let reply;
+        if (host && typeof host.send === "function") {
+          reply = await host.send(request);
+        } else if (requestHost) {
+          reply = await new Promise((resolve) => {
+            hostCalls.set(id, { resolve });
+            requestHost(request);
+          });
+        } else {
+          throw new Error("this plugin has no way to call its host");
+        }
+        if (reply?.error || !reply || typeof reply.result !== "object") {
+          const error = new Error(String(reply?.error?.message ?? "the host answered nothing usable"));
+          error.code = reply?.error?.code ?? -32603;
+          throw error;
+        }
+        return reply.result;
+      },
+    };
+  }
+
+  async function handle(method, params, signal, host) {
     switch (method) {
       case "initialize":
         if (!Number.isInteger(params.protocol) || params.protocol < PROTOCOL) {
           throw new Error(`the host speaks protocol ${params.protocol}, this plugin ${PROTOCOL}`);
         }
+        granted = Array.isArray(params.host_functions) ? params.host_functions.filter((n) => typeof n === "string") : [];
         await onInitialize?.(params);
         return {
           protocol: PROTOCOL,
@@ -154,28 +195,36 @@ export function createPlugin({
         if (call === null || typeof call !== "object") throw new ProtocolError(-32602, "no `call`");
         const tool = (runTools.get(params.run_id) ?? toolsByName).get(call.name);
         if (!tool) throw new ProtocolError(-32602, `no tool named ${call.name}`);
-        const ctx = { runId: params.run_id, callId: call.id, signal };
+        const ctx = { runId: params.run_id, callId: call.id, signal, host };
         return toolResult(await tool.execute(call.arguments, ctx));
       }
       default: {
         const hook = method === "event" ? undefined : byMethod.get(method);
         if (!hook) throw new ProtocolError(-32601, `unknown method ${method}`);
-        return (await hook(params, { signal })) ?? {};
+        return (await hook(params, { signal, host })) ?? {};
       }
     }
   }
 
-  /** One message in; its reply out, or nothing. Never throws. */
-  async function send(message) {
+  /**
+   * One message in; its reply out, or nothing. Never throws. `host`, when
+   * the caller hands one over, is an object whose `send(message)` takes
+   * this plugin's own requests (its host calls).
+   */
+  async function send(message, host) {
     if (message === null || typeof message !== "object" || Array.isArray(message)) return;
     const { id, method } = message;
     const isRequest = typeof id === "number" || typeof id === "string";
     if (typeof method !== "string") {
-      // With a `result` or an `error` it is a reply (to a request of this
-      // plugin's own), not a broken request.
-      if (isRequest && !("result" in message) && !("error" in message)) {
-        return { id, error: { code: -32600, message: "a request has a method" } };
+      // With a `result` or an `error` it is a reply to a request of this
+      // plugin's own (a host call), not a broken request.
+      if (isRequest && ("result" in message || "error" in message)) {
+        const waiting = hostCalls.get(id);
+        hostCalls.delete(id);
+        waiting?.resolve(message);
+        return;
       }
+      if (isRequest) return { id, error: { code: -32600, message: "a request has a method" } };
       return;
     }
     const given = message.params;
@@ -195,7 +244,7 @@ export function createPlugin({
     const abort = new AbortController();
     running.set(id, abort);
     try {
-      const result = await handle(method, params, abort.signal);
+      const result = await handle(method, params, abort.signal, hostFor(id, params.run_id, host));
       return { id, result };
     } catch (error) {
       const code = error instanceof ProtocolError ? error.code : -32000;
@@ -213,8 +262,8 @@ export function createPlugin({
  * output, one JSON message per line.
  */
 export function definePlugin(definition) {
-  const plugin = createPlugin(definition);
   const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  const plugin = createPlugin(definition, { toHost: write });
   toHost = write;
   async function receive(line) {
     let message;

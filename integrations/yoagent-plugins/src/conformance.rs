@@ -131,6 +131,9 @@ struct Session {
     lines: Lines<BufReader<ChildStdout>>,
     /// Messages read while looking for another one.
     seen: Vec<Value>,
+    /// The id of the plugin's request the case last expected: what
+    /// `"id": "$request"` in a later `send` stands for.
+    request: Option<Value>,
     /// Ids of the requests the case cancelled: the plugin may still answer
     /// those, or not.
     cancelled: Vec<Value>,
@@ -153,6 +156,10 @@ impl Session {
     async fn send(&mut self, message: &Value) -> Result<(), String> {
         let mut message = message.clone();
         message["jsonrpc"] = json!("2.0");
+        if message.get("id") == Some(&json!("$request")) {
+            let id = self.request.clone();
+            message["id"] = id.ok_or("`$request` before any request of the plugin was expected")?;
+        }
         if message.get("method") == Some(&json!("cancel")) && message.get("id").is_none() {
             self.cancelled.push(message["params"]["id"].clone());
         }
@@ -238,6 +245,7 @@ async fn run_case(case: &Value, initialize: &Value, mut command: Command) -> Res
         stdin,
         lines: BufReader::new(stdout).lines(),
         seen: Vec::new(),
+        request: None,
         cancelled: Vec::new(),
     };
     if case.get("initialize") != Some(&json!(false)) {
@@ -292,6 +300,18 @@ async fn run_step(session: &mut Session, step: &Value) -> Result<(), String> {
         session.send_line(line).await
     } else if let Some(expected) = step.get("expect") {
         expect(session, expected).await
+    } else if let Some(expected) = step.get("expect_request") {
+        // A request of the plugin's own: it has a method and an id.
+        let method = expected.get("method");
+        let is_it = |message: &Value| {
+            message.get("method") == method && message.get("id").is_some_and(|id| !id.is_null())
+        };
+        let found = session.next(is_it, WAIT).await?;
+        let Some(found) = found else {
+            return Err(format!("the plugin sent no request {expected}"));
+        };
+        session.request = found.get("id").cloned();
+        matches(expected, &found, "").map_err(|e| format!("{e}; the plugin sent {found}"))
     } else if step.get("close").is_some() {
         // Closing its input is how the host tells the plugin to exit.
         session.stdin = None;
@@ -413,7 +433,7 @@ mod tests {
             let name = case["name"].as_str().expect("a name");
             assert!(names.insert(name), "two cases named {name}");
             for step in case["steps"].as_array().expect("steps") {
-                let known = ["send", "send_line", "expect", "close"];
+                let known = ["send", "send_line", "expect", "expect_request", "close"];
                 assert!(
                     known.iter().any(|key| step.get(key).is_some()),
                     "{name}: an unknown step {step}"

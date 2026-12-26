@@ -4,15 +4,19 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 
 import { createPlugin } from "./yoagent-plugin.mjs";
 
-/** A policy: nothing is deleted. */
+/**
+ * A policy: a delete needs the host's word. It asks the host function
+ * `confirm`, which the agent's side grants and answers.
+ */
 export function noDeletes() {
   return createPlugin({
     name: "no-deletes",
     hooks: {
-      beforeTool: ({ call }) =>
-        call.name.startsWith("delete")
-          ? { decision: "deny", reason: "this agent may not delete" }
-          : { decision: "allow" },
+      beforeTool: async ({ call }, { host }) => {
+        if (!call.name.startsWith("delete")) return { decision: "allow" };
+        const { allowed, why } = await host.call("confirm", { tool: call.name });
+        return allowed ? { decision: "allow" } : { decision: "deny", reason: why };
+      },
     },
   });
 }
@@ -22,8 +26,8 @@ export function noDeletes() {
  * so only a plugin that keeps nothing between messages belongs here.
  */
 export class Policy extends WorkerEntrypoint {
-  send(message) {
-    return noDeletes().send(message);
+  send(message, host) {
+    return noDeletes().send(message, host);
   }
 }
 
@@ -31,8 +35,8 @@ export class Policy extends WorkerEntrypoint {
 export class StatefulPolicy extends DurableObject {
   plugin = noDeletes();
 
-  send(message) {
-    return this.plugin.send(message);
+  send(message, host) {
+    return this.plugin.send(message, host);
   }
 }
 

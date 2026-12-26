@@ -142,6 +142,11 @@ answers something that is not the reply has not answered. A request the
 agent gives up on (its time limit, a cancelled run) is cancelled at the
 object.
 
+A plugin can call back: `PluginOptions::new().host_function(name, f)` grants
+it a function of the host's, and the plugin calls it with
+`host.call(name, args)` from a hook or tool. The call crosses a service
+binding and a Durable Object stub like any other.
+
 A plugin keeps things between messages (a run's own tools, the requests a
 cancel may name), so it must be the same object for every message. A
 Durable Object is. A service binding's entry point is started anew for each

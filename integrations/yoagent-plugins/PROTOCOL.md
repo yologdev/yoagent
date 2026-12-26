@@ -72,6 +72,7 @@ Params:
 |---|---|---|
 | `protocol` | integer | The newest protocol version the host speaks. |
 | `host` | `{name, version}` | Who is asking. Informational. |
+| `host_functions` | list of strings, optional | The [host functions](#host-functions) this plugin may call. Missing: none. |
 | `tools_only` | boolean, optional | `true`: the host will use this plugin's tools and send none of its hooks, whatever it declares: no `run/start` or `run/end` either, so its tools are the ones `initialize` lists. A plugin that exists to enforce a policy SHOULD answer with an error instead of running without effect. |
 
 Result:
@@ -252,46 +253,59 @@ answers may be given no limit.
 A plugin that is gone fails every request in flight and every later one.
 The host does not restart it.
 
-## Host functions (draft, not in version 1)
-
-> This section is a design note so that carriers leave room for it. It is
-> **not part of version 1**: no host implements it, a version 1 plugin MUST
-> NOT rely on it, and it will arrive as an addition a host announces in
-> `initialize`.
+## Host functions
 
 A plugin sometimes needs something from the host while it answers: ask the
 person a question, get an approval, read the workspace path. The host
-would offer such things as named **host functions**. The names and their
-arguments are the host's own (the protocol defines none); the host lists
-the ones this plugin may call when it starts it.
+offers such things as named **host functions**. The names and their
+arguments are the host's own (the protocol defines none). The host says
+which ones this plugin may call in `initialize` (`host_functions`); a plugin
+calls only those.
 
-A call is: `name`, `arguments` (a JSON object), and where it comes from:
-`during` (the id of the host request the plugin is answering), `run_id?`,
-`source?` (as in [Tool](#tool)). Its outcome is a JSON object or an error.
-The host knows which plugin called. `source` is the plugin's own claim
-about which part of it called: good for messages, not for deciding what is
-allowed.
+This is an addition to version 1: a host that has none sends no
+`host_functions`, and a plugin that needs one checks that list.
 
-One definition, delivered by each carrier in its own way:
+### `host/call`
 
-- Where the plugin can send to the host at any time (a child process), a
-  call is a request in the other direction.
-- Where the plugin is an object, the host passes it an object with a `call`
-  function.
-- Where the plugin only answers requests (HTTP), it answers the hook with
-  "I need these calls first", and the host sends the hook again with their
-  outcomes.
+A request from the plugin to the host.
 
-Open questions, to settle with the first implementation:
+Params: `name`, `arguments` (a JSON object), and where the call comes from:
+`during` (the `id` of the host's request the plugin is answering),
+`run_id?`, `source?` (as in [Tool](#tool)).
 
-- Whether a hook's time limit keeps running while its host call waits on a
-  person.
-- What happens to open host calls when the request they belong to is
-  cancelled.
-- The HTTP form runs the hook twice, where the others await in the middle
-  of it. A plugin written for one does not move to the other unchanged
-  unless SDKs hide the difference.
-- Whether a tools-only plugin may call host functions.
+Result: a JSON object, the function's own.
+
+| Code | Meaning |
+|---|---|
+| `-32601` | This host takes no calls. |
+| `-32602` | No function of that name for this plugin: unknown, or not granted. The two read the same. |
+| `-32000` | The function failed. The message says why. |
+| `-32800` | The request named in `during` ended first. |
+
+- **Who called.** The host knows which plugin called, from the connection.
+  `source` is the plugin's own claim about which part of it called: good
+  for a message, not for deciding what is allowed.
+- **A call belongs to a request.** It names it in `during`, and ends when
+  that request ends, however it ends (answered, given up, cancelled): the
+  host then stops the function and answers the call `-32800`. A call
+  without `during`, or naming a request that is already over, belongs to
+  none and runs to its own end.
+- **Time.** The time limit of the request keeps running while its host call
+  waits. A host gives no limit to a hook whose host calls wait on a person.
+- **Every call is answered**, so a plugin may wait for the reply without a
+  limit of its own.
+- **A tools-only plugin** may call the functions it was granted, like any
+  other.
+
+How a call travels is the carrier's:
+
+- Where the plugin can send to the host at any time (a child process), it
+  is a request in the other direction.
+- Where the plugin is an object, the host hands `send` a second argument:
+  an object with a `send(message)` of its own, which takes the request and
+  resolves to its reply.
+- Where the plugin only answers requests (HTTP), this is not specified
+  yet.
 
 ## Carriers
 
@@ -313,8 +327,9 @@ The host starts the plugin as a process and owns its standard streams.
   protocol; a host MAY refuse a line it finds too large and treat the
   plugin as gone.
 - **Ids.** The host's request ids are integers, unique for the life of the
-  process. Version 1 has no requests from the plugin; a host answers one
-  with `-32601`.
+  process. The plugin's own request ids (its [host calls](#host-functions))
+  are strings, so the two never look alike. A host answers a request it
+  does not know with `-32601`.
 - **Standard error** is the plugin's own. The host logs it.
 - **Standard output is the protocol's.** A plugin MUST NOT print anything
   else there.
@@ -341,7 +356,7 @@ binding, a Durable Object stub, a Worker loaded at run time), the plugin is
 an object with one function:
 
 ```
-send(message) -> reply, or a promise of it
+send(message, host?) -> reply, or a promise of it
 ```
 
 - **Messages** are the ones above as plain objects, without `jsonrpc`:
@@ -369,9 +384,10 @@ send(message) -> reply, or a promise of it
 - **Overlap.** The host calls `send` again while earlier calls are still
   waiting. `cancel` names a request whose `send` has not resolved; the
   plugin SHOULD then resolve it soon, with any reply.
-- **From the plugin.** In version 1 the plugin sends nothing on its own:
-  it logs with its runtime's own console. (A `log` notification needs a
-  way back to the host, which arrives with host functions.)
+- **From the plugin.** `host`, when the host passes it, is an object with
+  a `send(message)` of its own: it takes a request of the plugin's (a
+  [host call](#host-functions)) and resolves to its reply. A plugin sends
+  no notifications: it logs with its runtime's own console.
 - **Closing.** There is none: the host stops calling.
 
 ### HTTP
@@ -392,7 +408,6 @@ answers with the one it will use.
 
 ## Not in version 1
 
-- Calls from the plugin to the host ([draft](#host-functions-draft-not-in-version-1)).
 - Progress and partial output from a plugin's tool while it runs.
 - A plugin's tools changing in the middle of a run. A host that loads a
   plugin mid-session starts it and offers its tools from the next turn; the

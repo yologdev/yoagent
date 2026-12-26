@@ -2,7 +2,9 @@
 
 A yoagent agent in a Cloudflare Worker whose tool calls are judged by a
 plugin written in JavaScript. The plugin is a few lines
-([`worker/policy.mjs`](worker/policy.mjs)): nothing is deleted.
+([`worker/policy.mjs`](worker/policy.mjs)): before a delete it asks the host
+function `confirm`, which the agent's side grants and answers (here always
+with no; a real host would ask a person).
 
 The Worker ([`worker/index.mjs`](worker/index.mjs)) hands the plugin to the
 agent ([`src/lib.rs`](src/lib.rs)) in three ways, one per route:
@@ -21,7 +23,7 @@ example needs no key and no account. Each route answers:
 
 ```json
 {"plugin": "no-deletes", "hooks": ["before_tool"], "tools": [
-  {"name": "delete_note", "text": "Tool call denied: this agent may not delete", "is_error": true},
+  {"name": "delete_note", "text": "Tool call denied: no-deletes asked, and nobody confirmed delete_note", "is_error": true},
   {"name": "list_notes", "text": "list_notes ran", "is_error": false}]}
 ```
 

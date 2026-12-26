@@ -58,6 +58,44 @@ processes (`npx`, a shell wrapper) can be given a process group of its own,
 which is killed with it: `PluginOptions::new().own_process_group(true)`
 (Unix).
 
+## Host functions
+
+A plugin can ask the host for something while it answers: put a question to
+the person, get an approval, say where the workspace is. The host grants
+such functions by name, per plugin, and a plugin can call only what it was
+granted:
+
+```rust,ignore
+struct AskOwner;
+
+#[async_trait::async_trait]
+impl HostFunction for AskOwner {
+    async fn call(&self, call: HostCall<'_>) -> Result<serde_json::Value, HostError> {
+        // `call.plugin` is who asks: known to the host, not claimed.
+        let answer = ask_the_person(call.arguments["question"].as_str()).await;
+        Ok(serde_json::json!({ "answer": answer }))
+    }
+}
+
+let options = PluginOptions::new().host_function("ask_owner", AskOwner);
+let plugin = Plugin::spawn_with(command, options).await?;
+```
+
+```js
+hooks: {
+  beforeTool: async ({ call }, { host }) => {
+    const { answer } = await host.call("ask_owner", { question: `Run ${call.name}?` });
+    return answer === "yes" ? { decision: "allow" } : { decision: "deny", reason: "the owner said no" };
+  },
+}
+```
+
+A call belongs to the request the plugin is answering and ends with it: when
+the host gives up on that request, the function is stopped. A hook that
+waits on a person should be given no time limit
+(`with_timeout_for(Hook::BeforeTool, None)`). Which functions exist is the
+host's own business; the protocol defines none.
+
 One plugin is one extension. How several plugins combine, in which order
 they run, and what a failure means are the loop's own rules for extensions.
 

@@ -54,6 +54,18 @@ definePlugin({
         ),
     },
     {
+      name: "ask_host",
+      description: "Call the host function `echo` and answer what it said",
+      parameters: { type: "object", properties: { text: { type: "string" } } },
+      execute: async ({ text }, { host }) => {
+        try {
+          return (await host.call("echo", { text })).text;
+        } catch (error) {
+          return { content: [{ type: "text", text: `${error.code}: ${error.message}` }], is_error: true };
+        }
+      },
+    },
+    {
       name: "seen",
       description: "What the plugin has counted",
       parameters: {

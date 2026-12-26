@@ -17,7 +17,9 @@ child-process carrier.
 Hook parameters and answers are the protocol's own JSON. Each request runs
 on its own thread, so hooks and tools may overlap: guard state they share.
 `ctx.cancelled` is a `threading.Event` set when the host gives up on the
-request.
+request. `ctx.host.call(name, arguments)` calls a host function this plugin
+was granted (`ctx.host.functions` lists them) and returns its result, or
+raises `HostCallError` with what the host answered.
 
 Standard output is the protocol's: log with `plugin.log(...)` or to standard
 error, never with print.
@@ -40,13 +42,41 @@ class ProtocolError(Exception):
         self.code = code
 
 
+class HostCallError(Exception):
+    """A host function did not answer with a result. `code` is the host's
+    error code."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Host:
+    """The host, as a hook or tool sees it while it answers a request."""
+
+    def __init__(self, plugin, during, run_id):
+        self._plugin = plugin
+        self._during = during
+        self._run_id = run_id
+
+    @property
+    def functions(self):
+        """The host functions this plugin was granted."""
+        return list(self._plugin._granted)
+
+    def call(self, name, arguments=None, source=None):
+        """Call the host function `name` and wait for its result (a dict)."""
+        return self._plugin._call_host(name, arguments or {}, self._during, self._run_id, source)
+
+
 class Context:
     """What a hook or tool is told about its request."""
 
-    def __init__(self, run_id=None, call_id=None):
+    def __init__(self, run_id=None, call_id=None, host=None):
         self.run_id = run_id
         self.call_id = call_id
         self.cancelled = threading.Event()
+        self.host = host
 
 
 def _describe(tool):
@@ -81,6 +111,9 @@ class Plugin:
         self.run_end = None
         self._run_tools = {}
         self._running = {}
+        self._granted = []
+        self._host_calls = {}
+        self._host_call_count = 0
         self._lock = threading.Lock()
         self._out = threading.Lock()
 
@@ -142,6 +175,38 @@ class Plugin:
         params = {"level": level, "message": str(message), "run_id": run_id, "source": source}
         self._send({"method": "log", "params": params})
 
+    def _call_host(self, name, arguments, during, run_id, source):
+        answered = threading.Event()
+        holder = {}
+        with self._lock:
+            self._host_call_count += 1
+            call_id = f"h{self._host_call_count}"
+            self._host_calls[call_id] = (answered, holder)
+        params = {"name": name, "arguments": arguments, "during": during}
+        if run_id is not None:
+            params["run_id"] = run_id
+        if source is not None:
+            params["source"] = source
+        self._send({"id": call_id, "method": "host/call", "params": params})
+        # The host answers every call, also when it gave up on the request
+        # the call belongs to.
+        answered.wait()
+        reply = holder["reply"]
+        error = reply.get("error")
+        if error or not isinstance(reply.get("result"), dict):
+            error = error if isinstance(error, dict) else {}
+            message = error.get("message", "the host answered nothing usable")
+            raise HostCallError(error.get("code", -32603), str(message))
+        return reply["result"]
+
+    def _replied(self, message):
+        with self._lock:
+            waiting = self._host_calls.pop(message.get("id"), None)
+        if waiting is not None:
+            answered, holder = waiting
+            holder["reply"] = message
+            answered.set()
+
     def _declared(self):
         hooks = [name for name in HOOKS if name in self.hooks]
         if self.run_start or self.run_end:
@@ -153,6 +218,9 @@ class Plugin:
             protocol = params.get("protocol")
             if type(protocol) is not int or protocol < PROTOCOL:
                 raise RuntimeError(f"the host speaks protocol {protocol}, this plugin {PROTOCOL}")
+            granted = params.get("host_functions")
+            if isinstance(granted, list):
+                self._granted = [name for name in granted if isinstance(name, str)]
             if self.initialize:
                 self.initialize(params)
             answer = {
@@ -253,9 +321,11 @@ class Plugin:
             request_id = message.get("id")
             is_request = type(request_id) in (int, str)
             if not isinstance(method, str):
-                # With a `result` or an `error` it is a reply (to a request
-                # of this plugin's own), not a broken request.
-                if is_request and "result" not in message and "error" not in message:
+                # With a `result` or an `error` it is a reply to a request
+                # of this plugin's own (a host call), not a broken request.
+                if is_request and ("result" in message or "error" in message):
+                    self._replied(message)
+                elif is_request:
                     error = {"code": -32600, "message": "a request has a method"}
                     self._send({"id": request_id, "error": error})
                 continue
@@ -266,7 +336,8 @@ class Plugin:
                 # A notification: handled in order, here, and never answered.
                 self._notified(method, params)
                 continue
-            ctx = Context(run_id=params.get("run_id"))
+            run_id = params.get("run_id")
+            ctx = Context(run_id=run_id, host=Host(self, request_id, run_id))
             with self._lock:
                 self._running[request_id] = ctx
             threading.Thread(

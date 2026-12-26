@@ -57,7 +57,8 @@ mod process;
 
 pub use carrier::{Carrier, CarrierError, FromPlugin};
 pub use plugin::{
-    Hook, Plugin, PluginError, PluginInfo, PluginOptions, ToolInfo, PLUGIN_LOG_TARGET, PROTOCOL,
+    Hook, HostCall, HostError, HostFunction, Plugin, PluginError, PluginInfo, PluginOptions,
+    ToolInfo, PLUGIN_LOG_TARGET, PROTOCOL,
 };
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "process")))]

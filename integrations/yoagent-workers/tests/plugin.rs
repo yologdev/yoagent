@@ -13,7 +13,9 @@ use wasm_bindgen_test::wasm_bindgen_test;
 use yoagent::provider::mock::{MockResponse, MockToolCall};
 use yoagent::provider::{MockProvider, ModelConfig};
 use yoagent::*;
-use yoagent_workers::plugin::{self, Hook, PluginError, PluginOptions};
+use yoagent_workers::plugin::{
+    self, Hook, HostCall, HostError, HostFunction, PluginError, PluginOptions,
+};
 
 struct Echo;
 
@@ -381,4 +383,80 @@ async fn two_connections_to_one_object_use_different_ids() {
     let sent = sent(&shared);
     assert_eq!(methods(&shared), ["initialize", "initialize"]);
     assert_ne!(sent[0]["id"], sent[1]["id"]);
+}
+
+/// Answers `{text}` upper-cased, and says which plugin asked.
+struct Shout;
+
+#[async_trait::async_trait(?Send)]
+impl HostFunction for Shout {
+    async fn call(&self, call: HostCall<'_>) -> Result<Value, HostError> {
+        let text = call.arguments["text"].as_str().unwrap_or_default();
+        Ok(json!({"text": format!("{} (for {})", text.to_uppercase(), call.plugin)}))
+    }
+}
+
+/// A plugin object calls a host function through the `host` it is handed
+/// with each message: the SDK's `ctx.host.call`, in a tool.
+#[wasm_bindgen_test]
+async fn a_plugin_object_calls_a_host_function() {
+    let sdk = concat!(
+        "file://",
+        env!("CARGO_MANIFEST_DIR"),
+        "/../yoagent-plugins/sdk/node/yoagent-plugin.mjs"
+    );
+    let module = js_sys::eval(&format!("import({})", json!(sdk))).expect("import starts");
+    let module = JsFuture::from(Promise::from(module))
+        .await
+        .expect("the SDK loads");
+    let make = Function::new_with_args(
+        "sdk",
+        r#"return sdk.createPlugin({
+            name: "asker",
+            tools: [{
+                name: "ask",
+                description: "Ask the host",
+                execute: async ({ text }, { host }) => {
+                    try {
+                        const granted = host.functions.join(",");
+                        return `${granted}: ${(await host.call("shout", { text })).text}`;
+                    } catch (error) {
+                        return `refused ${error.code}`;
+                    }
+                },
+            }],
+        });"#,
+    );
+    let ask = || {
+        MockProvider::new(vec![
+            MockResponse::ToolCalls(vec![MockToolCall {
+                name: "ask".into(),
+                arguments: json!({"text": "quiet"}),
+                provider_metadata: None,
+            }]),
+            MockResponse::Text("done".into()),
+        ])
+    };
+
+    let object = make.call1(&JsValue::NULL, &module).expect("createPlugin");
+    let options = PluginOptions::new().host_function("shout", Shout);
+    let plugin = plugin::connect_with(object, options)
+        .await
+        .expect("connects");
+    let mut agent = Agent::from_provider(ask(), ModelConfig::mock()).with_extension(plugin);
+    let events = run(&mut agent).await;
+    assert_eq!(
+        tool_results(&events),
+        [("shout: QUIET (for asker)".to_string(), false)]
+    );
+
+    // Granted nothing: the call is refused, and the plugin is told so.
+    let object = make.call1(&JsValue::NULL, &module).expect("createPlugin");
+    let plugin = plugin::connect(object).await.expect("connects");
+    let mut agent = Agent::from_provider(ask(), ModelConfig::mock()).with_extension(plugin);
+    let events = run(&mut agent).await;
+    assert_eq!(
+        tool_results(&events),
+        [("refused -32602".to_string(), false)]
+    );
 }
