@@ -1,0 +1,11 @@
+{
+  "name": "plugin-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "^4.20260730.0"
+  }
+}

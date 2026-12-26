@@ -25,6 +25,7 @@ jobs:
     outputs:
       workers: ${{ steps.paths.outputs.workers }}
       rutis: ${{ steps.paths.outputs.rutis }}
+      plugins: ${{ steps.paths.outputs.plugins }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,7 +37,7 @@ jobs:
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "not a pull request: every integration job runs"
-            for c in workers rutis; do echo "$c=true" >> "$GITHUB_OUTPUT"; done
+            for c in workers rutis plugins; do echo "$c=true" >> "$GITHUB_OUTPUT"; done
             exit 0
           fi
           changed=$(git diff --name-only "$BASE"...HEAD)
@@ -45,8 +46,10 @@ jobs:
           core='^(src/|Cargo\.toml$|Cargo\.lock$|\.cargo/|\.github/)'
           touches() { printf '%s\n' "$changed" | grep -Eq "$1"; }
           out() { if touches "$2"; then echo "$1=true"; else echo "$1=false"; fi >> "$GITHUB_OUTPUT"; }
-          out workers "$core|^integrations/yoagent-workers/"
+          # The Workers crate builds against the plugins crate too.
+          out workers "$core|^integrations/yoagent-workers/|^integrations/yoagent-plugins/"
           out rutis "$core|^integrations/yoagent-rutis/"
+          out plugins "$core|^integrations/yoagent-plugins/"
           cat "$GITHUB_OUTPUT"
 
   check:
@@ -197,6 +200,7 @@ jobs:
           workspaces: |
             integrations/yoagent-workers
             integrations/yoagent-workers/examples/clef-worker
+            integrations/yoagent-workers/examples/plugin-worker
       - name: Format
         run: cargo fmt --manifest-path "$MANIFEST" -- --check
       - name: Clippy
@@ -210,6 +214,12 @@ jobs:
         run: |
           cargo fmt --manifest-path integrations/yoagent-workers/examples/clef-worker/Cargo.toml -- --check
           cargo clippy --manifest-path integrations/yoagent-workers/examples/clef-worker/Cargo.toml --target wasm32-unknown-unknown
+      # The same for the plugin example. Its `check.mjs` (the Workers runtime
+      # through Miniflare) is run by hand.
+      - name: Example Worker (plugin-worker)
+        run: |
+          cargo fmt --manifest-path integrations/yoagent-workers/examples/plugin-worker/Cargo.toml -- --check
+          cargo clippy --manifest-path integrations/yoagent-workers/examples/plugin-worker/Cargo.toml --target wasm32-unknown-unknown
       # On other targets the crate is empty; keep that true (no stray
       # un-gated item) and its docs clean.
       - name: Native build and docs
@@ -225,6 +235,55 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test --manifest-path "$MANIFEST" --target wasm32-unknown-unknown
+
+  # yoagent-plugins (integrations/yoagent-plugins): extensions that run
+  # outside the agent's process. Its own crate, built against this checkout.
+  # The end-to-end tests start Node and Python plugins; both runtimes come
+  # with the runner image, and a missing one fails the job instead of
+  # skipping (YOAGENT_PLUGINS_REQUIRE_RUNTIMES).
+  plugins:
+    name: yoagent-plugins
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MANIFEST: integrations/yoagent-plugins/Cargo.toml
+      YOAGENT_PLUGINS_REQUIRE_RUNTIMES: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: integrations/yoagent-plugins
+      - name: Format
+        run: cargo fmt --manifest-path "$MANIFEST" -- --check
+      - name: Clippy
+        run: cargo clippy --manifest-path "$MANIFEST" --all-targets
+      # Without the process carrier: the protocol and the plugin client alone.
+      - name: Clippy (no default features)
+        run: cargo clippy --manifest-path "$MANIFEST" --all-targets --no-default-features
+      - name: Clippy (wasm32)
+        env:
+          # Absolute: clippy reads it from the nested package's directory.
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/.github/clippy-wasm32
+        run: cargo clippy --manifest-path "$MANIFEST" --target wasm32-unknown-unknown --no-default-features
+      - name: Documentation
+        run: RUSTDOCFLAGS="-Dwarnings" cargo doc --manifest-path "$MANIFEST" --no-deps
+      - name: Test
+        run: cargo test --manifest-path "$MANIFEST"
+      # The suite's own command line, as an SDK author runs it.
+      - name: Conformance (Node and Python SDKs)
+        working-directory: integrations/yoagent-plugins
+        run: |
+          cargo run --example conformance -- node conformance/plugins/conformance.mjs
+          cargo run --example conformance -- python3 conformance/plugins/conformance.py
+      # The JavaScript SDK as an object (the protocol's "Object" carrier).
+      - name: JavaScript SDK as an object
+        run: node --test integrations/yoagent-plugins/sdk/node/object.test.mjs
 
   # Built-in tools shell out to unix commands, so Windows only checks compilation.
   windows-check:

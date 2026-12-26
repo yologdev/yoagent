@@ -1,0 +1,5 @@
+# wasm-bindgen output, npm packages, cargo output
+worker/pkg/
+node_modules/
+target/
+package-lock.json

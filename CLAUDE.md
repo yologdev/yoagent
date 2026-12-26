@@ -39,7 +39,7 @@ by default, and some targets exist only behind them: `gasp_emit` and
 will reject. This is not hypothetical — a breaking change to `CostConfig`
 passed local clippy while `llm_compaction_live` no longer compiled.
 
-CI (`RUSTFLAGS="-Dwarnings"`) treats all clippy warnings as errors. On a PR, the integration crates' jobs (`yoagent-workers`, the three `yoagent-rutis` jobs) run only when the PR touches that crate, `src/`, `Cargo.toml`/`Cargo.lock`, `.cargo/` or `.github/` — decided by the `changes` job; pushes to main/release run them all. Each integration crate keeps its own notes in a `CLAUDE.md` in its folder. Integration tests in `tests/integration_anthropic.rs` require a live API key and are skipped by default.
+CI (`RUSTFLAGS="-Dwarnings"`) treats all clippy warnings as errors. On a PR, the integration crates' jobs (`yoagent-workers`, `yoagent-plugins`, the three `yoagent-rutis` jobs) run only when the PR touches that crate, `src/`, `Cargo.toml`/`Cargo.lock`, `.cargo/` or `.github/` — decided by the `changes` job; pushes to main/release run them all. Each integration crate keeps its own notes in a `CLAUDE.md` in its folder. Integration tests in `tests/integration_anthropic.rs` require a live API key and are skipped by default.
 
 ## Architecture
 
@@ -107,11 +107,15 @@ Bedrock is the one non-SSE provider: ConverseStream answers with binary `applica
 
 ### Workers bindings (`integrations/yoagent-workers/`, separate crate)
 
-Cloudflare Workers bindings (`env.AI` → Clef `AiBackend`), wasm32-only, published as `yoagent-workers`. Details: `integrations/yoagent-workers/CLAUDE.md`.
+Cloudflare Workers bindings (`env.AI` → Clef `AiBackend`; a JavaScript object as a plugin, `plugin::connect`), wasm32-only, published as `yoagent-workers`. Details: `integrations/yoagent-workers/CLAUDE.md`.
 
 ### rutis bridge (`integrations/yoagent-rutis/`, separate crate)
 
 yoagent agents extended at runtime by rutis plugins (Rust, TypeScript, Python, Go), as one `Extension`; the DSH and pi adapters live under its `plugins/`. Published as `yoagent-rutis`. yoagent's core must never depend on rutis. Details: `integrations/yoagent-rutis/CLAUDE.md`.
+
+### Plugins (`integrations/yoagent-plugins/`, separate crate, unreleased)
+
+An `Extension` whose hooks run outside the agent's process (a child process; in a Worker a JavaScript object, through `yoagent-workers`), over a small request/reply protocol (`PROTOCOL.md` there, version 1) with Node and Python SDKs and a conformance suite. It is to replace the rutis bridge. yoagent's core must never depend on it. Details: `integrations/yoagent-plugins/CLAUDE.md`.
 
 ### Frontend (moved)
 

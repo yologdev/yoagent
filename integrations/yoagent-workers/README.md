@@ -106,6 +106,57 @@ binding runs. A `.or(..)` fallback applies to every failure.
 Outside a Worker, or with an API token instead of a binding, use yoagent's own
 `DecisionModel::clef(account_id)`, which calls the Workers AI REST API.
 
+## Plugins written in JavaScript
+
+A [yoagent plugin](../yoagent-plugins) is an extension whose hooks something
+outside the agent answers: a policy that allows or denies each tool call, an
+input check, an output filter, tools. In a Worker that something is a
+JavaScript object with one function, `send(message)`. The plugin SDK's
+`createPlugin` makes one:
+
+```js
+import { createPlugin } from "./yoagent-plugin.mjs";
+
+export const policy = createPlugin({
+  name: "no-shell",
+  hooks: {
+    beforeTool: ({ call }) =>
+      call.name === "bash" ? { decision: "deny", reason: "no shell here" } : { decision: "allow" },
+  },
+});
+```
+
+```rust,ignore
+// `policy` reaches Rust as a JsValue: an import, an argument, or `env.X`.
+let plugin = yoagent_workers::plugin::connect(policy).await?.required();
+let agent = Agent::from_provider(provider, config).with_extension(plugin);
+```
+
+`connect` takes anything that has `send`, so the plugin can also live
+elsewhere: a service binding or a Durable Object stub whose class has a
+`send(message)` method that hands the message to its `createPlugin` object.
+Messages are JSON data and survive the copy.
+
+A policy that cannot answer denies: an object that throws, rejects, or
+answers something that is not the reply has not answered. A request the
+agent gives up on (its time limit, a cancelled run) is cancelled at the
+object.
+
+A plugin can call back: `PluginOptions::new().host_function(name, f)` grants
+it a function of the host's, and the plugin calls it with
+`host.call(name, args)` from a hook or tool. The call crosses a service
+binding and a Durable Object stub like any other.
+
+A plugin keeps things between messages (a run's own tools, the requests a
+cancel may name), so it must be the same object for every message. A
+Durable Object is. A service binding's entry point is started anew for each
+call: use it for a policy that judges each request on its own.
+
+[`examples/plugin-worker`](examples/plugin-worker/) runs all three (same
+Worker, service binding, Durable Object) on the local Workers runtime. The
+tests run under Node, with objects written inline and with the SDK file
+itself. Not tried: a deployed Worker, and a Worker loaded at run time.
+
 ## Example
 
 [`examples/clef-worker`](examples/clef-worker/) is a complete Worker, managed

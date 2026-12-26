@@ -3,7 +3,7 @@ name = "yoagent-workers"
 version = "0.5.0"
 edition = "2021"
 resolver = "3"
-description = "Run yoagent on Cloudflare Workers through the Worker's own bindings: Workers AI decision models (Clef) via env.AI"
+description = "Run yoagent on Cloudflare Workers through the Worker's own bindings: Workers AI decision models (Clef) via env.AI, and plugins written in JavaScript"
 license = "MIT"
 repository = "https://github.com/yologdev/yoagent"
 documentation = "https://docs.rs/yoagent-workers"
@@ -25,6 +25,9 @@ targets = ["wasm32-unknown-unknown"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # 0.25.0: pricing is opt-in (`prices::global::pricing_enabled`).
 yoagent = { path = "../..", version = "0.28.0", default-features = false, features = ["decision"] }
+# Unpublished so far (`publish = false`): this crate cannot be published
+# again before yoagent-plugins is, and then needs its version here.
+yoagent-plugins = { path = "../yoagent-plugins", default-features = false }
 async-trait = "0.1"
 js-sys = "0.3"
 serde_json = "1"
