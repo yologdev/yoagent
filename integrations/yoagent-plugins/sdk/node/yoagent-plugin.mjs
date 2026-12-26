@@ -51,6 +51,10 @@ let toHost = null;
 export function log(message, level = "info", { runId, source } = {}) {
   if (toHost) {
     toHost({ method: "log", params: { level, message: String(message), run_id: runId, source } });
+  } else if (globalThis.process?.stderr?.write && globalThis.navigator?.userAgent !== "Cloudflare-Workers") {
+    // A process (Node, Bun): never standard output, which may be the
+    // protocol's, as when a plugin logs before it calls `definePlugin`.
+    globalThis.process.stderr.write(`${message}\n`);
   } else {
     (console[level] ?? console.log).call(console, String(message));
   }
@@ -179,7 +183,9 @@ export function createPlugin({
     if (!isRequest) {
       // A notification: nothing is answered, and nothing it throws gets out.
       try {
-        if (method === "cancel") running.get(params.id)?.abort();
+        // Abort may be refused where the request belongs to another call of
+      // this Worker; the host has stopped waiting either way.
+      if (method === "cancel") running.get(params.id)?.abort();
         else if (method === "event") await byMethod.get("event")?.(params);
       } catch (error) {
         log(`${method}: ${error?.message ?? error}`, "warn");

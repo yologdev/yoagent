@@ -138,7 +138,7 @@ async fn an_object_is_a_plugin() {
     // Messages are plain objects: ids from the host, no `jsonrpc`.
     let sent = sent(&policy);
     assert_eq!(sent[0]["method"], "initialize");
-    assert_eq!(sent[0]["id"], 1);
+    assert!(sent[0]["id"].is_u64());
     assert_eq!(sent[0]["params"]["protocol"], 1);
     assert!(sent[0].get("jsonrpc").is_none());
     let judged = sent.iter().find(|m| m["method"] == "before_tool").unwrap();
@@ -368,4 +368,17 @@ async fn the_javascript_sdk_makes_a_plugin_object() {
             ("QUIET".to_string(), false)
         ]
     );
+}
+
+/// One object may serve several connections (a plugin kept in a module):
+/// their request ids never collide, so a `cancel` cannot name another
+/// connection's request.
+#[wasm_bindgen_test]
+async fn two_connections_to_one_object_use_different_ids() {
+    let shared = object(&[], "");
+    plugin::connect(shared.clone()).await.expect("connects");
+    plugin::connect(shared.clone()).await.expect("connects");
+    let sent = sent(&shared);
+    assert_eq!(methods(&shared), ["initialize", "initialize"]);
+    assert_ne!(sent[0]["id"], sent[1]["id"]);
 }

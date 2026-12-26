@@ -37,12 +37,12 @@
 //! Like every binding, an object from `env` belongs to one request: connect
 //! inside the handler.
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use js_sys::{Function, Promise, JSON};
+use js_sys::{Array, Promise, Reflect, JSON};
 use serde_json::{json, Value};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use yoagent_plugins::{Carrier, CarrierError};
 
@@ -71,10 +71,6 @@ pub async fn connect_with(
 /// object's `send`.
 pub struct ObjectCarrier {
     object: JsValue,
-    /// `(object, message) => object.send(message)`: a member call, so a
-    /// stub's `send` runs as the stub's.
-    call: Function,
-    next_id: Cell<u64>,
 }
 
 impl ObjectCarrier {
@@ -83,8 +79,6 @@ impl ObjectCarrier {
     pub fn new(object: impl Into<JsValue>) -> Self {
         Self {
             object: object.into(),
-            call: Function::new_with_args("object, message", "return object.send(message);"),
-            next_id: Cell::new(1),
         }
     }
 
@@ -92,10 +86,33 @@ impl ObjectCarrier {
     /// be made.
     fn send(&self, message: &Value) -> Result<JsValue, String> {
         let message = JSON::parse(&message.to_string()).map_err(|e| describe(&e))?;
-        self.call
-            .call2(&JsValue::NULL, &self.object, &message)
-            .map_err(|e| describe(&e))
+        // `object.send(message)` as a member call, so a stub's `send` runs
+        // as the stub's. Read on every call (a stub makes its members on
+        // demand) and never through generated code: the Workers runtime
+        // refuses `new Function`.
+        let send =
+            Reflect::get(&self.object, &JsValue::from_str("send")).map_err(|e| describe(&e))?;
+        let Some(send) = send.dyn_ref::<js_sys::Function>() else {
+            return Err("the object has no `send` function".into());
+        };
+        Reflect::apply(send, &self.object, &Array::of1(&message)).map_err(|e| describe(&e))
     }
+}
+
+/// The next request id. One object may serve several carriers (a plugin
+/// kept in a module, a Durable Object reached from many requests), and its
+/// `cancel` names a request by id alone, so ids come from one counter for
+/// everything this Worker sends, started at a random number so that other
+/// Workers calling the same object are unlikely to use the same ones.
+fn next_id() -> u64 {
+    // 0: not started. Ids stay far below 2^53, where JavaScript numbers
+    // stop being exact.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if NEXT.load(Ordering::Relaxed) == 0 {
+        let start = (js_sys::Math::random() * (1u64 << 48) as f64) as u64 + 1;
+        let _ = NEXT.compare_exchange(0, start, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Tells the plugin when the host stops waiting for a request.
@@ -116,8 +133,7 @@ impl Drop for GiveUp<'_> {
 #[async_trait::async_trait(?Send)]
 impl Carrier for ObjectCarrier {
     async fn request(&self, method: &str, params: Value) -> Result<Value, CarrierError> {
-        let id = self.next_id.get();
-        self.next_id.set(id + 1);
+        let id = next_id();
         let returned = self
             .send(&json!({"id": id, "method": method, "params": params}))
             .map_err(CarrierError::Failed)?;

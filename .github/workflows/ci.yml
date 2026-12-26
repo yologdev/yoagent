@@ -200,6 +200,7 @@ jobs:
           workspaces: |
             integrations/yoagent-workers
             integrations/yoagent-workers/examples/clef-worker
+            integrations/yoagent-workers/examples/plugin-worker
       - name: Format
         run: cargo fmt --manifest-path "$MANIFEST" -- --check
       - name: Clippy
@@ -213,6 +214,12 @@ jobs:
         run: |
           cargo fmt --manifest-path integrations/yoagent-workers/examples/clef-worker/Cargo.toml -- --check
           cargo clippy --manifest-path integrations/yoagent-workers/examples/clef-worker/Cargo.toml --target wasm32-unknown-unknown
+      # The same for the plugin example. Its `check.mjs` (the Workers runtime
+      # through Miniflare) is run by hand.
+      - name: Example Worker (plugin-worker)
+        run: |
+          cargo fmt --manifest-path integrations/yoagent-workers/examples/plugin-worker/Cargo.toml -- --check
+          cargo clippy --manifest-path integrations/yoagent-workers/examples/plugin-worker/Cargo.toml --target wasm32-unknown-unknown
       # On other targets the crate is empty; keep that true (no stray
       # un-gated item) and its docs clean.
       - name: Native build and docs

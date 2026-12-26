@@ -142,10 +142,15 @@ answers something that is not the reply has not answered. A request the
 agent gives up on (its time limit, a cancelled run) is cancelled at the
 object.
 
-Tested under Node, with objects written inline and with the SDK file
-itself. Not yet run on the Workers runtime: calls through a service
-binding, a Durable Object stub and a Worker loaded at run time are expected
-to work, since they are the same call, but nothing here has checked them.
+A plugin keeps things between messages (a run's own tools, the requests a
+cancel may name), so it must be the same object for every message. A
+Durable Object is. A service binding's entry point is started anew for each
+call: use it for a policy that judges each request on its own.
+
+[`examples/plugin-worker`](examples/plugin-worker/) runs all three (same
+Worker, service binding, Durable Object) on the local Workers runtime. The
+tests run under Node, with objects written inline and with the SDK file
+itself. Not tried: a deployed Worker, and a Worker loaded at run time.
 
 ## Example
 

@@ -354,8 +354,18 @@ send(message) -> reply, or a promise of it
   error: across Workers only its message arrives.
 - **A notification** (`cancel`, `event`) is sent the same way. What `send`
   returns for it is ignored, and so is a failure.
-- **Ids.** The host's request ids are integers, unique for the object's
-  life.
+- **Ids.** The host's request ids are integers. One object may serve
+  several hosts at once (a plugin kept in a module, a Durable Object
+  called from many requests), and `cancel` names a request by its id
+  alone, so a host draws its ids from one sequence for everything it
+  sends and starts that sequence at a random number.
+- **State.** A plugin keeps things between messages: a run's own tools,
+  the requests a `cancel` may name. The object must therefore be the same
+  one for every message of a connection. A Durable Object is; an entry
+  point the runtime starts anew for each call is not, and suits only a
+  plugin that needs neither (a policy that judges each request on its
+  own). There a `cancel` reaches nothing, which is allowed: the host has
+  stopped waiting either way.
 - **Overlap.** The host calls `send` again while earlier calls are still
   waiting. `cancel` names a request whose `send` has not resolved; the
   plugin SHOULD then resolve it soon, with any reply.
