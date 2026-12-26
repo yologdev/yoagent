@@ -1,0 +1,561 @@
+//! Plugins in Node and Python on the child-process carrier, run through a
+//! real agent loop with a scripted model. Needs `node` and `python3`.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use serde_json::json;
+use yoagent::*;
+use yoagent_plugins::{Hook, Plugin, PluginError, PluginOptions};
+
+const RUNTIMES: [&str; 2] = ["node", "python3"];
+
+async fn conformance(runtime: &str) -> Plugin {
+    Plugin::spawn(conformance_plugin(runtime))
+        .await
+        .expect("the plugin starts")
+}
+
+/// A plugin written as a few lines of Node, for the ways one can misbehave.
+fn node_script(script: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("node");
+    command.args(["-e", script]);
+    command
+}
+
+/// Answers `initialize` as a policy named `broken`, then runs `then` for
+/// every other request `m`.
+fn broken(then: &str) -> tokio::process::Command {
+    node_script(&format!(
+        r#"
+        const say = (m) => console.log(JSON.stringify({{jsonrpc: "2.0", ...m}}));
+        require("readline").createInterface({{input: process.stdin}}).on("line", (line) => {{
+            const m = JSON.parse(line);
+            if (m.method === "initialize") {{
+                say({{id: m.id, result: {{protocol: 1, name: "broken", hooks: ["before_tool"]}}}});
+            }} else if (m.id !== undefined) {{
+                {then}
+            }}
+        }});
+        "#
+    ))
+}
+
+/// What a plugin says about itself is readable without a run: the probe a
+/// host needs to vet one.
+#[tokio::test]
+async fn a_plugin_says_what_it_is() {
+    for runtime in RUNTIMES {
+        if !have(runtime) {
+            continue;
+        }
+        let plugin = conformance(runtime).await;
+        let info = plugin.info();
+        assert_eq!(info.name(), "conformance");
+        assert_eq!(info.version(), Some("1.0.0"));
+        assert_eq!(
+            info.hooks(),
+            [
+                Hook::Run,
+                Hook::Input,
+                Hook::BeforeModel,
+                Hook::BeforeTool,
+                Hook::AfterTool,
+                Hook::Stop,
+                Hook::Event
+            ]
+        );
+        assert!(info.filters_tool_output());
+        let tools: Vec<&str> = info.tools().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            tools,
+            ["echo", "fail", "refuse", "wait", "seen"],
+            "{runtime}"
+        );
+        assert!(plugin.exited().is_none());
+    }
+}
+
+/// A plugin's tools, its policy (allow, rewrite, deny) over the agent's own
+/// tool, and its output filter.
+#[tokio::test]
+async fn a_plugin_offers_tools_and_judges_and_filters_calls() {
+    for runtime in RUNTIMES {
+        if !have(runtime) {
+            continue;
+        }
+        let (agent, _) = scripted(vec![
+            call("echo", json!({"text": "hello"})),
+            call("own_echo", json!({"text": "kept", "rewrite": true})),
+            call("own_echo", json!({"text": "never run", "deny": true})),
+            call("own_echo", json!({"text": "the secret is out"})),
+            call("refuse", json!({})),
+            call("fail", json!({})),
+            text("done"),
+        ]);
+        let mut agent = agent.with_extension(conformance(runtime).await);
+        let events = run(&mut agent, "go").await;
+        let results = tool_results(&events);
+        assert_eq!(
+            results[..5],
+            [
+                ("hello".to_string(), false),
+                // The rewritten arguments have no `text`.
+                ("(no text)".to_string(), false),
+                ("Tool call denied: denied".to_string(), true),
+                ("the [redacted] is out".to_string(), false),
+                ("refused".to_string(), true),
+            ],
+            "{runtime}"
+        );
+        assert!(results[5].1, "{runtime}: {results:?}");
+        assert!(
+            results[5].0.contains("this tool always fails"),
+            "{runtime}: {results:?}"
+        );
+        assert_eq!(final_assistant(&events).0, StopReason::Stop, "{runtime}");
+    }
+}
+
+/// The other hooks: a turn note, an input check, a verifier, events, and
+/// the runs' starts and ends.
+#[tokio::test]
+async fn a_plugin_notes_checks_input_and_verifies() {
+    for runtime in RUNTIMES {
+        if !have(runtime) {
+            continue;
+        }
+        let plugin = conformance(runtime).await;
+
+        // The note reaches the request, not the history; the verifier sends
+        // the run round once.
+        let (agent, requests) = scripted(vec![text("unfinished"), text("all of it")]);
+        let mut agent = agent.with_extension(plugin.clone());
+        let events = run(&mut agent, "explain").await;
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{runtime}: one more turn was asked for");
+        assert!(
+            user_texts(&requests[0])[0].contains("model:"),
+            "{runtime}: {:?}",
+            user_texts(&requests[0])
+        );
+        assert!(
+            user_texts(&requests[1])
+                .iter()
+                .any(|t| t.contains("finish")),
+            "{runtime}: {:?}",
+            user_texts(&requests[1])
+        );
+        // (`model:` with no space after it: the note, not a debug field.)
+        let history = format!("{:?}", agent.messages());
+        assert!(
+            !history
+                .split("model:")
+                .skip(1)
+                .any(|rest| !rest.starts_with(' ')),
+            "{runtime}: the note was stored"
+        );
+        assert_eq!(final_assistant(&events).0, StopReason::Stop);
+
+        // A rejected input starts no model request.
+        let (agent, requests) = scripted(vec![text("never sent")]);
+        let mut agent = agent.with_extension(plugin.clone());
+        let events = run(&mut agent, "please reject this").await;
+        assert!(requests.lock().unwrap().is_empty(), "{runtime}");
+        assert_eq!(rejection(&events).as_deref(), Some("rejected"), "{runtime}");
+
+        // The plugin saw events, and the earlier runs' starts and ends.
+        let (agent, _) = scripted(vec![call("seen", json!({})), text("ok")]);
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "what did you see").await;
+        let seen: serde_json::Value = serde_json::from_str(&tool_results(&events)[0].0).unwrap();
+        assert_eq!(seen["runs_started"], 3, "{runtime}: {seen}");
+        assert_eq!(seen["runs_ended"], 2, "{runtime}: {seen}");
+        assert!(seen["events"].as_u64().unwrap() > 5, "{runtime}: {seen}");
+    }
+}
+
+/// A run labelled `tools` is offered the tools the plugin lists for it, in
+/// place of its usual ones.
+#[tokio::test]
+async fn a_run_may_get_its_own_tools() {
+    for runtime in RUNTIMES {
+        if !have(runtime) {
+            continue;
+        }
+        let (agent, _) = scripted(vec![
+            call("per_run", json!({})),
+            call("echo", json!({"text": "not offered to this run"})),
+            text("done"),
+        ]);
+        let mut agent = agent
+            .with_extension(conformance(runtime).await)
+            .with_run_label("tools");
+        let events = run(&mut agent, "go").await;
+        let results = tool_results(&events);
+        assert_eq!(results[0], ("per run".to_string(), false), "{runtime}");
+        assert!(results[1].1, "{runtime}: {results:?}");
+    }
+}
+
+/// Parallel calls of one response overlap in the plugin, and cancelling the
+/// run cancels the call inside it.
+#[tokio::test]
+async fn a_cancelled_run_cancels_the_plugins_tool() {
+    for runtime in RUNTIMES {
+        if !have(runtime) {
+            continue;
+        }
+        let plugin = conformance(runtime).await;
+        let (agent, _) = scripted(vec![call("wait", json!({})), text("done")]);
+        let mut agent = agent.with_extension(plugin.clone());
+        let mut rx = agent.prompt("go").await;
+        while let Some(event) = rx.recv().await {
+            if matches!(event, AgentEvent::ToolExecutionStart { .. }) {
+                break;
+            }
+        }
+        agent.abort();
+        let finished = tokio::time::timeout(Duration::from_secs(10), async {
+            while rx.recv().await.is_some() {}
+        })
+        .await;
+        assert!(finished.is_ok(), "{runtime}: the run did not end");
+        agent.finish().await;
+        assert!(plugin.exited().is_none(), "{runtime}: the plugin lives on");
+
+        // The plugin counted the cancel: `seen` waits until it has.
+        let (agent, _) = scripted(vec![
+            call("seen", json!({"wait_for_cancelled": 1})),
+            text("ok"),
+        ]);
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "go").await;
+        let seen: serde_json::Value = serde_json::from_str(&tool_results(&events)[0].0).unwrap();
+        assert_eq!(seen["cancelled"], 1, "{runtime}");
+    }
+}
+
+/// A tools-only plugin is told so, offers its tools, and none of its hooks
+/// is asked: the call it would deny runs.
+#[tokio::test]
+async fn a_tools_only_plugin_judges_nothing() {
+    for runtime in RUNTIMES {
+        if !have(runtime) {
+            continue;
+        }
+        let plugin = Plugin::spawn_with(
+            conformance_plugin(runtime),
+            PluginOptions::new().tools_only(),
+        )
+        .await
+        .expect("the plugin starts");
+        assert!(plugin.info().hooks().is_empty());
+        assert!(!plugin.info().filters_tool_output());
+        let (agent, _) = scripted(vec![
+            call("echo", json!({"text": "hello"})),
+            call("own_echo", json!({"text": "the secret", "deny": true})),
+            text("unfinished"),
+        ]);
+        let mut agent = agent.with_extension(plugin);
+        let events = run(&mut agent, "please reject this").await;
+        assert_eq!(rejection(&events), None, "{runtime}");
+        assert_eq!(
+            tool_results(&events),
+            [
+                ("hello".to_string(), false),
+                ("the secret".to_string(), false)
+            ],
+            "{runtime}"
+        );
+    }
+}
+
+/// A policy process that cannot answer denies the call. Required: the run
+/// fails. Advisory: the call is still denied and the run goes on.
+#[tokio::test]
+async fn a_policy_process_that_cannot_answer_denies() {
+    if !have("node") {
+        return;
+    }
+    let ways = [
+        ("exits", "process.exit(3);"),
+        (
+            "answers an error",
+            r#"say({id: m.id, error: {code: -32000, message: "no"}});"#,
+        ),
+        (
+            "prints something else",
+            r#"console.log("not the protocol");"#,
+        ),
+        (
+            "answers nonsense",
+            r#"say({id: m.id, result: {decision: "perhaps"}});"#,
+        ),
+        ("answers no object", r#"say({id: m.id, result: "allow"});"#),
+        ("hangs", ""),
+    ];
+    for (how, then) in ways {
+        for required in [true, false] {
+            let plugin = Plugin::spawn(broken(then))
+                .await
+                .expect("the plugin starts")
+                .with_hook_timeout(Duration::from_millis(500));
+            let plugin = if required { plugin.required() } else { plugin };
+            let (agent, _) = scripted(vec![call("own_echo", json!({"text": "hi"})), text("done")]);
+            let mut agent = agent.with_extension(plugin.clone());
+            let events = run(&mut agent, "go").await;
+            let results = tool_results(&events);
+            assert_eq!(results.len(), 1, "{how} required={required}: {results:?}");
+            assert!(results[0].1, "{how} required={required}: the call ran");
+            assert!(
+                results[0].0.contains("could not judge this call"),
+                "{how} required={required}: {results:?}"
+            );
+            let (stop, error) = final_assistant(&events);
+            if required {
+                assert_eq!(stop, StopReason::Error, "{how}: {error:?}");
+                assert!(
+                    error.as_deref().unwrap_or_default().contains("before_tool"),
+                    "{how}: {error:?}"
+                );
+            } else {
+                assert_eq!(stop, StopReason::Stop, "{how}: {error:?}");
+            }
+            if how == "exits" {
+                assert!(plugin.exited().is_some(), "an exited plugin says so");
+            }
+        }
+    }
+}
+
+/// Output that is not UTF-8, on either stream, neither ends the plugin nor
+/// stops the host reading: the lines after it are read as usual.
+#[tokio::test]
+async fn output_that_is_not_utf8_does_not_end_the_plugin() {
+    if !have("node") {
+        return;
+    }
+    let script = r#"
+        const say = (m) => console.log(JSON.stringify({jsonrpc: "2.0", ...m}));
+        const junk = Buffer.from([0xff, 0xfe, 0x0a]);
+        process.stderr.write(junk);
+        // More than a pipe holds: a host that stopped reading standard
+        // error at the bad bytes would leave this plugin blocked.
+        require("fs").writeSync(2, Buffer.alloc(1 << 20, 0x2e));
+        process.stderr.write("\n");
+        require("readline").createInterface({input: process.stdin}).on("line", (line) => {
+            const m = JSON.parse(line);
+            process.stderr.write(junk);
+            process.stderr.write("judging\n");
+            process.stdout.write(junk);
+            if (m.method === "initialize") say({id: m.id, result: {protocol: 1, name: "noisy", hooks: ["before_tool"]}});
+            else say({id: m.id, result: {decision: "deny", reason: "judged"}});
+        });
+    "#;
+    let plugin = Plugin::spawn(node_script(script)).await.expect("starts");
+    let (agent, _) = scripted(vec![
+        call("own_echo", json!({"text": "one"})),
+        call("own_echo", json!({"text": "two"})),
+        call("own_echo", json!({"text": "three"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin.clone().required());
+    let events = run(&mut agent, "go").await;
+    let denied = ("Tool call denied: judged".to_string(), true);
+    assert_eq!(
+        tool_results(&events),
+        [denied.clone(), denied.clone(), denied]
+    );
+    assert_eq!(final_assistant(&events).0, StopReason::Stop);
+    assert_eq!(plugin.exited(), None);
+}
+
+/// A plugin that closes its input while it keeps its output open is gone:
+/// a request does not wait out its limit.
+#[tokio::test]
+async fn a_plugin_that_closes_its_input_is_gone() {
+    if !have("node") {
+        return;
+    }
+    let script = r#"
+        require("readline").createInterface({input: process.stdin}).on("line", (line) => {
+            const m = JSON.parse(line);
+            console.log(JSON.stringify({jsonrpc: "2.0", id: m.id, result: {protocol: 1, name: "deaf", hooks: ["before_tool"]}}));
+            process.stdin.destroy();
+            require("fs").closeSync(0);
+        });
+        setInterval(() => {}, 1000);
+    "#;
+    let plugin = Plugin::spawn(node_script(script))
+        .await
+        .expect("starts")
+        .with_hook_timeout(Duration::from_secs(600));
+    let (agent, _) = scripted(vec![
+        call("own_echo", json!({"text": "one"})),
+        call("own_echo", json!({"text": "two"})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin.clone());
+    let ended = tokio::time::timeout(Duration::from_secs(30), run(&mut agent, "go")).await;
+    let events = ended.expect("the calls did not wait for the limit");
+    let results = tool_results(&events);
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|(text, error)| *error && text.contains("could not judge this call")),
+        "{results:?}"
+    );
+    assert!(
+        plugin.exited().is_some_and(|why| why.contains("input")),
+        "{:?}",
+        plugin.exited()
+    );
+}
+
+/// A request the host gave up on is cancelled at the plugin, by its id.
+#[tokio::test]
+async fn a_hook_that_times_out_is_cancelled_at_the_plugin() {
+    if !have("node") {
+        return;
+    }
+    // Never answers `before_tool` for `own_echo`; its tool `report` says
+    // which cancels it got, and whether each named a request it was holding.
+    let script = r#"
+        const say = (m) => console.log(JSON.stringify({jsonrpc: "2.0", ...m}));
+        const waiting = new Set(); const cancelled = [];
+        const report = {name: "report", description: "", parameters: {type: "object", properties: {}}};
+        require("readline").createInterface({input: process.stdin}).on("line", (line) => {
+            const m = JSON.parse(line);
+            if (m.method === "initialize") {
+                say({id: m.id, result: {protocol: 1, name: "slow", hooks: ["before_tool"], tools: [report]}});
+            } else if (m.method === "before_tool") {
+                if (m.params.call.name === "own_echo") waiting.add(m.id);
+                else say({id: m.id, result: {decision: "allow"}});
+            } else if (m.method === "cancel") {
+                cancelled.push(waiting.has(m.params.id));
+            } else if (m.method === "tool/call") {
+                say({id: m.id, result: {content: [{type: "text", text: JSON.stringify(cancelled)}]}});
+            }
+        });
+    "#;
+    let plugin = Plugin::spawn(node_script(script))
+        .await
+        .expect("the plugin starts")
+        .with_hook_timeout(Duration::from_secs(3600))
+        .with_timeout_for(Hook::BeforeTool, Some(Duration::from_millis(300)));
+    let (agent, _) = scripted(vec![
+        call("own_echo", json!({"text": "hi"})),
+        call("report", json!({})),
+        text("done"),
+    ]);
+    let mut agent = agent.with_extension(plugin);
+    let events = run(&mut agent, "go").await;
+    let results = tool_results(&events);
+    assert!(
+        results[0].0.contains("no answer within 300ms"),
+        "{results:?}"
+    );
+    assert_eq!(results[1], ("[true]".to_string(), false));
+}
+
+/// A program that is not a plugin is refused at start, with the reason.
+#[tokio::test]
+async fn a_program_that_is_not_a_plugin_is_refused() {
+    let error = Plugin::spawn(tokio::process::Command::new("no-such-program-here"))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, PluginError::Spawn(_)), "{error:?}");
+    assert!(
+        error.to_string().contains("could not be started"),
+        "{error}"
+    );
+
+    if !have("node") {
+        return;
+    }
+    let error = Plugin::spawn(node_script("process.exit(0)"))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, PluginError::NoAnswer(_)), "{error:?}");
+
+    let hello = |result: &str| {
+        node_script(&format!(
+            r#"require("readline").createInterface({{input: process.stdin}}).on("line", (line) => {{
+                const m = JSON.parse(line);
+                console.log(JSON.stringify({{jsonrpc: "2.0", id: m.id, {result}}}));
+            }});"#
+        ))
+    };
+    let error = Plugin::spawn(hello(r#"result: {protocol: 2, name: "later"}"#))
+        .await
+        .expect_err("refused");
+    assert_eq!(error, PluginError::Protocol { plugin: Some(2) });
+
+    let error = Plugin::spawn(hello(
+        r#"error: {code: -32000, message: "not on this host"}"#,
+    ))
+    .await
+    .expect_err("refused");
+    assert_eq!(error, PluginError::Refused("not on this host".into()));
+
+    let error = Plugin::spawn(hello(r#"result: {protocol: 1}"#))
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, PluginError::Invalid(_)), "{error:?}");
+
+    let error = Plugin::spawn_with(
+        node_script("setInterval(() => {}, 1000)"),
+        PluginOptions::new().with_initialize_timeout(Duration::from_millis(300)),
+    )
+    .await
+    .expect_err("refused");
+    assert!(
+        error.to_string().contains("no answer within 300ms"),
+        "{error}"
+    );
+}
+
+/// Dropping the last handle ends the process: it is killed at once (a
+/// graceful close is not implemented yet).
+#[tokio::test]
+async fn dropping_the_plugin_ends_its_process() {
+    if !have("node") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("yoagent-plugins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("pid");
+    let script = format!(
+        r#"require("fs").writeFileSync({path:?}, String(process.pid));
+        require("readline").createInterface({{input: process.stdin}}).on("line", (line) => {{
+            const m = JSON.parse(line);
+            console.log(JSON.stringify({{jsonrpc: "2.0", id: m.id, result: {{protocol: 1, name: "p", hooks: []}}}}));
+        }});
+        setInterval(() => {{}}, 1000);"#,
+        path = pid_file.to_str().unwrap()
+    );
+    let plugin = Plugin::spawn(node_script(&script)).await.expect("starts");
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    assert!(alive());
+    drop(plugin);
+    let mut gone = false;
+    for _ in 0..100 {
+        if !alive() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(gone, "the plugin process outlived its handle");
+}
