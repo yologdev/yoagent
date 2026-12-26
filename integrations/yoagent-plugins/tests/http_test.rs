@@ -433,6 +433,75 @@ async fn credentials_are_sent_and_never_quoted_back() {
     assert_eq!(plugin.exited(), None, "a failed request is not the end");
 }
 
+/// A plugin's own error text, and a long error page, are quoted with the
+/// credentials replaced: a gateway in front of a plugin answers these.
+#[tokio::test]
+async fn an_error_reply_and_a_long_error_page_are_redacted_too() {
+    let (origin, _server) = scripted_server(|asked| {
+        if asked.body["method"] == "initialize" {
+            return reply(asked, policy());
+        }
+        Answer(
+            200,
+            vec!["content-type: application/json".into()],
+            json!({"jsonrpc": "2.0", "id": asked.body["id"], "error": {
+                "code": -32000, "message": format!("upstream refused Bearer {TOKEN}")
+            }})
+            .to_string(),
+        )
+    })
+    .await;
+    let http = HttpOptions::new()
+        .header("Authorization", &format!("Bearer {TOKEN}"))
+        .expect("a header");
+    let plugin = Plugin::connect_http_with(&origin, http, PluginOptions::new())
+        .await
+        .expect("connects");
+    let (said, is_error) = judged(plugin).await;
+    assert!(is_error, "{said}");
+    assert!(said.contains("upstream refused"), "{said}");
+    assert!(!said.contains(TOKEN), "{said}");
+
+    let (origin, _server) = scripted_server(|asked| {
+        if asked.body["method"] == "initialize" {
+            return reply(asked, policy());
+        }
+        Answer(502, vec![], format!("bad gateway {}", "x".repeat(8000)))
+    })
+    .await;
+    let plugin = Plugin::connect_http(&origin).await.expect("connects");
+    let (said, is_error) = judged(plugin).await;
+    assert!(is_error, "{said}");
+    assert!(
+        said.contains("HTTP 502") && said.contains("bad gateway"),
+        "{said}"
+    );
+}
+
+/// An `initialize` that comes to nothing still ends the session the server
+/// started for it.
+#[tokio::test]
+async fn a_failed_start_ends_the_session_it_was_given() {
+    let ended = Arc::new(AtomicUsize::new(0));
+    let count = ended.clone();
+    let (origin, _server) = scripted_server(move |asked| {
+        if asked.method == "DELETE" {
+            if asked.header("yoagent-plugin-session").as_deref() == Some("s-9") {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            return Answer(204, vec![], String::new());
+        }
+        // Not a usable answer: `hooks` is missing.
+        let mut answer = reply(asked, json!({"protocol": 1, "name": "half"}));
+        answer.1.push("yoagent-plugin-session: s-9".into());
+        answer
+    })
+    .await;
+    let error = refused(Plugin::connect_http(&origin).await);
+    assert!(matches!(error, PluginError::Invalid(_)), "{error}");
+    assert_eq!(ended.load(Ordering::SeqCst), 1);
+}
+
 /// A redirect to another origin is refused: the request, with its headers,
 /// does not go there.
 #[tokio::test]

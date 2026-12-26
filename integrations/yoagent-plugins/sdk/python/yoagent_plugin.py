@@ -214,9 +214,21 @@ class Plugin:
             with self._lock:
                 self._host_calls.pop(call_id, None)
             raise HostCallError(-32800, "the request this call belongs to is over")
-        # The host answers every call, also when it gave up on the request
-        # the call belongs to.
-        answered.wait()
+        if self._sinks is None:
+            # The host answers every call, also when it gave up on the
+            # request the call belongs to.
+            answered.wait()
+        else:
+            # Over HTTP the answer is a request of the host's own, which a
+            # host that hung up never sends: stop waiting when the request
+            # this call belongs to was given up on.
+            with self._lock:
+                ctx = self._running.get(during)
+            while not answered.wait(0.05):
+                if ctx is None or ctx.cancelled.is_set():
+                    with self._lock:
+                        self._host_calls.pop(call_id, None)
+                    raise HostCallError(-32800, "the host gave up on the request this call belongs to")
         reply = holder["reply"]
         error = reply.get("error")
         if error or not isinstance(reply.get("result"), dict):
@@ -388,7 +400,12 @@ class Plugin:
         credentials: put it behind something that does before it is
         reachable from elsewhere."""
         import queue
+        import select
+        import socket
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        # The largest message taken.
+        max_body = 64 * 1024 * 1024
 
         plugin = self
         plugin._sinks = {}
@@ -410,6 +427,8 @@ class Plugin:
             def do_POST(self):
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
+                    if not 0 <= length <= max_body:
+                        raise ValueError("no usable Content-Length")
                     message = json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
                 except ValueError:
                     return self._empty(400)
@@ -443,8 +462,25 @@ class Plugin:
                 def is_reply(sent):
                     return "method" not in sent and sent.get("id") == request_id
 
+                def hung_up():
+                    # A host that gives up closes the connection: it reads
+                    # as ended, with nothing more to read.
+                    try:
+                        readable, _, _ = select.select([self.connection], [], [], 0)
+                        return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+                    except OSError:
+                        return True
+
+                def next_line():
+                    while True:
+                        try:
+                            return lines.get(timeout=0.2)
+                        except queue.Empty:
+                            if hung_up():
+                                raise ConnectionError("the host hung up") from None
+
                 try:
-                    sent, line = lines.get()
+                    sent, line = next_line()
                     if is_reply(sent):
                         body = line.encode("utf-8")
                         self.send_response(200)
@@ -463,11 +499,13 @@ class Plugin:
                         self.wfile.flush()
                         if is_reply(sent):
                             break
-                        sent, line = lines.get()
+                        sent, line = next_line()
                     self.wfile.write(b"0\r\n\r\n")
                 except OSError:
-                    # The host hung up: it gave up on this request.
+                    # The host hung up: it gave up on this request. Its
+                    # handler is told, and its open host calls end.
                     ctx.cancelled.set()
+                    self.close_connection = True
                 finally:
                     with plugin._lock:
                         plugin._sinks.pop(request_id, None)

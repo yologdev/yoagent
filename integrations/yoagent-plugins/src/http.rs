@@ -40,6 +40,9 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// host call, the closing `DELETE`) may take to be delivered.
 const SIDE_POST_LIMIT: Duration = Duration::from_secs(30);
 
+/// What `deliver` calls the answer to a plugin's own request.
+const HOST_CALL_ANSWER: &str = "the answer to a host call";
+
 /// Headers a host may not set: the carrier's own.
 const RESERVED: [&str; 7] = [
     "accept",
@@ -127,6 +130,9 @@ pub(crate) struct HttpCarrier {
     /// Ends every host call: the parent of each request's own token.
     all_host_calls: CancellationToken,
     closed: Mutex<Option<String>>,
+    /// The runtime this carrier was started in: a request may be dropped,
+    /// and its `cancel` sent, from anywhere.
+    runtime: tokio::runtime::Handle,
     me: Weak<Self>,
 }
 
@@ -146,15 +152,16 @@ fn first_id() -> u64 {
         >> 24
 }
 
-/// The reply in `message`, as a request's outcome.
-fn outcome(message: &Value) -> Result<Value, CarrierError> {
+/// The reply in `message`, as a request's outcome. An error's text may be
+/// a gateway's, quoting the request: the connection's secrets are replaced.
+fn outcome(message: &Value, secrets: &Secrets) -> Result<Value, CarrierError> {
     match message.get("error").filter(|error| !error.is_null()) {
         Some(error) => Err(CarrierError::Plugin {
             code: error.get("code").and_then(Value::as_i64).unwrap_or(-32000),
-            message: match error.get("message").and_then(Value::as_str) {
-                Some(message) => message.to_string(),
-                None => error.as_str().unwrap_or("(no message)").to_string(),
-            },
+            message: secrets.redact(match error.get("message").and_then(Value::as_str) {
+                Some(message) => message,
+                None => error.as_str().unwrap_or("(no message)"),
+            }),
         }),
         None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
     }
@@ -196,6 +203,7 @@ impl HttpCarrier {
             open_host_calls: Arc::new(AtomicUsize::new(0)),
             all_host_calls: CancellationToken::new(),
             closed: Mutex::new(None),
+            runtime: tokio::runtime::Handle::current(),
             me: me.clone(),
         });
         tokio::spawn(Self::post_events(Arc::downgrade(&carrier), queue));
@@ -235,19 +243,23 @@ impl HttpCarrier {
     /// Deliver a message nothing waits for, on a task of its own.
     fn post_aside(self: &Arc<Self>, message: Value, what: &'static str) {
         let carrier = self.clone();
-        tokio::spawn(async move { carrier.deliver(&message, what).await });
+        self.runtime
+            .spawn(async move { carrier.deliver(&message, what).await });
     }
 
     async fn deliver(&self, message: &Value, what: &'static str) {
-        match tokio::time::timeout(SIDE_POST_LIMIT, self.post(message).send()).await {
-            Ok(Ok(response)) if response.status().is_success() => {}
-            Ok(Ok(response)) => tracing::debug!(
-                origin = %self.origin, status = %response.status(), "a plugin did not take {what}"
-            ),
-            Ok(Err(e)) => tracing::debug!("{what} did not reach a plugin: {}", self.failure(e)),
-            Err(_) => {
-                tracing::debug!(origin = %self.origin, "{what} did not reach a plugin in time")
-            }
+        let why = match tokio::time::timeout(SIDE_POST_LIMIT, self.post(message).send()).await {
+            Ok(Ok(response)) if response.status().is_success() => return,
+            Ok(Ok(response)) => format!("it answered HTTP {}", response.status()),
+            Ok(Err(e)) => self.failure(e),
+            Err(_) => "it took too long".to_string(),
+        };
+        // The plugin waits for the answer to its host call; nothing waits
+        // for a notification.
+        if what == HOST_CALL_ANSWER {
+            tracing::warn!(origin = %self.origin, "{what} did not reach a plugin, which may wait for it: {why}");
+        } else {
+            tracing::debug!(origin = %self.origin, "{what} did not reach a plugin: {why}");
         }
     }
 
@@ -293,7 +305,7 @@ impl HttpCarrier {
             return Err(CarrierError::Closed(why.into()));
         }
         if !status.is_success() {
-            let body = self.read(&mut response, 4096).await.unwrap_or_default();
+            let (body, _) = self.read(&mut response, 4096).await;
             let said: String = self
                 .secrets
                 .redact(String::from_utf8_lossy(&body).trim())
@@ -328,15 +340,30 @@ impl HttpCarrier {
                     .starts_with("application/x-ndjson")
             });
         if !streamed {
-            let body = self
-                .read(&mut response, MAX_MESSAGE_BYTES)
-                .await
-                .map_err(failed)?;
+            let kind = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|kind| kind.to_str().ok())
+                .unwrap_or("no content type")
+                .to_string();
+            let (body, problem) = self.read(&mut response, MAX_MESSAGE_BYTES).await;
+            if let Some(problem) = problem {
+                return Err(failed(problem));
+            }
             return match serde_json::from_slice::<Value>(&body) {
-                Ok(reply) if reply.get("id").and_then(Value::as_u64) == Some(id) => outcome(&reply),
-                _ => Err(failed("the body is not the reply to this request".into())),
+                Ok(reply) if reply.get("id").and_then(Value::as_u64) == Some(id) => {
+                    outcome(&reply, &self.secrets)
+                }
+                Ok(reply) if reply.get("id").is_some_and(|id| !id.is_null()) => Err(failed(
+                    "the body answers another request than the one asked".into(),
+                )),
+                Ok(_) => Err(failed("the body is JSON, but not a reply".into())),
+                Err(_) if body.is_empty() => Err(failed("the body is empty".into())),
+                Err(_) => Err(failed(format!("the body is not JSON ({kind})"))),
             };
         }
+        // `pending` holds the line not yet ended; only bytes that were not
+        // looked at before are searched for its end.
         let mut pending: Vec<u8> = Vec::new();
         loop {
             let chunk = response
@@ -344,13 +371,20 @@ impl HttpCarrier {
                 .await
                 .map_err(|e| failed(self.failure(e)))?;
             let ended = chunk.is_none();
+            let searched = pending.len();
             pending.extend_from_slice(&chunk.unwrap_or_default());
-            while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = pending.drain(..=end).collect();
-                if let Some(reply) = self.line(id, &line, calls) {
+            let mut start = 0;
+            while let Some(found) = pending[start.max(searched)..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+            {
+                let end = start.max(searched) + found;
+                if let Some(reply) = self.line(id, &pending[start..end], calls) {
                     return reply;
                 }
+                start = end + 1;
             }
+            pending.drain(..start);
             if ended {
                 // A last line may come without its line end.
                 return self
@@ -365,20 +399,29 @@ impl HttpCarrier {
         }
     }
 
-    /// The response's body, up to `limit` bytes.
+    /// The response's body, up to `limit` bytes, and why that is not all
+    /// of it when it is not.
     async fn read(
         &self,
         response: &mut reqwest::Response,
         limit: usize,
-    ) -> Result<Vec<u8>, String> {
+    ) -> (Vec<u8>, Option<String>) {
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| self.failure(e))? {
-            body.extend_from_slice(&chunk);
-            if body.len() > limit {
-                return Err(format!("the response is longer than {limit} bytes"));
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    let room = limit - body.len();
+                    if chunk.len() > room {
+                        body.extend_from_slice(&chunk[..room]);
+                        let problem = format!("the response is longer than {limit} bytes");
+                        return (body, Some(problem));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => return (body, None),
+                Err(e) => return (body, Some(self.failure(e))),
             }
         }
-        Ok(body)
     }
 
     /// One line of a streamed response to request `id`: `Some` when it is
@@ -403,13 +446,20 @@ impl HttpCarrier {
         let method = message.get("method").and_then(Value::as_str);
         let params = || message.get("params").cloned().unwrap_or(Value::Null);
         match (method, message.get("id").filter(|id| !id.is_null())) {
-            (None, Some(reply)) if reply.as_u64() == Some(id) => return Some(outcome(&message)),
+            (None, Some(reply)) if reply.as_u64() == Some(id) => {
+                return Some(outcome(&message, &self.secrets))
+            }
             (None, Some(other)) => {
                 tracing::warn!(origin = %self.origin, id = %other, "a plugin answered another request than the one asked; skipped");
             }
             (Some(method), None) => {
                 if let Some(receiver) = self.receiver.get() {
-                    receiver.notification(method, &params());
+                    let mut params = params();
+                    // A log line may quote the request it is about.
+                    if let Some(said) = params.get("message").and_then(Value::as_str) {
+                        params["message"] = json!(self.secrets.redact(said));
+                    }
+                    receiver.notification(method, &params);
                 }
             }
             (Some(method), Some(own)) => {
@@ -438,7 +488,7 @@ impl HttpCarrier {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": other.to_string()}})
             }
         };
-        const WHAT: &str = "the answer to a host call";
+        const WHAT: &str = HOST_CALL_ANSWER;
         let Some(receiver) = self.receiver.get().cloned() else {
             let error = CarrierError::Plugin {
                 code: -32601,
@@ -456,6 +506,7 @@ impl HttpCarrier {
         if self.open_host_calls.fetch_add(1, Ordering::Relaxed) >= MAX_OPEN_HOST_CALLS {
             self.open_host_calls.fetch_sub(1, Ordering::Relaxed);
             tracing::warn!(
+                origin = %self.origin,
                 method,
                 "a plugin has too many host calls open; this one is refused"
             );
@@ -467,7 +518,7 @@ impl HttpCarrier {
             return;
         }
         let open = Open(self.open_host_calls.clone());
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             let _open = open;
             let outcome = tokio::select! {
                 biased;
@@ -538,6 +589,7 @@ impl Carrier for HttpCarrier {
             let dropped = self.dropped_events.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped.is_power_of_two() {
                 tracing::warn!(
+                    origin = %self.origin,
                     dropped,
                     "a plugin is not taking events fast enough; events are being dropped"
                 );
@@ -579,6 +631,9 @@ impl Carrier for HttpCarrier {
                 Err(_) => {
                     tracing::debug!(origin = %self.origin, "ending a plugin's session took too long")
                 }
+                Ok(Ok(answer)) if !answer.status().is_success() => tracing::debug!(
+                    origin = %self.origin, status = %answer.status(), "a plugin did not end its session"
+                ),
                 Ok(Ok(_)) => {}
             }
         }
@@ -595,6 +650,10 @@ impl Plugin {
     /// when the plugin is dropped; [`close`](Self::close) tells a server
     /// that named a session that it is over. Must be called inside a Tokio
     /// runtime.
+    ///
+    /// A request waits as long as its hook's time limit allows and no
+    /// longer; a hook given no limit waits for a server that accepted the
+    /// request and went quiet until the run is cancelled.
     pub async fn connect_http(url: &str) -> Result<Self, PluginError> {
         Self::connect_http_with(url, HttpOptions::new(), PluginOptions::new()).await
     }
@@ -607,6 +666,14 @@ impl Plugin {
         options: PluginOptions,
     ) -> Result<Self, PluginError> {
         let carrier = HttpCarrier::start(url, http)?;
-        Self::connect_with(carrier, options).await
+        match Self::connect_with(carrier.clone(), options).await {
+            Ok(plugin) => Ok(plugin),
+            Err(e) => {
+                // The server may have started a session for the
+                // `initialize` that came to nothing: tell it.
+                carrier.close(Duration::from_secs(2)).await;
+                Err(e)
+            }
+        }
     }
 }

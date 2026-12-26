@@ -142,3 +142,65 @@ test("httpPlugin answers over HTTP, one plugin per session", async () => {
   assert.equal((await fetch(post({ jsonrpc: "2.0", id: 11, method: "before_tool", params: {} }, session))).status, 404);
   assert.equal((await fetch(new Request("http://plugin.test/"))).status, 405);
 });
+
+test("httpPlugin never leaves a handler waiting for a host that is gone", async () => {
+  const outcomes = [];
+  const fetch = httpPlugin({
+    name: "left-alone",
+    tools: [
+      {
+        name: "ask",
+        description: "Ask the host, twice",
+        execute: async (_args, { host, signal }) => {
+          for (let n = 0; n < 2; n++) {
+            try {
+              await host.call("echo", {});
+            } catch (error) {
+              outcomes.push([error.code, signal.aborted]);
+            }
+          }
+          return "done";
+        },
+      },
+      { name: "big", description: "Answers what JSON cannot say", execute: () => ({ content: [], details: 10n }) },
+    ],
+  });
+  const start = async () => {
+    const started = await fetch(post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocol: 1, host_functions: ["echo"] } }));
+    return started.headers.get("yoagent-plugin-session");
+  };
+  const ask = (session, id) =>
+    fetch(post({ jsonrpc: "2.0", id, method: "tool/call", params: { call: { id: "c", name: "ask", arguments: {} } } }, session));
+  const settled = async (count) => {
+    for (let n = 0; n < 200 && outcomes.length < count; n++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(outcomes.length, count);
+  };
+
+  // The host hangs up on the stream: the open call fails, the tool is told
+  // it was cancelled, and a later call is refused at once.
+  let session = await start();
+  const asking = await ask(session, 2);
+  const reader = asking.body.getReader();
+  await reader.read();
+  await reader.cancel();
+  await settled(2);
+  assert.deepEqual(outcomes, [[-32800, true], [-32800, true]]);
+
+  // The host ends the session while a call is open.
+  outcomes.length = 0;
+  session = await start();
+  const second = await ask(session, 3);
+  await second.body.getReader().read();
+  await fetch(new Request("http://plugin.test/", { method: "DELETE", headers: { "yoagent-plugin-session": session } }));
+  await settled(1);
+  assert.equal(outcomes[0][0], -32800);
+
+  // An answer JSON cannot carry is an error reply, not silence.
+  session = await start();
+  const big = await fetch(
+    post({ jsonrpc: "2.0", id: 4, method: "tool/call", params: { call: { id: "c", name: "big", arguments: {} } } }, session),
+  );
+  const said = await big.json();
+  assert.equal(said.id, 4);
+  assert.equal(said.error.code, -32000);
+});

@@ -280,14 +280,34 @@ const MAX_SESSIONS = 1024;
 export function httpPlugin(definition) {
   const sessions = new Map(); // id -> { plugin, hostCalls: Map(id -> resolve) }
   const encoder = new TextEncoder();
-  const line = (message) => encoder.encode(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  const encode = (message) => encoder.encode(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   const empty = (status, headers) => new Response(null, { status, headers });
   const isId = (id) => typeof id === "number" || typeof id === "string";
+  const over = (why) => ({ error: { code: -32800, message: why } });
+  // A reply that cannot be written as JSON (a BigInt, a cycle) is the
+  // plugin's error, said to the host rather than left as silence.
+  const writable = (answer) => {
+    try {
+      JSON.stringify(answer);
+      return answer;
+    } catch (error) {
+      return { id: answer.id, error: { code: -32000, message: `the answer is not JSON: ${error?.message ?? error}` } };
+    }
+  };
+  // A session that ends answers the calls its plugin still has open: a
+  // handler never waits for a host that is gone.
+  const end = (id, why) => {
+    const session = sessions.get(id);
+    if (!session) return;
+    sessions.delete(id);
+    for (const resolve of session.hostCalls.values()) resolve(over(why));
+    session.hostCalls.clear();
+  };
 
   return async function fetch(request) {
     const named = request.headers.get("yoagent-plugin-session");
     if (request.method === "DELETE") {
-      sessions.delete(named);
+      end(named, "the host ended the session");
       return empty(204);
     }
     if (request.method !== "POST") return empty(405, { allow: "POST, DELETE" });
@@ -306,7 +326,10 @@ export function httpPlugin(definition) {
       sessionId = crypto.randomUUID();
       session = { plugin: createPlugin(definition), hostCalls: new Map() };
       sessions.set(sessionId, session);
-      if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
+      if (sessions.size > MAX_SESSIONS) {
+        log(`more than ${MAX_SESSIONS} sessions are open: the oldest is ended`, "warn");
+        end(sessions.keys().next().value, "the session was ended to make room for newer ones");
+      }
     } else {
       session = sessions.get(named);
       if (!session) return empty(404);
@@ -328,23 +351,40 @@ export function httpPlugin(definition) {
     // then a stream; a plugin that asks nothing answers with plain JSON.
     let controller = null;
     const early = [];
+    const open = new Set(); // this request's host calls not yet answered
+    let finished = false; // answered, or the host hung up
     let asked;
     const asks = new Promise((resolve) => (asked = resolve));
     const host = {
       send(own) {
+        // Nothing reads this response any more: the call cannot be asked.
+        if (finished) return Promise.resolve(over("the request this call belongs to is over"));
         return new Promise((resolve) => {
-          session.hostCalls.set(own.id, resolve);
-          if (controller) controller.enqueue(line(own));
-          else early.push(line(own));
+          open.add(own.id);
+          session.hostCalls.set(own.id, (answer) => {
+            open.delete(own.id);
+            resolve(answer);
+          });
+          if (controller) controller.enqueue(encode(own));
+          else early.push(encode(own));
           asked();
         });
       },
     };
-    const reply = session.plugin.send(message, host);
+    const finish = (why) => {
+      finished = true;
+      for (const id of [...open]) {
+        const resolve = session.hostCalls.get(id);
+        session.hostCalls.delete(id);
+        resolve?.(over(why));
+      }
+    };
+    const reply = session.plugin.send(message, host).then(writable);
     const headers = message.method === "initialize" ? { "yoagent-plugin-session": sessionId } : {};
     const first = await Promise.race([reply.then((answer) => ({ answer })), asks.then(() => ({}))]);
     if (first.answer) {
-      if (message.method === "initialize" && first.answer.error) sessions.delete(sessionId);
+      finish("the request this call belongs to is over");
+      if (message.method === "initialize" && first.answer.error) end(sessionId, "the plugin did not start");
       return new Response(JSON.stringify({ jsonrpc: "2.0", ...first.answer }), {
         status: 200,
         headers: { "content-type": "application/json", ...headers },
@@ -355,16 +395,17 @@ export function httpPlugin(definition) {
         controller = stream;
         for (const sent of early) stream.enqueue(sent);
         reply.then((answer) => {
-          try {
-            stream.enqueue(line(answer));
-            stream.close();
-          } catch {
-            // The host hung up: nobody reads the answer.
-          }
+          if (finished) return; // the host hung up: nobody reads the answer
+          finish("the request this call belongs to is over");
+          stream.enqueue(encode(answer));
+          stream.close();
         });
       },
       cancel() {
+        // The host hung up: it gave up on this request.
         controller = { enqueue() {} };
+        finish("the host gave up on the request this call belongs to");
+        session.plugin.send({ method: "cancel", params: { id: message.id } });
       },
     });
     return new Response(body, { status: 200, headers: { "content-type": "application/x-ndjson", ...headers } });

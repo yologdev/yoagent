@@ -47,6 +47,13 @@ pub fn leader(pid: u32) -> Option<Leader> {
             &mut info,
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
         ) == 0;
+        if !ok {
+            let e = std::io::Error::last_os_error();
+            // ECHILD: not a child of ours (any more), the expected answer.
+            if e.raw_os_error() != Some(libc::ECHILD) {
+                tracing::debug!(pid, "looking at a process-group leader: {e}");
+            }
+        }
         ok.then_some(if info.si_signo == libc::SIGCHLD {
             Leader::Exited
         } else {

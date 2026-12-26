@@ -404,7 +404,7 @@ The plugin is a URL. Every message the host sends is a `POST` to it, whose
 body is the message as one JSON object (with `"jsonrpc": "2.0"`, as on
 stdio) and whose `Content-Type` is `application/json`.
 
-- **A request** is answered `200` in one of two forms, told apart by the
+- **A request** is answered `200` (a host takes any `2xx`) in one of two forms, told apart by the
   response's `Content-Type`:
   - `application/json`: the body is the reply, with the request's `id`.
   - `application/x-ndjson`: the body is a stream of messages, one JSON
