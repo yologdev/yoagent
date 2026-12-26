@@ -215,7 +215,7 @@ fn leading_code(message: &str) -> Option<u32> {
 
 /// A JavaScript value as text: an `Error`'s name and message, a string, or
 /// its JSON.
-fn describe(v: &JsValue) -> String {
+pub(crate) fn describe(v: &JsValue) -> String {
     if let Some(e) = v.dyn_ref::<js_sys::Error>() {
         let name = String::from(e.name());
         let message = String::from(e.message());
