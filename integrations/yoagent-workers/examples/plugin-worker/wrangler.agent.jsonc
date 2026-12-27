@@ -1,0 +1,17 @@
+// The agent's Worker. Deploy the policy Worker first, then this one:
+// `npx wrangler deploy -c wrangler.agent.jsonc`.
+{
+  "name": "yoagent-plugin-example-agent",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-06-01",
+  "rules": [
+    { "type": "ESModule", "globs": ["**/*.mjs", "**/*.js"], "fallthrough": true },
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"] },
+    { "type": "Text", "globs": ["**/*.txt"] }
+  ],
+  "services": [{ "binding": "POLICY", "service": "yoagent-plugin-example-policy", "entrypoint": "Policy" }],
+  "durable_objects": {
+    "bindings": [{ "name": "STATEFUL", "class_name": "StatefulPolicy", "script_name": "yoagent-plugin-example-policy" }]
+  },
+  "worker_loaders": [{ "binding": "LOADER" }]
+}

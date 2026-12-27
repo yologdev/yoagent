@@ -226,10 +226,14 @@ pub struct HookTiming {
     pub tool: Option<String>,
     /// Requests made.
     pub calls: u64,
-    /// Requests that got no usable answer: an error, a time limit, a
-    /// plugin that was gone. A tool's own error result is an answer.
+    /// Requests that got no answer to read: an error reply, a time limit,
+    /// a plugin that was gone, a result that is not an object. An answer
+    /// the host then refuses for what it says (no decision, a tool result
+    /// without content) is not counted here, nor is a tool's own error
+    /// result.
     pub failed: u64,
-    /// Requests the run's cancellation ended before they were answered.
+    /// Requests the host gave up on before they were answered, because
+    /// their run was cancelled.
     /// Their time up to then is in `total` and `max`.
     pub cancelled: u64,
     /// The time of all of them together.
@@ -302,9 +306,39 @@ async fn ask(
         "tool/call" => params["call"]["name"].as_str().map(str::to_string),
         _ => None,
     };
-    let started = yoagent::rt::Instant::now();
+    // Recorded when dropped too: the loop gives up on a hook by dropping
+    // this future when its run is cancelled, and that request counts.
+    struct Timed<'a> {
+        timings: &'a Timings,
+        method: &'static str,
+        tool: Option<String>,
+        started: yoagent::rt::Instant,
+        recorded: bool,
+    }
+    impl Timed<'_> {
+        fn record(&mut self, how: &Result<Value, CallError>) {
+            self.recorded = true;
+            let took = self.started.elapsed();
+            self.timings
+                .record(self.method, self.tool.as_deref(), took, how);
+        }
+    }
+    impl Drop for Timed<'_> {
+        fn drop(&mut self) {
+            if !self.recorded {
+                self.record(&Err(CallError::Cancelled));
+            }
+        }
+    }
+    let mut timed = Timed {
+        timings,
+        method,
+        tool,
+        started: yoagent::rt::Instant::now(),
+        recorded: false,
+    };
     let answer = ask_untimed(carrier, method, params, limit, cancel).await;
-    timings.record(method, tool.as_deref(), started.elapsed(), &answer);
+    timed.record(&answer);
     answer
 }
 

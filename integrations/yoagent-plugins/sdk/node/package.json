@@ -16,7 +16,7 @@
     "./serve-http": { "types": "./serve-http.d.mts", "default": "./serve-http.mjs" }
   },
   "types": "./yoagent-plugin.d.mts",
-  "files": ["yoagent-plugin.mjs", "yoagent-plugin.d.mts", "serve-http.mjs", "serve-http.d.mts", "README.md"],
+  "files": ["yoagent-plugin.mjs", "yoagent-plugin.d.mts", "serve-http.mjs", "serve-http.d.mts", "README.md", "LICENSE"],
   "engines": { "node": ">=18" },
   "scripts": { "test": "node --test" }
 }

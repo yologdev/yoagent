@@ -1,0 +1,11 @@
+// The policy Worker: the plugin behind a service binding and in a Durable
+// Object. Deploy it first: `npx wrangler deploy -c wrangler.policy.jsonc`.
+{
+  "name": "yoagent-plugin-example-policy",
+  "main": "worker/policy.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "rules": [{ "type": "ESModule", "globs": ["**/*.mjs"], "fallthrough": true }],
+  "durable_objects": { "bindings": [{ "name": "STATEFUL", "class_name": "StatefulPolicy" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StatefulPolicy"] }]
+}

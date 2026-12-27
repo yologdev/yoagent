@@ -21,7 +21,10 @@ const mf = new Miniflare({
         { type: "CompiledWasm", path: "pkg/plugin_worker_bg.wasm", contents: readFileSync(new URL("worker/pkg/plugin_worker_bg.wasm", here)) },
         policy,
         sdk,
+        { type: "Text", path: "pkg/policy.txt", contents: policy.contents },
+        { type: "Text", path: "pkg/yoagent-plugin.txt", contents: sdk.contents },
       ],
+      workerLoaders: { LOADER: {} },
       serviceBindings: { POLICY: { name: "policy", entrypoint: "Policy" } },
       durableObjects: { STATEFUL: { className: "StatefulPolicy", scriptName: "policy" } },
     },
@@ -43,7 +46,7 @@ const expected = {
   ],
 };
 try {
-  for (const route of ["/local", "/service", "/durable"]) {
+  for (const route of ["/local", "/service", "/durable", "/dynamic"]) {
     const response = await mf.dispatchFetch(`http://agent${route}`);
     const body = await response.json();
     assert.deepEqual(body, expected, `${route}: ${JSON.stringify(body)}`);

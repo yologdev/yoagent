@@ -1,5 +1,7 @@
-# wasm-bindgen output, npm packages, cargo output
+# wasm-bindgen output and the copied SDK, npm packages, cargo and wrangler output
 worker/pkg/
+worker/yoagent-plugin.mjs
+.wrangler/
 node_modules/
 target/
 package-lock.json

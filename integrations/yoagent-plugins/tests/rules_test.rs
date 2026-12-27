@@ -715,6 +715,7 @@ async fn each_hook_may_have_its_own_time_limit() {
 async fn a_hook_without_a_limit_waits_until_the_run_is_cancelled() {
     let (plugin, carrier) = plugin(&["before_tool"], &[("before_tool", Answer::Hang)]).await;
     let plugin = plugin.with_timeout_for(Hook::BeforeTool, None);
+    let timed = plugin.clone();
     let (agent, _) = scripted(one_call());
     let mut agent = agent.with_extension(plugin);
     let mut rx = agent.prompt("go").await;
@@ -728,6 +729,14 @@ async fn a_hook_without_a_limit_waits_until_the_run_is_cancelled() {
     assert!(ended.await.is_ok(), "the run did not end");
     agent.finish().await;
     assert_eq!(*carrier.given_up.lock().unwrap(), ["before_tool"]);
+    // The request the run's cancel cut off is counted, with its time.
+    let timings = timed.timings();
+    let cut = timings
+        .iter()
+        .find(|t| t.request == "before_tool")
+        .expect("before_tool was timed");
+    assert_eq!((cut.calls, cut.failed, cut.cancelled), (1, 0, 1));
+    assert!(cut.total >= Duration::from_millis(500), "{cut:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1290,7 +1299,8 @@ async fn plugin_tools_take_only_names_a_tool_can_carry() {
 }
 
 /// What a host measures a plugin by: every request is timed, by kind and by
-/// tool, with the ones that failed or were cut off counted apart.
+/// tool, with the ones that failed counted apart. (A request cut off by a
+/// cancelled run: `a_hook_without_a_limit_waits_until_the_run_is_cancelled`.)
 #[tokio::test(start_paused = true)]
 async fn requests_are_timed_by_kind_and_tool() {
     let tools = json!([{"name": "shout", "description": "Shout"}, {"name": "stall", "description": "Stall"}]);

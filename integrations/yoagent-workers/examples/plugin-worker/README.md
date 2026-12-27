@@ -7,15 +7,16 @@ function `confirm`, which the agent's side grants and answers (here always
 with no; a real host would ask a person).
 
 The Worker ([`worker/index.mjs`](worker/index.mjs)) hands the plugin to the
-agent ([`src/lib.rs`](src/lib.rs)) in three ways, one per route:
+agent ([`src/lib.rs`](src/lib.rs)) in four ways, one per route:
 
 | Route | Where the plugin is | What the agent gets |
 |---|---|---|
 | `/local` | In the same Worker | The object `createPlugin` returns |
 | `/service` | In another Worker | A service binding to its `Policy` entry point |
 | `/durable` | In a Durable Object | Its stub |
+| `/dynamic` | In a Worker loaded at run time from source text (a Dynamic Worker) | Its `Policy` entry point |
 
-The Rust side is the same line for all three:
+The Rust side is the same line for all four:
 `yoagent_workers::plugin::connect(plugin)`.
 
 The model is scripted (it asks for `delete_note`, then `list_notes`), so the
@@ -45,9 +46,30 @@ npm run check
 It also calls `/none`, which hands the agent something that is no plugin:
 the agent refuses to start rather than run without its policy.
 
-Run this way on 2026-12-26 (Miniflare 4.20260730.0): all four pass. It has
-not been deployed to Cloudflare, and a Worker loaded at run time (a Dynamic
-Worker) is not tried here.
+Run this way on 2026-12-27 (Miniflare 4.20260730.0): all five pass.
+
+## Deploying it
+
+The two `wrangler.*.jsonc` files deploy the same Workers to Cloudflare.
+Build for release (the debug build is too large), then copy the SDK next to
+the Worker's code, and the two files the Dynamic Worker is made from as
+text:
+
+```bash
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir worker/pkg target/wasm32-unknown-unknown/release/plugin_worker.wasm
+cp ../../../yoagent-plugins/sdk/node/yoagent-plugin.mjs worker/yoagent-plugin.mjs
+cp worker/yoagent-plugin.mjs worker/pkg/yoagent-plugin.txt
+cp worker/policy.mjs worker/pkg/policy.txt
+npx wrangler deploy -c wrangler.policy.jsonc   # first: the agent binds to it
+npx wrangler deploy -c wrangler.agent.jsonc
+```
+
+Deployed this way on 2026-12-27 (wrangler 4.177, about 650 KiB compressed):
+`/local`, `/service`, `/durable` and `/dynamic` each answered as above and
+`/none` was refused, then both Workers were deleted. The agent's Worker is
+public at its `workers.dev` address and checks no credentials: delete it
+when done (`npx wrangler delete -c …`).
 
 ## Which way to choose
 
@@ -56,5 +78,11 @@ Worker) is not tried here.
 - **Service binding:** a policy shared by several Workers. The runtime
   starts the entry point anew for each message, so use it only for a plugin
   that keeps nothing between messages. A `cancel` reaches nothing there.
+- **Dynamic Worker:** a plugin whose code the host did not write (a user's,
+  a model's): it runs in a Worker of its own that reaches only what it is
+  handed, with no network (`globalOutbound: null`). `env.LOADER.load` starts
+  a new one per call, so like a service binding it keeps nothing between
+  messages; `env.LOADER.get(id, …)` keeps one warm, and a Durable Object
+  facet gives it state.
 - **Durable Object:** a plugin that keeps state: its own tools per run,
   long tool calls the agent may cancel, counters across runs.

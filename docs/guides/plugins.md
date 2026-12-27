@@ -68,7 +68,7 @@ is asked only those:
 | `before_model` | Before each model request | continue, add a note, stop or fail the run |
 | `before_tool` | Before any tool call runs | allow, deny with a reason, or rewrite the arguments |
 | `after_tool` | After a tool ran | the output, changed or not |
-| `stop` | The model ended its answer | accept, or continue with a message |
+| `stop` | The model ended its answer | accept, continue with a message, or fail the run |
 | `event` | The run's events | nothing: it observes |
 
 A plugin may also offer tools, for every run or for one run alone.
@@ -96,7 +96,7 @@ The same plugin can be reached three ways:
 |---|---|---|
 | A child process | `Plugin::spawn(command)` | `definePlugin(...)`, `plugin.run()` |
 | At a URL | `Plugin::connect_http(url)` | `httpPlugin(...)` / `serveHttp(...)`, `plugin.serve_http()` |
-| In a Cloudflare Worker | `yoagent_workers::plugin::connect(object)` | `createPlugin(...)` |
+| In a Cloudflare Worker (the same Worker, another one, a Durable Object, or one loaded at run time) | `yoagent_workers::plugin::connect(object)` | `createPlugin(...)` |
 
 For a URL, `HttpOptions::header` sets the credentials to send. Requests use
 yoagent's own HTTP rules: the root certificates added with
@@ -142,7 +142,7 @@ and output. A plugin that implements it checks itself with the
 [conformance suite][conformance]:
 
 ```bash
-cargo run --example conformance -- ./my-plugin
+cargo run --manifest-path integrations/yoagent-plugins/Cargo.toml --example conformance -- ./my-plugin
 ```
 
 The repository holds such a plugin [written in Go][go] with the standard

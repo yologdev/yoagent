@@ -9,7 +9,7 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 /** A text or image block of tool output. */
 export type ContentBlock =
   | { type: "text"; text: string }
-  | { type: "image"; data: string; mime_type: string }
+  | { type: "image"; data: string; mimeType: string }
   | { type: string; [key: string]: unknown };
 
 /** The host, as a hook or tool sees it while it answers a request. */
@@ -43,7 +43,8 @@ export interface Tool {
   execute(args: any, ctx: ToolContext): ToolResult | Promise<ToolResult>;
 }
 
-type Answer<T> = T | void | Promise<T | void>;
+/** A hook's answer. A decision must be said: answering nothing is not one, and the host then refuses. */
+type Answer<T> = T | Promise<T>;
 
 export interface Hooks {
   input?(params: { text: string; [key: string]: any }, ctx: HookContext): Answer<{ decision: "pass" } | { decision: "reject"; reason?: string }>;
@@ -58,13 +59,14 @@ export interface Hooks {
   afterTool?(
     params: { call: { id: string; name: string; arguments: any }; output: { content: ContentBlock[]; is_error: boolean; details?: unknown }; [key: string]: any },
     ctx: HookContext,
-  ): Answer<{ content?: ContentBlock[]; is_error?: boolean; details?: unknown }>;
+    // Answering nothing keeps the output as it is.
+  ): Answer<{ content?: ContentBlock[]; is_error?: boolean; details?: unknown } | void>;
   stop?(
     params: { answer: string; continues: number; [key: string]: any },
     ctx: HookContext,
   ): Answer<{ decision: "accept" } | { decision: "continue"; text: string } | { decision: "fail"; reason?: string }>;
   /** Observes an event; answers nothing. */
-  event?(params: { type: string; [key: string]: any }): void | Promise<void>;
+  event?(params: { run_id: string; event: { type: string; [key: string]: any }; [key: string]: any }): void | Promise<void>;
 }
 
 export interface PluginDefinition {
