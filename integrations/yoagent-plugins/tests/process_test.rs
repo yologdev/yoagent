@@ -395,6 +395,11 @@ async fn a_plugin_that_closes_its_input_is_gone() {
         .await
         .expect("starts")
         .with_hook_timeout(Duration::from_secs(600));
+    // The plugin closes its input right after it answered `initialize`
+    // (Node aborts when it is closed before). Give it time to: a request
+    // written while the pipe was still open would be taken and never read,
+    // which is the other case (a plugin that stops reading), not this one.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let (agent, _) = scripted(vec![
         call("own_echo", json!({"text": "one"})),
         call("own_echo", json!({"text": "two"})),
