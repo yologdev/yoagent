@@ -227,12 +227,14 @@ front of it, and Python has `plugin.serve_http(port=…)`. None of them
 checks credentials: that is for whatever stands in front.
 
 On Cloudflare, serve `httpPlugin` from a Durable Object (its `fetch`
-method), not from a plain Worker's `fetch`, when the plugin calls the host
-or runs tools the host may cancel. Over HTTP the answer to a host call and
-a `cancel` arrive as requests of their own, and a plain Worker cannot pass
-them on to the request that waits: that request ends without its reply, and
-the host treats the hook as failed. A plugin that answers every request on
-its own works in a plain Worker.
+method), not from a plain Worker's `fetch`. It keeps each session in
+memory, and over HTTP the answer to a host call and a `cancel` arrive as
+requests of their own. A plain Worker does not promise that those reach
+the instance that holds the session, or that they can reach the request
+that waits. Deployed, a hook that called the host from a plain Worker
+ended without its reply, and the host treated the hook as failed (which of
+the two causes it was, was not isolated). A Durable Object is one object
+for every request.
 
 ## SDKs
 

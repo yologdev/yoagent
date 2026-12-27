@@ -161,7 +161,7 @@ Worker, service binding, Durable Object, a Worker loaded at run time, a
 URL) on the local Workers runtime, in CI too. The tests run under Node,
 with objects written inline and with the SDK file itself. All five were
 also run deployed to Cloudflare. A plugin served at a Worker's URL belongs
-in a Durable Object when it calls the host: the example says why.
+in a Durable Object: the example says why.
 
 ## Example
 

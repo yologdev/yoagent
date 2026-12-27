@@ -81,10 +81,12 @@ and the agent's Worker with the compatibility flag
 account goes out as a public request). `/url?at=<the policy Worker's URL>`
 answered as above, three times of three. A first try served the URL from
 the policy Worker's own `fetch`: `initialize` worked, but the policy's host
-call did not, because its answer arrives as a request of its own and a
-plain Worker cannot pass it on to the request that waits. That request
-ended without its reply, so the agent denied the call and stopped the run
-(the local runtime does not show this). Served from the Durable Object, as
+call did not: the request that asked ended without its reply, so the agent
+denied the call and stopped the run (the local runtime does not show
+this). The answer to a host call arrives as a request of its own, which a
+plain Worker may handle in another isolate (without the session) or in a
+request context that cannot reach the waiting one; which of the two it
+was, was not isolated. Served from the Durable Object, as
 the example now does, it works. Right after a deploy, a route answered
 `error code: 1042` for some seconds.
 
@@ -110,7 +112,7 @@ when done (`npx wrangler delete -c …`).
 - **A URL:** a plugin that runs somewhere else altogether (another
   provider, a server, another language). It needs its own credentials
   (`HttpOptions::header`), since nothing but the URL ties it to the agent.
-  A Worker that serves one does so from a Durable Object when the plugin
-  calls the host or can be cancelled (see "Deploying it"); a session the
+  A Worker that serves one does so from a Durable Object (see "Deploying
+  it"); a session the
   server has lost is answered `404`, and the agent then treats the plugin
   as gone.

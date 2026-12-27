@@ -54,10 +54,10 @@ export class StatefulPolicy extends DurableObject {
 /**
  * For a URL: the protocol's HTTP carrier, handed to the Durable Object.
  * Over HTTP the answer to a host call, and a `cancel`, arrive as requests
- * of their own. A plain Worker cannot pass them on to the request that
- * waits (each request has its own context, and may be in another
- * isolate), so that request would end without its reply. A Durable Object
- * is one object for all of them.
+ * of their own. A plain Worker does not promise to bring them to the
+ * request that waits (each request has its own context, and may be in
+ * another isolate): deployed, that request ended without its reply. A
+ * Durable Object is one object for all of them.
  */
 export default {
   fetch(request, env) {
