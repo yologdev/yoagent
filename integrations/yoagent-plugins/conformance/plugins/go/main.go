@@ -380,8 +380,9 @@ func isRequest(message object) bool {
 }
 
 // Take one message from the host. A request is answered on a goroutine of
-// its own, its messages going to `send`; anything else is handled here.
-func (p *plugin) take(message object, send func(object), gone chan struct{}) {
+// its own, its messages going to `send`, and returned; anything else is
+// handled here.
+func (p *plugin) take(message object, send func(object), gone chan struct{}) *request {
 	id := message["id"]
 	_, numbered := id.(float64)
 	_, named := id.(string)
@@ -402,7 +403,7 @@ func (p *plugin) take(message object, send func(object), gone chan struct{}) {
 		} else if hasID && send != nil {
 			send(object{"id": id, "error": object{"code": -32600, "message": "a request has a method"}})
 		}
-		return
+		return nil
 	}
 	params, _ := message["params"].(object)
 	if params == nil {
@@ -414,7 +415,7 @@ func (p *plugin) take(message object, send func(object), gone chan struct{}) {
 		case "cancel":
 			if _, number := params["id"].(float64); !number {
 				if _, name := params["id"].(string); !name {
-					return
+					return nil
 				}
 			}
 			p.mu.Lock()
@@ -426,7 +427,7 @@ func (p *plugin) take(message object, send func(object), gone chan struct{}) {
 		case "event":
 			p.count("events")
 		}
-		return
+		return nil
 	}
 	// Each request is answered on its own goroutine: requests overlap.
 	r := &request{id: id, runID: params["run_id"], cancelled: make(chan struct{}), send: send, gone: gone}
@@ -434,6 +435,7 @@ func (p *plugin) take(message object, send func(object), gone chan struct{}) {
 	p.running[fmt.Sprint(id)] = r
 	p.mu.Unlock()
 	go p.answer(method, params, r)
+	return r
 }
 
 // The HTTP carrier (PROTOCOL.md, "HTTP"): every message is a POST. This
@@ -475,7 +477,7 @@ func (p *plugin) post(response http.ResponseWriter, incoming *http.Request) {
 	lines := make(chan object)
 	gone := make(chan struct{})
 	defer close(gone)
-	p.take(message, func(sent object) {
+	asked := p.take(message, func(sent object) {
 		select {
 		case lines <- sent:
 		case <-gone:
@@ -486,14 +488,9 @@ func (p *plugin) post(response http.ResponseWriter, incoming *http.Request) {
 		return !hasMethod && sent["id"] == message["id"]
 	}
 	// The host gives up by closing the connection (and sending `cancel`).
-	hungUp := func() {
-		p.mu.Lock()
-		running := p.running[fmt.Sprint(message["id"])]
-		p.mu.Unlock()
-		if running != nil {
-			running.cancel()
-		}
-	}
+	// This request is cancelled itself, not looked up by its id: two hosts
+	// of one server may use the same id.
+	hungUp := asked.cancel
 	var first object
 	select {
 	case first = <-lines:
