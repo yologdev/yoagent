@@ -3,12 +3,16 @@
 // is needed. Standard library only.
 //
 //	go run . < requests > replies
+//	go run . --http    # served at a URL instead; prints the port
 package main
 
 import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -37,6 +41,12 @@ type request struct {
 	runID     any
 	cancelled chan struct{}
 	once      sync.Once
+	// Where this request's messages go: its reply, and the host calls made
+	// while answering it. Standard output, or over HTTP its response.
+	send func(object)
+	// Over HTTP, closed when the host hung up: nothing reads the response
+	// any more. Never closed on standard streams.
+	gone chan struct{}
 }
 
 func (r *request) cancel() { r.once.Do(func() { close(r.cancelled) }) }
@@ -58,15 +68,20 @@ func text(s string) object {
 	return object{"content": []any{object{"type": "text", "text": s}}}
 }
 
-func (p *plugin) send(message object) {
+func encode(message object) []byte {
 	message["jsonrpc"] = "2.0"
 	line, err := json.Marshal(message)
 	if err != nil {
-		return
+		return nil
 	}
+	return append(line, '\n')
+}
+
+// Write a message as one line of standard output.
+func (p *plugin) write(message object) {
 	p.out.Lock()
 	defer p.out.Unlock()
-	os.Stdout.Write(append(line, '\n'))
+	os.Stdout.Write(encode(message))
 }
 
 func (p *plugin) count(key string) {
@@ -89,8 +104,17 @@ func (p *plugin) callHost(name string, arguments object, r *request) (object, *p
 	if r.runID != nil {
 		params["run_id"] = r.runID
 	}
-	p.send(object{"id": id, "method": "host/call", "params": params})
-	reply := <-answered
+	r.send(object{"id": id, "method": "host/call", "params": params})
+	var reply object
+	select {
+	case reply = <-answered:
+	case <-r.gone:
+		// The host hung up: its answer will not come.
+		p.mu.Lock()
+		delete(p.hostCalls, id)
+		p.mu.Unlock()
+		return nil, &protocolError{-32800, "the request this call belongs to is over"}
+	}
 	if failure, ok := reply["error"].(object); ok {
 		code, _ := failure["code"].(float64)
 		message, _ := failure["message"].(string)
@@ -304,11 +328,11 @@ func (p *plugin) answer(method string, params object, r *request) {
 	}()
 	result, err := p.handle(method, params, r)
 	if failure, ok := err.(*protocolError); ok {
-		p.send(object{"id": r.id, "error": object{"code": failure.code, "message": failure.message}})
+		r.send(object{"id": r.id, "error": object{"code": failure.code, "message": failure.message}})
 	} else if err != nil {
-		p.send(object{"id": r.id, "error": object{"code": -32000, "message": err.Error()}})
+		r.send(object{"id": r.id, "error": object{"code": -32000, "message": err.Error()}})
 	} else {
-		p.send(object{"id": r.id, "result": result})
+		r.send(object{"id": r.id, "result": result})
 	}
 }
 
@@ -318,6 +342,12 @@ func main() {
 		running:   map[string]*request{},
 		runTools:  map[string]map[string]tool{},
 		hostCalls: map[string]chan object{},
+	}
+	for _, argument := range os.Args[1:] {
+		if argument == "--http" {
+			p.serve()
+			return
+		}
 	}
 	input := bufio.NewReader(os.Stdin)
 	for {
@@ -338,15 +368,29 @@ func (p *plugin) receive(line []byte) {
 	if json.Unmarshal(line, &message) != nil || message == nil {
 		return // not a message: skipped
 	}
+	p.take(message, p.write, nil)
+}
+
+// Whether `message` is a request: it has a method and an id.
+func isRequest(message object) bool {
+	_, numbered := message["id"].(float64)
+	_, named := message["id"].(string)
+	_, hasMethod := message["method"].(string)
+	return (numbered || named) && hasMethod
+}
+
+// Take one message from the host. A request is answered on a goroutine of
+// its own, its messages going to `send`; anything else is handled here.
+func (p *plugin) take(message object, send func(object), gone chan struct{}) {
 	id := message["id"]
 	_, numbered := id.(float64)
 	_, named := id.(string)
-	isRequest := numbered || named
+	hasID := numbered || named
 	method, hasMethod := message["method"].(string)
 	if !hasMethod {
 		_, hasResult := message["result"]
 		_, hasError := message["error"]
-		if isRequest && (hasResult || hasError) {
+		if hasID && (hasResult || hasError) {
 			// The host's answer to one of this plugin's own requests.
 			p.mu.Lock()
 			waiting := p.hostCalls[fmt.Sprint(id)]
@@ -355,8 +399,8 @@ func (p *plugin) receive(line []byte) {
 			if waiting != nil {
 				waiting <- message
 			}
-		} else if isRequest {
-			p.send(object{"id": id, "error": object{"code": -32600, "message": "a request has a method"}})
+		} else if hasID && send != nil {
+			send(object{"id": id, "error": object{"code": -32600, "message": "a request has a method"}})
 		}
 		return
 	}
@@ -364,7 +408,7 @@ func (p *plugin) receive(line []byte) {
 	if params == nil {
 		params = object{}
 	}
-	if !isRequest {
+	if !hasID {
 		// A notification: handled here, in order, and never answered.
 		switch method {
 		case "cancel":
@@ -385,9 +429,99 @@ func (p *plugin) receive(line []byte) {
 		return
 	}
 	// Each request is answered on its own goroutine: requests overlap.
-	r := &request{id: id, runID: params["run_id"], cancelled: make(chan struct{})}
+	r := &request{id: id, runID: params["run_id"], cancelled: make(chan struct{}), send: send, gone: gone}
 	p.mu.Lock()
 	p.running[fmt.Sprint(id)] = r
 	p.mu.Unlock()
 	go p.answer(method, params, r)
+}
+
+// The HTTP carrier (PROTOCOL.md, "HTTP"): every message is a POST. This
+// server names no session: it serves every host with what it has.
+func (p *plugin) serve() {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println(listener.Addr().(*net.TCPAddr).Port)
+	http.Serve(listener, http.HandlerFunc(p.post))
+}
+
+func (p *plugin) post(response http.ResponseWriter, incoming *http.Request) {
+	if incoming.Method == http.MethodDelete {
+		response.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if incoming.Method != http.MethodPost {
+		response.Header().Set("Allow", "POST, DELETE")
+		response.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(incoming.Body)
+	var message object
+	if err != nil || json.Unmarshal(body, &message) != nil || message == nil {
+		response.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if !isRequest(message) {
+		// A notification, or the host's answer to a host call: taken.
+		p.take(message, nil, nil)
+		response.WriteHeader(http.StatusAccepted)
+		return
+	}
+	// What the request sends goes out on its response: its own host calls
+	// as lines, then the reply.
+	lines := make(chan object)
+	gone := make(chan struct{})
+	defer close(gone)
+	p.take(message, func(sent object) {
+		select {
+		case lines <- sent:
+		case <-gone:
+		}
+	}, gone)
+	isReply := func(sent object) bool {
+		_, hasMethod := sent["method"]
+		return !hasMethod && sent["id"] == message["id"]
+	}
+	// The host gives up by closing the connection (and sending `cancel`).
+	hungUp := func() {
+		p.mu.Lock()
+		running := p.running[fmt.Sprint(message["id"])]
+		p.mu.Unlock()
+		if running != nil {
+			running.cancel()
+		}
+	}
+	var first object
+	select {
+	case first = <-lines:
+	case <-incoming.Context().Done():
+		hungUp()
+		return
+	}
+	if isReply(first) {
+		// Nothing was asked of the host: the reply is the whole body.
+		response.Header().Set("Content-Type", "application/json")
+		response.Write(encode(first))
+		return
+	}
+	response.Header().Set("Content-Type", "application/x-ndjson")
+	flusher, _ := response.(http.Flusher)
+	for sent := first; ; {
+		response.Write(encode(sent))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		if isReply(sent) {
+			return
+		}
+		select {
+		case sent = <-lines:
+		case <-incoming.Context().Done():
+			hungUp()
+			return
+		}
+	}
 }

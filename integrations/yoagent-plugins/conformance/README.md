@@ -34,6 +34,9 @@ cargo run --example conformance -- --http node conformance/plugins/conformance.m
 cargo run --example conformance -- --http python3 conformance/plugins/conformance.py --http
 ```
 
+The Go plugin serves itself the same way (`--http`), with the standard
+library's server and no SDK.
+
 The same cases run, except those that require `stdio` (five: they are
 about lines and about the plugin's process). The runner also checks what
 the carrier asks of a server:

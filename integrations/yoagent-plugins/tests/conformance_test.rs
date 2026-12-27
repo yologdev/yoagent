@@ -231,6 +231,21 @@ async fn a_go_plugin_written_from_the_specification_conforms() {
         report.cases.iter().all(|case| !case.skipped),
         "go: nothing may be skipped\n{report}"
     );
+    // The same program serves the plugin over HTTP, again from the
+    // specification alone (the standard library's server).
+    let report = conformance::run_http(conformance::CASES, &[], || {
+        let mut command = tokio::process::Command::new(&binary);
+        command.arg("--http");
+        command
+    })
+    .await
+    .expect("the suite is readable");
+    assert!(report.passed(), "go over HTTP:\n{report}");
+    assert_eq!(
+        report.cases.iter().filter(|case| case.skipped).count(),
+        5,
+        "go over HTTP: only the stdio cases may be skipped\n{report}"
+    );
 }
 
 /// The runner reports a plugin that does not conform: it is not a rubber
