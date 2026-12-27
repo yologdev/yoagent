@@ -46,12 +46,17 @@ calls in front before it is reachable from elsewhere.
 On Cloudflare, serve `httpPlugin` from a Durable Object (its `fetch`
 method), not from a plain Worker's `fetch`. It keeps each session in
 memory, and over HTTP the answer to a host call and a `cancel` arrive as
-requests of their own. A plain Worker does not promise that those reach
-the instance that holds the session, or that they can reach the request
-that waits. Deployed, a hook that called the host from a plain Worker
-ended without its reply, and the host treated the hook as failed (which of
-the two causes it was, was not isolated). A Durable Object is one object
-for every request.
+requests of their own. In a plain Worker that fails for two reasons, both
+seen on a deployed Worker (2026-12-27):
+
+- The runtime ends a response that waits for something only another
+  request can bring, within a fraction of a second. So a hook that calls
+  the host ends without its reply, and the host treats the hook as failed.
+- Requests are spread over many instances, so a later message usually
+  reaches one that does not hold the session (answered `404`).
+
+A Durable Object is one object for every request, and may wait for another
+request.
 
 ## The definition
 
