@@ -43,6 +43,14 @@ In a child process standard output belongs to the protocol: log with
 the loopback address unless told otherwise; put something that checks who
 calls in front before it is reachable from elsewhere.
 
+On Cloudflare, serve `httpPlugin` from a Durable Object (its `fetch`
+method), not from a plain Worker's `fetch`, when the plugin calls the host
+or runs tools the host may cancel. Over HTTP the answer to a host call and
+a `cancel` arrive as requests of their own, and a plain Worker cannot pass
+them on to the request that waits: that request ends without its reply, and
+the host treats the hook as failed. A plugin that answers every request on
+its own works in a plain Worker.
+
 ## The definition
 
 - `hooks`: any of `input`, `beforeModel`, `beforeTool`, `afterTool`, `stop`

@@ -226,6 +226,14 @@ The server side is in both SDKs: `httpPlugin(definition)` is a web
 front of it, and Python has `plugin.serve_http(port=…)`. None of them
 checks credentials: that is for whatever stands in front.
 
+On Cloudflare, serve `httpPlugin` from a Durable Object (its `fetch`
+method), not from a plain Worker's `fetch`, when the plugin calls the host
+or runs tools the host may cancel. Over HTTP the answer to a host call and
+a `cancel` arrive as requests of their own, and a plain Worker cannot pass
+them on to the request that waits: that request ends without its reply, and
+the host treats the hook as failed. A plugin that answers every request on
+its own works in a plain Worker.
+
 ## SDKs
 
 - JavaScript: [`sdk/node`](sdk/node) (package `yoagent-plugin`, with types).

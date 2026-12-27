@@ -20,6 +20,11 @@
 //   import { httpPlugin } from "./yoagent-plugin.mjs";
 //   export default { fetch: httpPlugin({ name: "policy", hooks: { ... } }) };
 //
+// On Cloudflare, a plugin that calls the host or can be cancelled must be
+// served from a Durable Object's `fetch` instead: a plain Worker cannot pass
+// the answer to a host call, which is a request of its own, on to the
+// request that waits for it.
+//
 // Hook parameters and answers are the protocol's own JSON (snake_case).
 // In a child process standard output is the protocol's: log with `log(...)`
 // or to standard error, never with console.log. This file uses nothing of

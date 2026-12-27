@@ -159,8 +159,9 @@ A plugin served at a URL needs no object: `Plugin::connect_http(url)`
 [`examples/plugin-worker`](examples/plugin-worker/) runs five ways (same
 Worker, service binding, Durable Object, a Worker loaded at run time, a
 URL) on the local Workers runtime, in CI too. The tests run under Node,
-with objects written inline and with the SDK file itself. All but the URL
-were also run once deployed to Cloudflare.
+with objects written inline and with the SDK file itself. All five were
+also run deployed to Cloudflare. A plugin served at a Worker's URL belongs
+in a Durable Object when it calls the host: the example says why.
 
 ## Example
 
