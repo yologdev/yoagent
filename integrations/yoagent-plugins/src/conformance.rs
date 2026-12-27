@@ -20,11 +20,16 @@
 //! ```
 
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use yoagent::http::reqwest;
+use yoagent::http::reqwest::header::{ACCEPT, CONTENT_TYPE};
 
 /// The suite's cases, as shipped with this crate.
 pub const CASES: &str = include_str!("../conformance/cases.json");
@@ -32,6 +37,10 @@ pub const CASES: &str = include_str!("../conformance/cases.json");
 /// How long the runner waits for an expected message, and for the plugin to
 /// exit when its input closes.
 const WAIT: Duration = Duration::from_secs(10);
+
+/// Over HTTP, how long after a request the runner sends a `cancel` that
+/// names it: long enough for the request to have arrived.
+const GIVE_UP_AFTER: Duration = Duration::from_millis(250);
 
 /// One case's result.
 #[derive(Debug, Clone)]
@@ -93,6 +102,41 @@ pub async fn run(
     lacks: &[&str],
     command: impl Fn() -> Command,
 ) -> Result<Report, String> {
+    run_on(cases, lacks, command, false).await
+}
+
+/// [`run`], over the HTTP carrier (`PROTOCOL.md`, "HTTP").
+///
+/// `command` starts a server for the conformance plugin, which must write
+/// where it listens as the first line of its standard output: a port number
+/// (then `http://127.0.0.1:<port>/` is asked) or a whole URL. Each case
+/// gets a fresh server, so what a plugin keeps between cases does not
+/// matter.
+///
+/// The cases that are about lines and about the plugin's process (they
+/// require `stdio`) are skipped. Besides each case's own expectations, the
+/// runner checks what the carrier asks of a server: a request is answered
+/// `2xx` as `application/json` (the reply) or `application/x-ndjson` (lines,
+/// the reply last, after which the body ends), the reply carries the
+/// request's id, and every other message is taken with a `2xx`. A session
+/// the server names is sent back with every later message. A request the
+/// case cancels has its connection closed, as a host does.
+pub async fn run_http(
+    cases: &str,
+    lacks: &[&str],
+    command: impl Fn() -> Command,
+) -> Result<Report, String> {
+    let mut lacks = lacks.to_vec();
+    lacks.push("stdio");
+    run_on(cases, &lacks, command, true).await
+}
+
+async fn run_on(
+    cases: &str,
+    lacks: &[&str],
+    command: impl Fn() -> Command,
+    http: bool,
+) -> Result<Report, String> {
     let suite: Value =
         serde_json::from_str(cases).map_err(|e| format!("the suite is not JSON: {e}"))?;
     let initialize = suite
@@ -114,7 +158,7 @@ pub async fn run(
         let failure = if skipped {
             None
         } else {
-            run_case(case, &initialize, command()).await.err()
+            run_case(case, &initialize, command(), http).await.err()
         };
         report.cases.push(CaseResult {
             name,
@@ -125,10 +169,38 @@ pub async fn run(
     Ok(report)
 }
 
+/// How the runner and the plugin exchange messages.
+enum Wire {
+    Stdio {
+        stdin: Option<ChildStdin>,
+        lines: Lines<BufReader<ChildStdout>>,
+    },
+    Http(Http),
+}
+
+/// The header a server names a session with.
+const SESSION: &str = "yoagent-plugin-session";
+
+/// What the plugin sent, or what was wrong with how it sent it.
+type Received = Result<Value, String>;
+
+struct Http {
+    client: reqwest::Client,
+    url: String,
+    session: Option<String>,
+    /// Every response is read on a task of its own, which puts the
+    /// messages it carries here.
+    received: mpsc::UnboundedReceiver<Received>,
+    from_responses: mpsc::UnboundedSender<Received>,
+    /// The requests sent, and the task reading each one's response.
+    open: Vec<(Value, JoinHandle<()>)>,
+    /// Ids of the requests whose reply has been read.
+    replied: Arc<Mutex<Vec<Value>>>,
+}
+
 struct Session {
     child: Child,
-    stdin: Option<ChildStdin>,
-    lines: Lines<BufReader<ChildStdout>>,
+    wire: Wire,
     /// Messages read while looking for another one.
     seen: Vec<Value>,
     /// The id of the plugin's request the case last expected: what
@@ -139,9 +211,22 @@ struct Session {
     cancelled: Vec<Value>,
 }
 
+/// One line of the plugin's, as a message.
+fn message_of(line: &str) -> Result<Value, String> {
+    let message: Value = serde_json::from_str(line)
+        .map_err(|_| format!("the plugin wrote a line that is not JSON: {line}"))?;
+    if message.get("jsonrpc") != Some(&json!("2.0")) {
+        return Err(format!("a message without `\"jsonrpc\": \"2.0\"`: {line}"));
+    }
+    Ok(message)
+}
+
 impl Session {
     async fn send_line(&mut self, line: &str) -> Result<(), String> {
-        let stdin = self.stdin.as_mut().ok_or("the plugin's input is closed")?;
+        let Wire::Stdio { stdin, .. } = &mut self.wire else {
+            return Err("a line as it is can only be sent over stdio".into());
+        };
+        let stdin = stdin.as_mut().ok_or("the plugin's input is closed")?;
         let write = async {
             stdin.write_all(line.as_bytes()).await?;
             stdin.write_all(b"\n").await?;
@@ -160,10 +245,51 @@ impl Session {
             let id = self.request.clone();
             message["id"] = id.ok_or("`$request` before any request of the plugin was expected")?;
         }
-        if message.get("method") == Some(&json!("cancel")) && message.get("id").is_none() {
-            self.cancelled.push(message["params"]["id"].clone());
+        let cancels = (message.get("method") == Some(&json!("cancel"))
+            && message.get("id").is_none())
+        .then(|| message["params"]["id"].clone());
+        if let Some(id) = &cancels {
+            self.cancelled.push(id.clone());
         }
-        self.send_line(&message.to_string()).await
+        match &mut self.wire {
+            Wire::Stdio { .. } => self.send_line(&message.to_string()).await,
+            Wire::Http(http) => {
+                // Each message has a connection of its own, so a `cancel`
+                // can overtake the request it names. A host gives up some
+                // time after it asked; so does the runner.
+                if cancels.as_ref().is_some_and(|id| http.is_open(id)) {
+                    tokio::time::sleep(GIVE_UP_AFTER).await;
+                }
+                http.post(message).await?;
+                // A host that gives up also closes the request's connection.
+                if let Some(id) = cancels {
+                    http.hang_up(&id);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The plugin's next message; `Ok(None)` when none came by `deadline`.
+    async fn read(&mut self, deadline: tokio::time::Instant) -> Result<Option<Value>, String> {
+        match &mut self.wire {
+            Wire::Stdio { lines, .. } => {
+                match tokio::time::timeout_at(deadline, lines.next_line()).await {
+                    Err(_) => Ok(None),
+                    Ok(Err(e)) => Err(format!("the plugin's output could not be read: {e}")),
+                    Ok(Ok(None)) => Err("the plugin closed its output".into()),
+                    Ok(Ok(Some(line))) => message_of(&line).map(Some),
+                }
+            }
+            Wire::Http(http) => {
+                match tokio::time::timeout_at(deadline, http.received.recv()).await {
+                    Err(_) => Ok(None),
+                    // The runner holds a sender itself: the channel stays open.
+                    Ok(None) => Ok(None),
+                    Ok(Some(received)) => received.map(Some),
+                }
+            }
+        }
     }
 
     /// The next message `wanted` accepts, from those already read or from
@@ -178,45 +304,246 @@ impl Session {
         }
         let deadline = tokio::time::Instant::now() + wait;
         loop {
-            let line = match tokio::time::timeout_at(deadline, self.lines.next_line()).await {
-                Err(_) => return Ok(None),
-                Ok(Err(e)) => return Err(format!("the plugin's output could not be read: {e}")),
-                Ok(Ok(None)) => return Err("the plugin closed its output".into()),
-                Ok(Ok(Some(line))) => line,
+            let Some(message) = self.read(deadline).await? else {
+                return Ok(None);
             };
-            let message: Value = serde_json::from_str(&line)
-                .map_err(|_| format!("the plugin wrote a line that is not JSON: {line}"))?;
-            if message.get("jsonrpc") != Some(&json!("2.0")) {
-                return Err(format!("a message without `\"jsonrpc\": \"2.0\"`: {line}"));
-            }
             if wanted(&message) {
                 return Ok(Some(message));
             }
             self.seen.push(message);
         }
     }
+
+    /// End the case: read everything else the plugin sent, keeping the
+    /// messages.
+    async fn drain(&mut self, wait: Duration) -> Result<(), String> {
+        match &mut self.wire {
+            Wire::Stdio { stdin, lines } => {
+                // Its input is closed, so it exits and its output ends.
+                *stdin = None;
+                let deadline = tokio::time::Instant::now() + wait;
+                loop {
+                    let line = match tokio::time::timeout_at(deadline, lines.next_line()).await {
+                        Err(_) => {
+                            return Err(
+                                "the plugin did not close its output after its input closed".into(),
+                            )
+                        }
+                        Ok(Err(e)) => {
+                            return Err(format!("the plugin's output could not be read: {e}"))
+                        }
+                        Ok(Ok(None)) => return Ok(()),
+                        Ok(Ok(Some(line))) => line,
+                    };
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let message: Value = serde_json::from_str(&line)
+                        .map_err(|_| format!("the plugin wrote a line that is not JSON: {line}"))?;
+                    self.seen.push(message);
+                }
+            }
+            Wire::Http(http) => {
+                // A response whose reply came must end; one still waiting
+                // (a request the case cancelled, or left open) is hung up.
+                for (id, response) in std::mem::take(&mut http.open) {
+                    let replied = http.replied.lock().unwrap().contains(&id);
+                    if !replied {
+                        response.abort();
+                    } else if tokio::time::timeout(wait, response).await.is_err() {
+                        return Err(format!(
+                            "the response to request {id} did not end after its reply"
+                        ));
+                    }
+                }
+                while let Ok(received) = http.received.try_recv() {
+                    self.seen.push(received?);
+                }
+                if let Some(session) = &http.session {
+                    let end = http
+                        .client
+                        .delete(&http.url)
+                        .header(SESSION, session)
+                        .send();
+                    // The answer is ignored, as a host ignores it.
+                    let _ = tokio::time::timeout(Duration::from_secs(2), end).await;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
-impl Session {
-    /// Read the plugin's output to its end, keeping the messages.
-    async fn drain(&mut self, wait: Duration) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + wait;
-        loop {
-            let line = match tokio::time::timeout_at(deadline, self.lines.next_line()).await {
-                Err(_) => {
-                    return Err("the plugin did not close its output after its input closed".into())
-                }
-                Ok(Err(e)) => return Err(format!("the plugin's output could not be read: {e}")),
-                Ok(Ok(None)) => return Ok(()),
-                Ok(Ok(Some(line))) => line,
-            };
-            if line.trim().is_empty() {
-                continue;
-            }
-            let message: Value = serde_json::from_str(&line)
-                .map_err(|_| format!("the plugin wrote a line that is not JSON: {line}"))?;
-            self.seen.push(message);
+impl Http {
+    /// Send `message` as one `POST`. A request's response is read on a
+    /// task of its own; anything else must be taken with a `2xx` before
+    /// this returns, so that messages arrive in the order they were sent.
+    async fn post(&mut self, message: Value) -> Result<(), String> {
+        let method = message.get("method").and_then(Value::as_str);
+        let id = message.get("id").filter(|id| !id.is_null()).cloned();
+        let mut request = self
+            .client
+            .post(&self.url)
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "application/json, application/x-ndjson");
+        if let Some(session) = &self.session {
+            request = request.header(SESSION, session);
         }
+        let request = request.body(message.to_string());
+        let what = match method {
+            Some(method) => format!("`{method}`"),
+            None => "a reply".to_string(),
+        };
+        let (Some(id), Some(method)) = (id, method) else {
+            let answer = tokio::time::timeout(WAIT, request.send())
+                .await
+                .map_err(|_| format!("{what} was not taken in time"))?
+                .map_err(|e| format!("{what} could not be sent: {}", e.without_url()))?;
+            return if answer.status().is_success() {
+                Ok(())
+            } else {
+                Err(format!("{what} was answered HTTP {}", answer.status()))
+            };
+        };
+        let reader = Reader {
+            id: id.clone(),
+            replied: self.replied.clone(),
+            to: self.from_responses.clone(),
+        };
+        let task = if method == "initialize" {
+            // What follows needs the session it may name.
+            let response = tokio::time::timeout(WAIT, request.send())
+                .await
+                .map_err(|_| "`initialize` was not answered in time".to_string())?
+                .map_err(|e| format!("`initialize` could not be sent: {}", e.without_url()))?;
+            if let Some(session) = response.headers().get(SESSION) {
+                let session = session
+                    .to_str()
+                    .ok()
+                    .filter(|session| session.len() <= 256)
+                    .ok_or("the session id is not visible ASCII of at most 256 characters")?;
+                self.session = Some(session.to_string());
+            }
+            tokio::spawn(reader.read(response))
+        } else {
+            tokio::spawn(async move {
+                match request.send().await {
+                    Ok(response) => reader.read(response).await,
+                    Err(e) => {
+                        let why = format!(
+                            "request {} could not be sent: {}",
+                            reader.id,
+                            e.without_url()
+                        );
+                        let _ = reader.to.send(Err(why));
+                    }
+                }
+            })
+        };
+        self.open.push((id, task));
+        Ok(())
+    }
+
+    fn is_open(&self, id: &Value) -> bool {
+        self.open.iter().any(|(open, _)| open == id)
+    }
+
+    /// Stop reading the response to request `id`, which closes its
+    /// connection.
+    fn hang_up(&mut self, id: &Value) {
+        self.open.retain(|(open, response)| {
+            if open == id {
+                response.abort();
+            }
+            open != id
+        });
+    }
+}
+
+/// Reads the response to one request.
+struct Reader {
+    id: Value,
+    replied: Arc<Mutex<Vec<Value>>>,
+    to: mpsc::UnboundedSender<Received>,
+}
+
+impl Reader {
+    async fn read(self, response: reqwest::Response) {
+        if let Err(why) = self.messages(response).await {
+            let _ = self
+                .to
+                .send(Err(format!("the response to request {}: {why}", self.id)));
+        }
+    }
+
+    async fn messages(&self, mut response: reqwest::Response) -> Result<(), String> {
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {status}"));
+        }
+        let kind = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|kind| kind.to_str().ok())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let streamed = kind.starts_with("application/x-ndjson");
+        if !streamed && !kind.starts_with("application/json") {
+            return Err(format!(
+                "its content type is `{kind}`, neither application/json nor application/x-ndjson"
+            ));
+        }
+        let mut replied = false;
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let chunk = response
+                .chunk()
+                .await
+                .map_err(|e| format!("could not be read: {}", e.without_url()))?;
+            let ended = chunk.is_none();
+            pending.extend_from_slice(&chunk.unwrap_or_default());
+            // A streamed body is lines; any other is one message.
+            if streamed {
+                while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=end).collect();
+                    self.message(&line, streamed, &mut replied)?;
+                }
+            }
+            if ended {
+                self.message(&pending, streamed, &mut replied)?;
+                return if replied {
+                    Ok(())
+                } else {
+                    Err("it ended without the reply".into())
+                };
+            }
+        }
+    }
+
+    fn message(&self, line: &[u8], streamed: bool, replied: &mut bool) -> Result<(), String> {
+        let line = String::from_utf8_lossy(line);
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+        let message = message_of(line.trim_end_matches('\n'))?;
+        if *replied {
+            return Err(format!("a message after the reply: {message}"));
+        }
+        let own = message.get("id").filter(|id| !id.is_null());
+        if message.get("method").is_none() && own.is_some() {
+            if own != Some(&self.id) {
+                return Err(format!("a reply to another request: {message}"));
+            }
+            *replied = true;
+            self.replied.lock().unwrap().push(self.id.clone());
+        } else if !streamed {
+            return Err(format!(
+                "an application/json body that is not the reply: {message}"
+            ));
+        }
+        let _ = self.to.send(Ok(message));
+        Ok(())
     }
 }
 
@@ -229,21 +556,73 @@ fn same_message(expected: &Value, message: &Value) -> bool {
     }
 }
 
-async fn run_case(case: &Value, initialize: &Value, mut command: Command) -> Result<(), String> {
+/// Start the plugin's server and read where it listens.
+async fn serve(mut command: Command) -> Result<(Child, String), String> {
     command
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
     let mut child = command
         .spawn()
-        .map_err(|e| format!("the plugin could not be started: {e}"))?;
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take().expect("piped");
+        .map_err(|e| format!("the plugin's server could not be started: {e}"))?;
+    let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+    let first = match tokio::time::timeout(WAIT, lines.next_line()).await {
+        Err(_) => return Err("the server did not say where it listens in time".into()),
+        Ok(Err(e)) => return Err(format!("the server's output could not be read: {e}")),
+        Ok(Ok(None)) => return Err("the server ended without saying where it listens".into()),
+        Ok(Ok(Some(line))) => line.trim().to_string(),
+    };
+    let url = if first.parse::<u16>().is_ok() {
+        format!("http://127.0.0.1:{first}/")
+    } else if first.starts_with("http://") || first.starts_with("https://") {
+        first
+    } else {
+        return Err(format!(
+            "the server's first line is neither a port nor a URL: {first}"
+        ));
+    };
+    // Whatever else it prints is read, so it never waits on a full pipe.
+    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    Ok((child, url))
+}
+
+async fn run_case(
+    case: &Value,
+    initialize: &Value,
+    mut command: Command,
+    http: bool,
+) -> Result<(), String> {
+    let (child, wire) = if http {
+        let (child, url) = serve(command).await?;
+        let (from_responses, received) = mpsc::unbounded_channel();
+        let wire = Wire::Http(Http {
+            client: reqwest::Client::new(),
+            url,
+            session: None,
+            received,
+            from_responses,
+            open: Vec::new(),
+            replied: Arc::default(),
+        });
+        (child, wire)
+    } else {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("the plugin could not be started: {e}"))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().expect("piped");
+        let lines = BufReader::new(stdout).lines();
+        (child, Wire::Stdio { stdin, lines })
+    };
     let mut session = Session {
         child,
-        stdin,
-        lines: BufReader::new(stdout).lines(),
+        wire,
         seen: Vec::new(),
         request: None,
         cancelled: Vec::new(),
@@ -260,9 +639,6 @@ async fn run_case(case: &Value, initialize: &Value, mut command: Command) -> Res
             .await
             .map_err(|e| format!("step {}: {e}", at + 1))?;
     }
-    // Read whatever else the plugin wrote: its input is closed, so it exits
-    // and its output ends.
-    session.stdin = None;
     session.drain(WAIT).await?;
     // Everything the plugin sent must have been expected: a reply to a
     // notification, a second reply, or a request of its own is a fault. Its
@@ -314,7 +690,10 @@ async fn run_step(session: &mut Session, step: &Value) -> Result<(), String> {
         matches(expected, &found, "").map_err(|e| format!("{e}; the plugin sent {found}"))
     } else if step.get("close").is_some() {
         // Closing its input is how the host tells the plugin to exit.
-        session.stdin = None;
+        let Wire::Stdio { stdin, .. } = &mut session.wire else {
+            return Err("a plugin's input can only be closed over stdio".into());
+        };
+        *stdin = None;
         match tokio::time::timeout(WAIT, session.child.wait()).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(e)) => Err(format!("could not wait for the plugin: {e}")),

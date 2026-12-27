@@ -28,6 +28,9 @@ process = ["tokio/process", "tokio/io-util", "tokio/rt", "tokio/time", "yoagent/
 # The HTTP carrier (`Plugin::connect_http`): a plugin at a URL. It turns on
 # yoagent's `native` feature, for TLS and the HTTP client yoagent builds
 # (`yoagent::http`).
+# On wasm32 the carrier is always there and needs no feature: the host's
+# `fetch` does the transport, so nothing native is built. (This feature
+# cannot be on there: yoagent's `native` does not build for wasm32.)
 http = ["tokio/rt", "tokio/time", "yoagent/native"]
 
 [dependencies]
@@ -36,6 +39,8 @@ http = ["tokio/rt", "tokio/time", "yoagent/native"]
 # the application's choice, not this crate's.
 yoagent = { path = "../..", version = "0.28.0", default-features = false }
 async-trait = "0.1"
+# Reading a response as it arrives (the HTTP carrier).
+futures-util = { version = "0.3", default-features = false }
 serde = "1"
 serde_json = "1"
 # 1.40: `Command::process_group`.
@@ -43,6 +48,11 @@ tokio = { version = "1.40", default-features = false, features = ["sync", "macro
 # The crate yoagent hands its cancellation tokens out as.
 tokio-util = "0.7"
 tracing = "0.1"
+
+# The HTTP carrier's request ids start at a random number, which on wasm32
+# only the host can give.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

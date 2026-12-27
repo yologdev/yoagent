@@ -60,6 +60,7 @@
     },
     {
       "name": "a line that is not a message is skipped",
+      "requires": ["stdio"],
       "steps": [
         {"send_line": "this is not JSON"},
         {"send_line": ""},
@@ -197,6 +198,7 @@
     },
     {
       "name": "a request without a method is answered -32600",
+      "requires": ["stdio"],
       "steps": [
         {"send": {"id": 1, "params": {}}},
         {"expect": {"id": 1, "result": {"$absent": true}, "error": {"code": -32600}}},
@@ -215,6 +217,7 @@
     },
     {
       "name": "only a line feed ends a message",
+      "requires": ["stdio"],
       "steps": [
         {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "echo", "arguments": {"text": "café 你好 🚀 a b c\u0085d"}}}}},
         {"expect": {"id": 1, "result": {"content": {"$exactly": [{"type": "text", "text": "café 你好 🚀 a b c\u0085d"}]}}}},
@@ -253,6 +256,7 @@
     },
     {
       "name": "the plugin exits when its input closes",
+      "requires": ["stdio"],
       "steps": [
         {"send": {"id": 1, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},
         {"expect": {"id": 1, "result": {"decision": "pass"}}},
@@ -261,7 +265,7 @@
     },
     {
       "name": "the plugin exits when its input closes while a request waits",
-      "requires": ["concurrent"],
+      "requires": ["concurrent", "stdio"],
       "steps": [
         {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r1", "call": {"id": "c1", "name": "wait", "arguments": {}}}}},
         {"send": {"id": 2, "method": "input", "params": {"run_id": "r1", "text": "hello"}}},

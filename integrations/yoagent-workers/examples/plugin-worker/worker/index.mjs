@@ -1,7 +1,8 @@
 // The agent's Worker. `/local` uses a plugin object made here, `/service`
-// one behind a service binding, `/durable` one in a Durable Object, and
-// `/dynamic` one in a Worker loaded at run time from source text.
-import init, { run } from "./pkg/plugin_worker.js";
+// one behind a service binding, `/durable` one in a Durable Object,
+// `/dynamic` one in a Worker loaded at run time from source text, and
+// `/url?at=<URL>` one served at a URL.
+import init, { run, run_url } from "./pkg/plugin_worker.js";
 import wasm from "./pkg/plugin_worker_bg.wasm";
 import { noDeletes } from "./policy.mjs";
 // The same two files as text, for the Worker loaded at run time.
@@ -30,8 +31,14 @@ export default {
   async fetch(request, env) {
     started ??= init({ module_or_path: wasm });
     await started;
-    const where = new URL(request.url).pathname;
+    const { pathname: where, searchParams } = new URL(request.url);
+    const json = (text) => new Response(text, { headers: { "content-type": "application/json" } });
     try {
+      if (where === "/url") {
+        const at = searchParams.get("at");
+        if (!at) throw new Error("say where the plugin is: /url?at=<its URL>");
+        return json(await run_url(at));
+      }
       const plugin =
         where === "/service"
           ? env.POLICY
@@ -42,7 +49,7 @@ export default {
               : where === "/none"
                 ? {}
                 : noDeletes();
-      return new Response(await run(plugin), { headers: { "content-type": "application/json" } });
+      return json(await run(plugin));
     } catch (error) {
       return Response.json({ error: String(error?.message ?? error) }, { status: 500 });
     }

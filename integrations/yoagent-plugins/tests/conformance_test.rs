@@ -30,6 +30,121 @@ async fn the_python_sdk_conforms() {
     check("python3").await;
 }
 
+/// The same cases over the HTTP carrier: every case but the five about
+/// lines and the plugin's process.
+async fn check_http(runtime: &'static str) {
+    if !common::have(runtime) {
+        return;
+    }
+    let report = conformance::run_http(conformance::CASES, &[], || {
+        let mut command = common::conformance_plugin(runtime);
+        command.arg("--http");
+        command
+    })
+    .await
+    .expect("the suite is readable");
+    assert!(report.passed(), "{runtime} over HTTP:\n{report}");
+    let skipped: Vec<&str> = report
+        .cases
+        .iter()
+        .filter(|case| case.skipped)
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            "a line that is not a message is skipped",
+            "a request without a method is answered -32600",
+            "only a line feed ends a message",
+            "the plugin exits when its input closes",
+            "the plugin exits when its input closes while a request waits",
+        ],
+        "{runtime} over HTTP: only the stdio cases may be skipped"
+    );
+}
+
+#[tokio::test]
+async fn the_node_sdk_conforms_over_http() {
+    check_http("node").await;
+}
+
+#[tokio::test]
+async fn the_python_sdk_conforms_over_http() {
+    check_http("python3").await;
+}
+
+/// Over HTTP the runner also checks the carrier's own rules: a server that
+/// answers a request in the wrong form is reported, whatever its reply says.
+#[tokio::test]
+async fn a_server_that_breaks_the_carriers_rules_is_reported() {
+    if !common::have("node") {
+        return;
+    }
+    // Answers right, in a way `FAULT` names that the carrier does not allow.
+    let script = r#"
+        const fault = process.env.FAULT;
+        const server = require("http").createServer((request, response) => {
+            let body = "";
+            request.on("data", (chunk) => (body += chunk));
+            request.on("end", () => {
+                const m = JSON.parse(body);
+                if (m.id === undefined || m.method === undefined) return response.writeHead(202).end();
+                const result = m.method === "initialize" ? {protocol: 1, name: "odd", hooks: ["input"]} : {decision: "pass"};
+                const reply = (id) => JSON.stringify({jsonrpc: "2.0", id, result});
+                if (m.method === "initialize") {
+                    response.writeHead(200, {"content-type": "application/json"}).end(reply(m.id));
+                } else if (fault === "kind") {
+                    response.writeHead(200, {"content-type": "text/plain"}).end(reply(m.id));
+                } else if (fault === "id") {
+                    response.writeHead(200, {"content-type": "application/json"}).end(reply(m.id + 1));
+                } else if (fault === "status") {
+                    response.writeHead(500).end();
+                } else if (fault === "after") {
+                    response.writeHead(200, {"content-type": "application/x-ndjson"});
+                    response.end(reply(m.id) + "\n" + JSON.stringify({jsonrpc: "2.0", method: "log", params: {message: "late"}}) + "\n");
+                } else if (fault === "unfinished") {
+                    response.writeHead(200, {"content-type": "application/x-ndjson"});
+                    response.end(JSON.stringify({jsonrpc: "2.0", method: "log", params: {message: "only"}}) + "\n");
+                } else {
+                    response.writeHead(200, {"content-type": "application/json"}).end(reply(m.id));
+                }
+            });
+        });
+        server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+    "#;
+    let cases = r#"{"initialize": {"protocol": 1, "host": {"name": "t"}}, "cases": [
+        {"name": "one answer", "steps": [
+            {"send": {"id": 1, "method": "input", "params": {"run_id": "r", "text": "hi"}}},
+            {"expect": {"id": 1, "result": {"decision": "pass"}}}
+        ]}
+    ]}"#;
+    let faults = [
+        ("none", None),
+        ("kind", Some("its content type is `text/plain`")),
+        ("id", Some("a reply to another request")),
+        ("status", Some("HTTP 500")),
+        ("after", Some("a message after the reply")),
+        ("unfinished", Some("it ended without the reply")),
+    ];
+    for (fault, expected) in faults {
+        let report = conformance::run_http(cases, &[], || {
+            let mut command = tokio::process::Command::new("node");
+            command.args(["-e", script]).env("FAULT", fault);
+            command
+        })
+        .await
+        .expect("the suite is readable");
+        let failure = report.cases[0].failure.clone();
+        match expected {
+            None => assert_eq!(failure, None, "{fault}"),
+            Some(expected) => assert!(
+                failure.as_deref().is_some_and(|why| why.contains(expected)),
+                "{fault}: {report}"
+            ),
+        }
+    }
+}
+
 /// A plugin written in Go against `PROTOCOL.md` alone, with no SDK,
 /// conforms: the specification is enough to write one.
 #[tokio::test]

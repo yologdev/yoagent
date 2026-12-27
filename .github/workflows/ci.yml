@@ -184,7 +184,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.workers == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       MANIFEST: integrations/yoagent-workers/Cargo.toml
       # Absolute: clippy reads it from the nested package's directory.
@@ -214,8 +214,7 @@ jobs:
         run: |
           cargo fmt --manifest-path integrations/yoagent-workers/examples/clef-worker/Cargo.toml -- --check
           cargo clippy --manifest-path integrations/yoagent-workers/examples/clef-worker/Cargo.toml --target wasm32-unknown-unknown
-      # The same for the plugin example. Its `check.mjs` (the Workers runtime
-      # through Miniflare) is run by hand.
+      # The same for the plugin example; it is also run, further down.
       - name: Example Worker (plugin-worker)
         run: |
           cargo fmt --manifest-path integrations/yoagent-workers/examples/plugin-worker/Cargo.toml -- --check
@@ -235,6 +234,20 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test --manifest-path "$MANIFEST" --target wasm32-unknown-unknown
+      # The plugin example on the Workers runtime itself (workerd, through
+      # Miniflare; no account): a plugin as an object, behind a service
+      # binding, in a Durable Object, in a Worker loaded at run time, and at
+      # a URL. `wasm-bindgen` is the one installed above unless the example
+      # (its own workspace, resolved on its own) came out at another version.
+      - name: Example Worker (plugin-worker) on the Workers runtime
+        working-directory: integrations/yoagent-workers/examples/plugin-worker
+        run: |
+          cargo build --target wasm32-unknown-unknown
+          version=$(cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+          [ "$(wasm-bindgen --version)" = "wasm-bindgen $version" ] || cargo install wasm-bindgen-cli --version "$version" --locked
+          wasm-bindgen --target web --out-dir worker/pkg target/wasm32-unknown-unknown/debug/plugin_worker.wasm
+          npm install --no-audit --no-fund
+          npm run check
 
   # yoagent-plugins (integrations/yoagent-plugins): extensions that run
   # outside the agent's process. Its own crate, built against this checkout.
@@ -287,6 +300,8 @@ jobs:
         run: |
           cargo run --example conformance -- node conformance/plugins/conformance.mjs
           cargo run --example conformance -- python3 conformance/plugins/conformance.py
+          cargo run --example conformance -- --http node conformance/plugins/conformance.mjs --http
+          cargo run --example conformance -- --http python3 conformance/plugins/conformance.py --http
       # The JavaScript SDK as an object (the protocol's "Object" carrier).
       - name: JavaScript SDK as an object
         run: node --test integrations/yoagent-plugins/sdk/node/object.test.mjs
@@ -298,6 +313,8 @@ jobs:
           (cd node && npm pack --dry-run)
           mkdir "$RUNNER_TEMP/js" && (cd "$RUNNER_TEMP/js" && npm init -y >/dev/null && npm install "$GITHUB_WORKSPACE/integrations/yoagent-plugins/sdk/node")
           (cd "$RUNNER_TEMP/js" && node -e 'Promise.all([import("yoagent-plugin"), import("yoagent-plugin/serve-http")]).then(([sdk, http]) => { if (typeof sdk.definePlugin !== "function" || typeof http.serveHttp !== "function") process.exit(1); })')
+          # The type declarations, against a plugin written in TypeScript.
+          cp node/types-check.ts "$RUNNER_TEMP/js/" && (cd "$RUNNER_TEMP/js" && npm install typescript@7.1.2 @types/node@26 >/dev/null && npx tsc --noEmit --strict --module nodenext --types node --preserveSymlinks types-check.ts)
           python3 -m pip install --quiet --target "$RUNNER_TEMP/py" ./python
           PYTHONPATH="$RUNNER_TEMP/py" python3 -c "import yoagent_plugin; yoagent_plugin.Plugin('check')"
 

@@ -38,10 +38,12 @@
 //!   `Extension`.
 //! - [`Carrier`]: how messages reach a plugin. With the default `process`
 //!   feature, [`Plugin::spawn`] starts a child process and speaks JSON lines
-//!   over its standard streams. Without the feature the crate has no carrier
-//!   of its own and builds for wasm32.
+//!   over its standard streams. With the default `http` feature,
+//!   `Plugin::connect_http` reaches a plugin served at a URL. Without the
+//!   default features the crate builds for wasm32, where `connect_http`
+//!   needs no feature: the host's `fetch` carries the requests.
 //! - [`conformance`] (`process` feature): checks a plugin SDK against the
-//!   protocol.
+//!   protocol, over either carrier.
 //!
 //! A plugin that only offers tools is better written as an MCP server; the
 //! protocol exists for the hooks MCP has no place for.
@@ -53,14 +55,14 @@ mod reload;
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "process")))]
 pub mod conformance;
-#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+#[cfg(any(feature = "http", target_arch = "wasm32"))]
 mod http;
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 mod process;
 
 pub use carrier::{Carrier, CarrierError, FromPlugin};
-#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
-#[cfg_attr(docsrs, doc(cfg(feature = "http")))]
+#[cfg(any(feature = "http", target_arch = "wasm32"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "http", target_arch = "wasm32"))))]
 pub use http::HttpOptions;
 pub use plugin::{
     Hook, HookTiming, HostCall, HostError, HostFunction, Plugin, PluginError, PluginInfo,

@@ -1,7 +1,8 @@
 # Conformance suite
 
 This folder checks that a plugin SDK speaks the protocol in
-[`PROTOCOL.md`](../PROTOCOL.md) over the child-process carrier.
+[`PROTOCOL.md`](../PROTOCOL.md), over the child-process carrier or the
+HTTP one.
 
 - `cases.json`: messages to send to a plugin and the replies to expect.
 - `plugins/`: the conformance plugin written with this repository's Node
@@ -20,6 +21,34 @@ cargo run --example conformance -- python3 conformance/plugins/conformance.py
 A plugin that handles one request at a time adds `--lacks concurrent`,
 which skips the cases that need overlapping requests; an SDK without host
 calls adds `--lacks host_functions`.
+
+### Over HTTP
+
+With `--http` the program is a server for the conformance plugin, and must
+print where it listens as the first line of its standard output: a port
+number (the runner then asks `http://127.0.0.1:<port>/`) or a whole URL.
+Each case gets a fresh server.
+
+```bash
+cargo run --example conformance -- --http node conformance/plugins/conformance.mjs --http
+cargo run --example conformance -- --http python3 conformance/plugins/conformance.py --http
+```
+
+The same cases run, except those that require `stdio` (five: they are
+about lines and about the plugin's process). The runner also checks what
+the carrier asks of a server:
+
+- A request is answered `2xx` as `application/json` (the reply) or as
+  `application/x-ndjson` (lines, the reply last, after which the body
+  ends), and the reply carries the request's id.
+- Every other message (a notification, the answer to a host call) is taken
+  with a `2xx`.
+- A session the server names in its answer to `initialize` is sent back
+  with every later message, and ended with `DELETE` after the case.
+- A request the case cancels gets its `cancel` 250 ms after it was sent
+  (each message has a connection of its own, so a `cancel` could otherwise
+  arrive first), and then has its connection closed, as a host does. The
+  plugin may notice either.
 
 ## The conformance plugin
 
@@ -62,7 +91,8 @@ Tools:
 `initialize` is the params of the `initialize` request the runner sends
 before each case's steps; a case with `"initialize": false` sends its own.
 Every case runs against a fresh plugin process. A case's `requires` lists
-what the plugin must be able to do (`concurrent`, `host_functions`).
+what the plugin must be able to do (`concurrent`, `host_functions`), or
+the carrier the case is about (`stdio`).
 
 A step is one of:
 

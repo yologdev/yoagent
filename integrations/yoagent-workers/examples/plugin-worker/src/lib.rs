@@ -3,7 +3,8 @@
 //! `run(plugin)` takes the plugin as the Worker's JavaScript hands it over
 //! (an object from `createPlugin`, a service binding, a Durable Object
 //! stub), runs an agent whose two tool calls the plugin judges, and returns
-//! what happened as JSON text.
+//! what happened as JSON text. `run_url(url)` does the same with a plugin
+//! served at a URL.
 //!
 //! The model is scripted, so the example needs no key: it asks for
 //! `delete_note`, then `list_notes`, then answers. Swap `MockProvider` for a
@@ -15,7 +16,9 @@ use wasm_bindgen::prelude::*;
 use yoagent::provider::mock::{MockResponse, MockToolCall};
 use yoagent::provider::{MockProvider, ModelConfig};
 use yoagent::{Agent, AgentEvent, AgentTool, Content, ToolContext, ToolError, ToolResult};
-use yoagent_workers::plugin::{HostCall, HostError, HostFunction, PluginOptions};
+use yoagent_workers::plugin::{
+    HostCall, HostError, HostFunction, HttpOptions, Plugin, PluginError, PluginOptions,
+};
 
 /// The host function the policy asks before a delete. A real host would
 /// put the question to a person; this one always says no.
@@ -72,10 +75,22 @@ fn call(name: &str) -> MockResponse {
 /// why the plugin could not be used.
 #[wasm_bindgen]
 pub async fn run(plugin: JsValue) -> Result<String, JsError> {
-    let options = PluginOptions::new().host_function("confirm", Confirm);
-    let plugin = yoagent_workers::plugin::connect_with(plugin, options)
-        .await
-        .map_err(|e| JsError::new(&e.to_string()))?;
+    drive(yoagent_workers::plugin::connect_with(plugin, options()).await).await
+}
+
+/// [`run`], with the plugin served at `url` (the protocol's HTTP carrier):
+/// the runtime's `fetch` carries each message.
+#[wasm_bindgen]
+pub async fn run_url(url: String) -> Result<String, JsError> {
+    drive(Plugin::connect_http_with(&url, HttpOptions::new(), options()).await).await
+}
+
+fn options() -> PluginOptions {
+    PluginOptions::new().host_function("confirm", Confirm)
+}
+
+async fn drive(plugin: Result<Plugin, PluginError>) -> Result<String, JsError> {
+    let plugin = plugin.map_err(|e| JsError::new(&e.to_string()))?;
     let name = plugin.info().name().to_string();
     let hooks: Vec<&str> = plugin.info().hooks().iter().map(|h| h.name()).collect();
 
