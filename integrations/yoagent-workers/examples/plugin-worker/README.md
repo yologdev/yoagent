@@ -7,7 +7,7 @@ function `confirm`, which the agent's side grants and answers (here always
 with no; a real host would ask a person).
 
 The Worker ([`worker/index.mjs`](worker/index.mjs)) hands the plugin to the
-agent ([`src/lib.rs`](src/lib.rs)) in four ways, one per route:
+agent ([`src/lib.rs`](src/lib.rs)) in five ways, one per route:
 
 | Route | Where the plugin is | What the agent gets |
 |---|---|---|
@@ -15,9 +15,11 @@ agent ([`src/lib.rs`](src/lib.rs)) in four ways, one per route:
 | `/service` | In another Worker | A service binding to its `Policy` entry point |
 | `/durable` | In a Durable Object | Its stub |
 | `/dynamic` | In a Worker loaded at run time from source text (a Dynamic Worker) | Its `Policy` entry point |
+| `/url?at=<URL>` | Served at a URL (here by the policy Worker's `fetch`) | The URL |
 
-The Rust side is the same line for all four:
-`yoagent_workers::plugin::connect(plugin)`.
+The Rust side is the same line for the first four,
+`yoagent_workers::plugin::connect(plugin)`, and
+`Plugin::connect_http(url)` for the last.
 
 The model is scripted (it asks for `delete_note`, then `list_notes`), so the
 example needs no key and no account. Each route answers:
@@ -43,10 +45,13 @@ npm run check
 ```
 
 `check.mjs` starts both Workers, calls each route and compares the answer.
-It also calls `/none`, which hands the agent something that is no plugin:
-the agent refuses to start rather than run without its policy.
+For `/url` it sends what the agent's Worker fetches to the policy Worker,
+so the plugin's URL needs no network. It also calls `/none`, which hands
+the agent something that is no plugin: the agent refuses to start rather
+than run without its policy.
 
-Run this way on 2026-12-27 (Miniflare 4.20260730.0): all five pass.
+Run this way on 2026-12-27 (Miniflare 4.20260730.0): all six pass. CI runs
+it too.
 
 ## Deploying it
 
@@ -67,7 +72,9 @@ npx wrangler deploy -c wrangler.agent.jsonc
 
 Deployed this way on 2026-12-27 (wrangler 4.177, about 650 KiB compressed):
 `/local`, `/service`, `/durable` and `/dynamic` each answered as above and
-`/none` was refused, then both Workers were deleted. The agent's Worker is
+`/none` was refused, then both Workers were deleted. (`/url` was added
+afterwards and has not been run deployed; the policy Worker is not public
+as configured, `workers_dev: false`.) The agent's Worker is
 public at its `workers.dev` address and checks no credentials: delete it
 when done (`npx wrangler delete -c …`).
 
@@ -86,3 +93,9 @@ when done (`npx wrangler delete -c …`).
   facet gives it state.
 - **Durable Object:** a plugin that keeps state: its own tools per run,
   long tool calls the agent may cancel, counters across runs.
+- **A URL:** a plugin that runs somewhere else altogether (another
+  provider, a server, another language). It needs its own credentials
+  (`HttpOptions::header`), since nothing but the URL ties it to the agent.
+  A Worker that serves one keeps a session's state in one isolate; a
+  session it has lost is answered `404`, and the agent then treats the
+  plugin as gone.

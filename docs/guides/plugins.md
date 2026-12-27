@@ -102,7 +102,9 @@ For a URL, `HttpOptions::header` sets the credentials to send. Requests use
 yoagent's own HTTP rules: the root certificates added with
 `yoagent::tls::add_root_certificates` are trusted, redirects are followed
 only within the URL's origin, and a credential a server quotes back is
-replaced with `[redacted]` in errors and logs.
+replaced with `[redacted]` in errors and logs. An agent in a Worker reaches
+a URL the same way, through the runtime's `fetch`, whose certificates and
+redirect rules then apply.
 
 ## When a plugin cannot answer
 
@@ -143,6 +145,8 @@ and output. A plugin that implements it checks itself with the
 
 ```bash
 cargo run --manifest-path integrations/yoagent-plugins/Cargo.toml --example conformance -- ./my-plugin
+# For a plugin served at a URL: the program prints the port it listens on.
+cargo run --manifest-path integrations/yoagent-plugins/Cargo.toml --example conformance -- --http ./my-plugin-server
 ```
 
 The repository holds such a plugin [written in Go][go] with the standard

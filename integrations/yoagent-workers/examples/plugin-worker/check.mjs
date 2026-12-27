@@ -25,6 +25,9 @@ const mf = new Miniflare({
         { type: "Text", path: "pkg/yoagent-plugin.txt", contents: sdk.contents },
       ],
       workerLoaders: { LOADER: {} },
+      // What the agent's Worker fetches goes to the policy Worker, whose
+      // `fetch` serves the plugin: `/url` below reaches it that way.
+      outboundService: "policy",
       serviceBindings: { POLICY: { name: "policy", entrypoint: "Policy" } },
       durableObjects: { STATEFUL: { className: "StatefulPolicy", scriptName: "policy" } },
     },
@@ -46,7 +49,7 @@ const expected = {
   ],
 };
 try {
-  for (const route of ["/local", "/service", "/durable", "/dynamic"]) {
+  for (const route of ["/local", "/service", "/durable", "/dynamic", "/url?at=http://policy.example/plugin"]) {
     const response = await mf.dispatchFetch(`http://agent${route}`);
     const body = await response.json();
     assert.deepEqual(body, expected, `${route}: ${JSON.stringify(body)}`);

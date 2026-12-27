@@ -187,13 +187,14 @@ specified in [`PROTOCOL.md`](PROTOCOL.md):
   standard input and output.
 - **A URL** (`Plugin::connect_http`, feature `http`): every message is a
   `POST`; the reply is the response, or the last line of a streamed one
-  when the plugin calls the host while it answers.
+  when the plugin calls the host while it answers. On wasm32 (a Worker) it
+  needs no feature: the runtime's `fetch` carries the requests.
 - **A JavaScript object** in a Cloudflare Worker, through
   [`yoagent-workers`](../yoagent-workers).
 
 Anything else that implements `Carrier` works with `Plugin::connect`.
-Without the default features the crate has no carrier of its own and
-builds for wasm32.
+Without the default features the crate builds for wasm32, where the URL
+carrier is the one it has of its own.
 
 ### A plugin at a URL
 
@@ -214,6 +215,10 @@ fails (an error status, a body that is not the reply) fails that hook, by
 the rules below; the plugin is not considered gone, except when a server
 that named a session no longer knows it. `plugin.close(grace)` tells such
 a server the session is over.
+
+In a Worker the same call uses the runtime's `fetch`, which has its own
+certificates and follows redirects by its own rules: there a redirect to
+another host takes the headers along, so give a URL that does not redirect.
 
 The server side is in both SDKs: `httpPlugin(definition)` is a web
 `fetch` handler (a Worker, Deno, Bun), `serveHttp` in
@@ -240,11 +245,11 @@ with the standard library alone:
 
 ```bash
 cargo run --example conformance -- node conformance/plugins/conformance.mjs
+# A plugin served at a URL: the program prints the port it listens on.
+cargo run --example conformance -- --http node conformance/plugins/conformance.mjs --http
 ```
 
 ## Not yet
 
 - Progress from a running tool, and restarting a plugin that exited.
 - `die_with_parent` and Windows process groups for a plugin process.
-- The conformance suite runs over the process carrier only. The HTTP
-  servers of both SDKs are tested end to end in `tests/http_test.rs`.

@@ -36,6 +36,10 @@
 //!
 //! Like every binding, an object from `env` belongs to one request: connect
 //! inside the handler.
+//!
+//! A plugin at a URL needs none of this: [`Plugin::connect_http`] (the
+//! protocol's "HTTP" carrier) works in a Worker as it does natively, with
+//! the runtime's `fetch` carrying the requests.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,8 +53,8 @@ use wasm_bindgen_futures::{future_to_promise, JsFuture};
 use yoagent_plugins::{Carrier, CarrierError, FromPlugin};
 
 pub use yoagent_plugins::{
-    Hook, HostCall, HostError, HostFunction, Plugin, PluginError, PluginInfo, PluginOptions,
-    ToolInfo,
+    Hook, HostCall, HostError, HostFunction, HttpOptions, Plugin, PluginError, PluginInfo,
+    PluginOptions, ToolInfo,
 };
 
 use crate::ai::describe;

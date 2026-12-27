@@ -152,10 +152,15 @@ cancel may name), so it must be the same object for every message. A
 Durable Object is. A service binding's entry point is started anew for each
 call: use it for a policy that judges each request on its own.
 
-[`examples/plugin-worker`](examples/plugin-worker/) runs all three (same
-Worker, service binding, Durable Object) on the local Workers runtime. The
-tests run under Node, with objects written inline and with the SDK file
-itself. Not tried: a deployed Worker, and a Worker loaded at run time.
+A plugin served at a URL needs no object: `Plugin::connect_http(url)`
+(re-exported here with `HttpOptions`) works in a Worker, with the runtime's
+`fetch` carrying the requests.
+
+[`examples/plugin-worker`](examples/plugin-worker/) runs five ways (same
+Worker, service binding, Durable Object, a Worker loaded at run time, a
+URL) on the local Workers runtime, in CI too. The tests run under Node,
+with objects written inline and with the SDK file itself. All but the URL
+were also run once deployed to Cloudflare.
 
 ## Example
 

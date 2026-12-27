@@ -5,18 +5,23 @@
 //! requests and notifications. The client is yoagent's
 //! ([`yoagent::http::client`]): the certificates the host added are
 //! trusted, and a redirect is followed only within the URL's origin.
+//!
+//! On wasm32 the host's `fetch` carries the requests: it does TLS and
+//! follows redirects by its own rules.
 
-use std::hash::{BuildHasher, Hasher};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use futures_util::{Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use yoagent::http::reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
 use yoagent::http::reqwest::{self, StatusCode};
 use yoagent::http::Secrets;
+use yoagent::rt::timeout;
 
 use crate::carrier::{Carrier, CarrierError, FromPlugin};
 use crate::plugin::{Plugin, PluginError, PluginOptions};
@@ -132,6 +137,7 @@ pub(crate) struct HttpCarrier {
     closed: Mutex<Option<String>>,
     /// The runtime this carrier was started in: a request may be dropped,
     /// and its `cancel` sent, from anywhere.
+    #[cfg(not(target_arch = "wasm32"))]
     runtime: tokio::runtime::Handle,
     me: Weak<Self>,
 }
@@ -145,11 +151,20 @@ impl Drop for HttpCarrier {
 /// Where a host's request ids start: a random number, since one URL may
 /// serve several hosts and `cancel` names a request by its id alone. Forty
 /// bits, so ids stay whole numbers in every JSON reader.
+#[cfg(not(target_arch = "wasm32"))]
 fn first_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new()
         .build_hasher()
         .finish()
         >> 24
+}
+
+/// As above. The standard library has no source of randomness on wasm32;
+/// the host has.
+#[cfg(target_arch = "wasm32")]
+fn first_id() -> u64 {
+    (js_sys::Math::random() * (1u64 << 40) as f64) as u64
 }
 
 /// The reply in `message`, as a request's outcome. An error's text may be
@@ -168,7 +183,8 @@ fn outcome(message: &Value, secrets: &Secrets) -> Result<Value, CarrierError> {
 }
 
 impl HttpCarrier {
-    /// Must be called inside a Tokio runtime: events are posted from a task.
+    /// Natively, must be called inside a Tokio runtime: events are posted
+    /// from a task.
     pub(crate) fn start(url: &str, options: HttpOptions) -> Result<Arc<Self>, PluginError> {
         // The URL may hold a key: errors about it never quote it.
         let parsed = reqwest::Url::parse(url)
@@ -203,11 +219,25 @@ impl HttpCarrier {
             open_host_calls: Arc::new(AtomicUsize::new(0)),
             all_host_calls: CancellationToken::new(),
             closed: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
             runtime: tokio::runtime::Handle::current(),
             me: me.clone(),
         });
-        tokio::spawn(Self::post_events(Arc::downgrade(&carrier), queue));
+        carrier.spawn(Self::post_events(Arc::downgrade(&carrier), queue));
         Ok(carrier)
+    }
+
+    /// Run `task` on its own: in the runtime the carrier was started in.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.runtime.spawn(task);
+    }
+
+    /// Run `task` on its own: on the host's executor.
+    #[cfg(target_arch = "wasm32")]
+    fn spawn(&self, task: impl Future<Output = ()> + 'static) {
+        // The task goes on when its handle is dropped.
+        drop(yoagent::rt::spawn(task));
     }
 
     /// A `POST` of `message`, with the host's headers and the session.
@@ -226,6 +256,7 @@ impl HttpCarrier {
 
     /// Why sending failed, naming the origin and nothing else of the URL.
     fn failure(&self, error: reqwest::Error) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(refused) = yoagent::http::refused_redirect(&error) {
             return refused;
         }
@@ -243,12 +274,11 @@ impl HttpCarrier {
     /// Deliver a message nothing waits for, on a task of its own.
     fn post_aside(self: &Arc<Self>, message: Value, what: &'static str) {
         let carrier = self.clone();
-        self.runtime
-            .spawn(async move { carrier.deliver(&message, what).await });
+        self.spawn(async move { carrier.deliver(&message, what).await });
     }
 
     async fn deliver(&self, message: &Value, what: &'static str) {
-        let why = match tokio::time::timeout(SIDE_POST_LIMIT, self.post(message).send()).await {
+        let why = match timeout(SIDE_POST_LIMIT, self.post(message).send()).await {
             Ok(Ok(response)) if response.status().is_success() => return,
             Ok(Ok(response)) => format!("it answered HTTP {}", response.status()),
             Ok(Err(e)) => self.failure(e),
@@ -293,19 +323,26 @@ impl HttpCarrier {
         calls: &CancellationToken,
     ) -> Result<Value, CarrierError> {
         let failed = |why: String| CarrierError::Failed(why);
-        let mut response = self
+        let response = self
             .post(message)
             .send()
             .await
             .map_err(|e| failed(self.failure(e)))?;
         let status = response.status();
+        let session = response.headers().get(SESSION).cloned();
+        let kind = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|kind| kind.to_str().ok())
+            .map(|kind| kind.trim_start().to_ascii_lowercase());
+        let mut body = std::pin::pin!(response.bytes_stream());
         if status == StatusCode::NOT_FOUND && self.session.lock().unwrap().is_some() {
             let why = "it no longer knows this session (HTTP 404)";
             self.gone(why);
             return Err(CarrierError::Closed(why.into()));
         }
         if !status.is_success() {
-            let (body, _) = self.read(&mut response, 4096).await;
+            let (body, _) = self.read(&mut body, 4096).await;
             let said: String = self
                 .secrets
                 .redact(String::from_utf8_lossy(&body).trim())
@@ -320,9 +357,8 @@ impl HttpCarrier {
             return Err(failed(format!("HTTP {status} from {}{said}", self.origin)));
         }
         if method == "initialize" {
-            if let Some(session) = response.headers().get(SESSION) {
+            if let Some(mut session) = session {
                 if session.to_str().is_ok() && session.len() <= MAX_SESSION_CHARS {
-                    let mut session = session.clone();
                     session.set_sensitive(true);
                     *self.session.lock().unwrap() = Some(session);
                 } else {
@@ -330,23 +366,12 @@ impl HttpCarrier {
                 }
             }
         }
-        let streamed = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|kind| kind.to_str().ok())
-            .is_some_and(|kind| {
-                kind.trim_start()
-                    .to_ascii_lowercase()
-                    .starts_with("application/x-ndjson")
-            });
+        let streamed = kind
+            .as_deref()
+            .is_some_and(|kind| kind.starts_with("application/x-ndjson"));
         if !streamed {
-            let kind = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|kind| kind.to_str().ok())
-                .unwrap_or("no content type")
-                .to_string();
-            let (body, problem) = self.read(&mut response, MAX_MESSAGE_BYTES).await;
+            let kind = kind.unwrap_or_else(|| "no content type".to_string());
+            let (body, problem) = self.read(&mut body, MAX_MESSAGE_BYTES).await;
             if let Some(problem) = problem {
                 return Err(failed(problem));
             }
@@ -366,13 +391,16 @@ impl HttpCarrier {
         // looked at before are searched for its end.
         let mut pending: Vec<u8> = Vec::new();
         loop {
-            let chunk = response
-                .chunk()
+            let chunk = body
+                .next()
                 .await
+                .transpose()
                 .map_err(|e| failed(self.failure(e)))?;
             let ended = chunk.is_none();
             let searched = pending.len();
-            pending.extend_from_slice(&chunk.unwrap_or_default());
+            if let Some(chunk) = chunk {
+                pending.extend_from_slice(&chunk);
+            }
             let mut start = 0;
             while let Some(found) = pending[start.max(searched)..]
                 .iter()
@@ -401,25 +429,26 @@ impl HttpCarrier {
 
     /// The response's body, up to `limit` bytes, and why that is not all
     /// of it when it is not.
-    async fn read(
+    async fn read<B: AsRef<[u8]>>(
         &self,
-        response: &mut reqwest::Response,
+        response: &mut (impl Stream<Item = Result<B, reqwest::Error>> + Unpin),
         limit: usize,
     ) -> (Vec<u8>, Option<String>) {
         let mut body = Vec::new();
         loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
+            match response.next().await {
+                Some(Ok(chunk)) => {
+                    let chunk = chunk.as_ref();
                     let room = limit - body.len();
                     if chunk.len() > room {
                         body.extend_from_slice(&chunk[..room]);
                         let problem = format!("the response is longer than {limit} bytes");
                         return (body, Some(problem));
                     }
-                    body.extend_from_slice(&chunk);
+                    body.extend_from_slice(chunk);
                 }
-                Ok(None) => return (body, None),
-                Err(e) => return (body, Some(self.failure(e))),
+                None => return (body, None),
+                Some(Err(e)) => return (body, Some(self.failure(e))),
             }
         }
     }
@@ -518,7 +547,7 @@ impl HttpCarrier {
             return;
         }
         let open = Open(self.open_host_calls.clone());
-        self.runtime.spawn(async move {
+        self.spawn(async move {
             let _open = open;
             let outcome = tokio::select! {
                 biased;
@@ -551,7 +580,8 @@ impl Drop for GiveUp<'_> {
     }
 }
 
-#[async_trait::async_trait]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl Carrier for HttpCarrier {
     async fn request(&self, method: &str, params: Value) -> Result<Value, CarrierError> {
         if let Some(why) = self.closed.lock().unwrap().clone() {
@@ -626,7 +656,7 @@ impl Carrier for HttpCarrier {
                 .headers(self.headers.clone())
                 .header(SESSION, session)
                 .send();
-            match tokio::time::timeout(grace.min(SIDE_POST_LIMIT), end).await {
+            match timeout(grace.min(SIDE_POST_LIMIT), end).await {
                 Ok(Err(e)) => tracing::debug!("ending a plugin's session: {}", self.failure(e)),
                 Err(_) => {
                     tracing::debug!(origin = %self.origin, "ending a plugin's session took too long")
@@ -648,8 +678,13 @@ impl Plugin {
     /// follows a redirect only within `url`'s origin. Errors and logs name
     /// the origin only; the rest of the URL may be a key. Nothing is ended
     /// when the plugin is dropped; [`close`](Self::close) tells a server
-    /// that named a session that it is over. Must be called inside a Tokio
-    /// runtime.
+    /// that named a session that it is over. Natively, must be called
+    /// inside a Tokio runtime.
+    ///
+    /// On wasm32 (a Worker) the host's `fetch` carries the requests, with
+    /// its own certificates and its own redirect rules: there a redirect to
+    /// another host takes the headers along, so give a URL that does not
+    /// redirect.
     ///
     /// A request waits as long as its hook's time limit allows and no
     /// longer; a hook given no limit waits for a server that accepted the
