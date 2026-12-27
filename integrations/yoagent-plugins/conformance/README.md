@@ -45,10 +45,11 @@ the carrier asks of a server:
   with a `2xx`.
 - A session the server names in its answer to `initialize` is sent back
   with every later message, and ended with `DELETE` after the case.
-- A request the case cancels gets its `cancel` 250 ms after it was sent
-  (each message has a connection of its own, so a `cancel` could otherwise
-  arrive first), and then has its connection closed, as a host does. The
-  plugin may notice either.
+- Before it sends a `cancel` that names an open request, the runner waits
+  250 ms (each message has a connection of its own, so the `cancel` could
+  otherwise arrive first); then it closes that request's connection, as a
+  host does. The plugin may notice either, and may end that response any
+  way it likes.
 
 ## The conformance plugin
 

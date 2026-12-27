@@ -145,6 +145,50 @@ async fn a_server_that_breaks_the_carriers_rules_is_reported() {
     }
 }
 
+/// A request the host gave up on may be ended any way the server likes:
+/// with an error status here, which is not a fault.
+#[tokio::test]
+async fn a_cancelled_request_may_end_without_its_reply() {
+    if !common::have("node") {
+        return;
+    }
+    let script = r#"
+        const waiting = new Map();
+        const server = require("http").createServer((request, response) => {
+            let body = "";
+            request.on("data", (chunk) => (body += chunk));
+            request.on("end", () => {
+                const m = JSON.parse(body);
+                const reply = (result) => response.writeHead(200, {"content-type": "application/json"}).end(JSON.stringify({jsonrpc: "2.0", id: m.id, result}));
+                if (m.method === "initialize") return reply({protocol: 1, name: "ends", hooks: ["input"]});
+                if (m.method === "cancel") {
+                    waiting.get(m.params.id)?.writeHead(499).end();
+                    return setTimeout(() => response.writeHead(202).end(), 100);
+                }
+                if (m.method === "tool/call") return waiting.set(m.id, response);
+                reply({decision: "pass"});
+            });
+        });
+        server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+    "#;
+    let cases = r#"{"initialize": {"protocol": 1, "host": {"name": "t"}}, "cases": [
+        {"name": "given up", "steps": [
+            {"send": {"id": 1, "method": "tool/call", "params": {"run_id": "r", "call": {"id": "c", "name": "wait", "arguments": {}}}}},
+            {"send": {"method": "cancel", "params": {"id": 1}}},
+            {"send": {"id": 2, "method": "input", "params": {"run_id": "r", "text": "hi"}}},
+            {"expect": {"id": 2, "result": {"decision": "pass"}}}
+        ]}
+    ]}"#;
+    let report = conformance::run_http(cases, &[], || {
+        let mut command = tokio::process::Command::new("node");
+        command.args(["-e", script]);
+        command
+    })
+    .await
+    .expect("the suite is readable");
+    assert!(report.passed(), "{report}");
+}
+
 /// A plugin written in Go against `PROTOCOL.md` alone, with no SDK,
 /// conforms: the specification is enough to write one.
 #[tokio::test]

@@ -196,6 +196,9 @@ struct Http {
     open: Vec<(Value, JoinHandle<()>)>,
     /// Ids of the requests whose reply has been read.
     replied: Arc<Mutex<Vec<Value>>>,
+    /// Ids of the requests the case gave up on. A server may end such a
+    /// response any way it likes: what is wrong with it is not reported.
+    given_up: Arc<Mutex<Vec<Value>>>,
 }
 
 struct Session {
@@ -257,8 +260,9 @@ impl Session {
                 // Each message has a connection of its own, so a `cancel`
                 // can overtake the request it names. A host gives up some
                 // time after it asked; so does the runner.
-                if cancels.as_ref().is_some_and(|id| http.is_open(id)) {
+                if let Some(id) = cancels.as_ref().filter(|id| http.is_open(id)) {
                     tokio::time::sleep(GIVE_UP_AFTER).await;
+                    http.given_up.lock().unwrap().push(id.clone());
                 }
                 http.post(message).await?;
                 // A host that gives up also closes the request's connection.
@@ -408,6 +412,7 @@ impl Http {
         let reader = Reader {
             id: id.clone(),
             replied: self.replied.clone(),
+            given_up: self.given_up.clone(),
             to: self.from_responses.clone(),
         };
         let task = if method == "initialize" {
@@ -435,7 +440,9 @@ impl Http {
                             reader.id,
                             e.without_url()
                         );
-                        let _ = reader.to.send(Err(why));
+                        if !reader.given_up.lock().unwrap().contains(&reader.id) {
+                            let _ = reader.to.send(Err(why));
+                        }
                     }
                 }
             })
@@ -464,12 +471,16 @@ impl Http {
 struct Reader {
     id: Value,
     replied: Arc<Mutex<Vec<Value>>>,
+    given_up: Arc<Mutex<Vec<Value>>>,
     to: mpsc::UnboundedSender<Received>,
 }
 
 impl Reader {
     async fn read(self, response: reqwest::Response) {
         if let Err(why) = self.messages(response).await {
+            if self.given_up.lock().unwrap().contains(&self.id) {
+                return;
+            }
             let _ = self
                 .to
                 .send(Err(format!("the response to request {}: {why}", self.id)));
@@ -604,6 +615,7 @@ async fn run_case(
             from_responses,
             open: Vec::new(),
             replied: Arc::default(),
+            given_up: Arc::default(),
         });
         (child, wire)
     } else {
