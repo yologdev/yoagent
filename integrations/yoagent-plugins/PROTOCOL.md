@@ -400,8 +400,47 @@ send(message, host?) -> reply, or a promise of it
 
 ### HTTP
 
-Not specified yet. It will be added to this document with the code that
-implements it, without changing anything above.
+The plugin is a URL. Every message the host sends is a `POST` to it, whose
+body is the message as one JSON object (with `"jsonrpc": "2.0"`, as on
+stdio) and whose `Content-Type` is `application/json`.
+
+- **A request** is answered `200` (a host takes any `2xx`) in one of two forms, told apart by the
+  response's `Content-Type`:
+  - `application/json`: the body is the reply, with the request's `id`.
+  - `application/x-ndjson`: the body is a stream of messages, one JSON
+    object per line (lines as on stdio), sent as they happen: the plugin's
+    own requests ([host calls](#host-functions)) and notifications (`log`),
+    then the reply, after which the body ends. A plugin answers this way
+    when it calls the host while answering.
+
+  Any other status, a body that ends without the reply, or a reply with
+  another `id` is a failed request. The plugin may still be there.
+- **A notification** (`cancel`, `event`) is a `POST` too. Any `2xx` takes
+  it (`202` by custom); the body is ignored, and so is a failure. The host
+  sends a connection's `event`s one after another, in order.
+- **The reply to a plugin's request** is one more `POST`, whose body is the
+  reply (`id` with `result` or `error`, no `method`). Any `2xx` takes it.
+  A plugin's request ids are strings, unique among the calls it has open.
+- **Giving up.** The host sends `cancel` and closes the request's
+  connection. A plugin may notice either.
+- **Sessions.** A plugin keeps things between messages: a run's own tools,
+  the requests a `cancel` may name, its open host calls. A server that
+  must find them again answers `initialize` with the header
+  `Yoagent-Plugin-Session: <id>` (visible ASCII, at most 256 characters).
+  The host then sends that header with every later message of the
+  connection. A plugin that no longer knows a session answers `404`, and
+  the host treats the plugin as gone. When it is done, the host sends
+  `DELETE` with the header; the answer is ignored. A server that sets no
+  header gets none, and serves every host with what it has.
+- **Ids.** As for an [object](#object): one URL may serve several hosts,
+  so a host's request ids are integers from one sequence with a random
+  start.
+- **Credentials** are the host's configuration, sent as headers it was
+  given. They are not part of a message. A host SHOULD follow a redirect
+  only within the URL's origin, so they do not travel to another host.
+- **Limits.** The time limits are the host's, per hook, as on every
+  carrier. A host MAY refuse a reply or a line larger than it is willing
+  to hold.
 
 ## Versions
 

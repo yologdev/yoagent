@@ -53,13 +53,18 @@ mod reload;
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "process")))]
 pub mod conformance;
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+mod http;
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 mod process;
 
 pub use carrier::{Carrier, CarrierError, FromPlugin};
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+#[cfg_attr(docsrs, doc(cfg(feature = "http")))]
+pub use http::HttpOptions;
 pub use plugin::{
-    Hook, HostCall, HostError, HostFunction, Plugin, PluginError, PluginInfo, PluginOptions,
-    ToolInfo, PLUGIN_LOG_TARGET, PROTOCOL,
+    Hook, HookTiming, HostCall, HostError, HostFunction, Plugin, PluginError, PluginInfo,
+    PluginOptions, ToolInfo, PLUGIN_LOG_TARGET, PROTOCOL,
 };
 #[cfg(all(feature = "process", not(target_arch = "wasm32")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "process")))]

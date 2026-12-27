@@ -158,4 +158,8 @@ def event(params):
     count("events")
 
 
-plugin.run()
+# `--http`: served at a URL (the port is printed), else a child process.
+if "--http" in sys.argv:
+    plugin.serve_http(port=0, on_ready=lambda port: print(port, flush=True))
+else:
+    plugin.run()

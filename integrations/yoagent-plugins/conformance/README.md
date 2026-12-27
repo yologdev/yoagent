@@ -5,7 +5,8 @@ This folder checks that a plugin SDK speaks the protocol in
 
 - `cases.json`: messages to send to a plugin and the replies to expect.
 - `plugins/`: the conformance plugin written with this repository's Node
-  and Python SDKs.
+  and Python SDKs, and once more in Go (`plugins/go`) against the
+  specification alone, with no SDK.
 
 To check an SDK, write the **conformance plugin** below with it and run the
 suite against it:
@@ -13,6 +14,7 @@ suite against it:
 ```bash
 cargo run --example conformance -- node conformance/plugins/conformance.mjs
 cargo run --example conformance -- python3 conformance/plugins/conformance.py
+(cd conformance/plugins/go && go build -o /tmp/conformance-go .) && cargo run --example conformance -- /tmp/conformance-go
 ```
 
 A plugin that handles one request at a time adds `--lacks concurrent`,

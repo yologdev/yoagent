@@ -30,6 +30,50 @@ async fn the_python_sdk_conforms() {
     check("python3").await;
 }
 
+/// A plugin written in Go against `PROTOCOL.md` alone, with no SDK,
+/// conforms: the specification is enough to write one.
+#[tokio::test]
+async fn a_go_plugin_written_from_the_specification_conforms() {
+    let found = std::process::Command::new("go")
+        .arg("version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !found {
+        assert!(
+            std::env::var_os("YOAGENT_PLUGINS_REQUIRE_RUNTIMES").is_none(),
+            "go is required (YOAGENT_PLUGINS_REQUIRE_RUNTIMES is set) but was not found"
+        );
+        eprintln!("SKIPPED: go is not installed");
+        return;
+    }
+    let binary = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("conformance-go");
+    let built = std::process::Command::new("go")
+        .args(["build", "-o"])
+        .arg(&binary)
+        .arg(".")
+        .current_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/conformance/plugins/go"
+        ))
+        .output()
+        .expect("go runs");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let report = conformance::run(conformance::CASES, &[], || {
+        tokio::process::Command::new(&binary)
+    })
+    .await
+    .expect("the suite is readable");
+    assert!(report.passed(), "go:\n{report}");
+    assert!(
+        report.cases.iter().all(|case| !case.skipped),
+        "go: nothing may be skipped\n{report}"
+    );
+}
+
 /// The runner reports a plugin that does not conform: it is not a rubber
 /// stamp.
 #[tokio::test]

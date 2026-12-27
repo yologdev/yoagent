@@ -1,0 +1,22 @@
+{
+  "name": "yoagent-plugin",
+  "version": "0.1.0",
+  "description": "Write a yoagent plugin in JavaScript: hooks and tools that run outside the agent, as a process, at a URL, or as an object in a Worker",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yologdev/yoagent.git",
+    "directory": "integrations/yoagent-plugins/sdk/node"
+  },
+  "homepage": "https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins",
+  "keywords": ["yoagent", "agent", "llm", "plugin"],
+  "type": "module",
+  "exports": {
+    ".": { "types": "./yoagent-plugin.d.mts", "default": "./yoagent-plugin.mjs" },
+    "./serve-http": { "types": "./serve-http.d.mts", "default": "./serve-http.mjs" }
+  },
+  "types": "./yoagent-plugin.d.mts",
+  "files": ["yoagent-plugin.mjs", "yoagent-plugin.d.mts", "serve-http.mjs", "serve-http.d.mts", "README.md", "LICENSE"],
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test" }
+}

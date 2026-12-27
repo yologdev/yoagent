@@ -18,11 +18,17 @@ publish = false
 rust-version = "1.86"
 
 [features]
-default = ["process"]
+default = ["process", "http"]
 # The child-process carrier (`Plugin::spawn`) and the conformance runner.
 # Without it the crate is the protocol and the plugin client only, which
 # build for wasm32.
-process = ["tokio/process", "tokio/io-util", "tokio/rt", "tokio/time", "dep:libc"]
+# It turns on yoagent's `native` feature, for the process-group rules it
+# shares with yoagent's own MCP transport (`yoagent::process_group`).
+process = ["tokio/process", "tokio/io-util", "tokio/rt", "tokio/time", "yoagent/native"]
+# The HTTP carrier (`Plugin::connect_http`): a plugin at a URL. It turns on
+# yoagent's `native` feature, for TLS and the HTTP client yoagent builds
+# (`yoagent::http`).
+http = ["tokio/rt", "tokio/time", "yoagent/native"]
 
 [dependencies]
 # yoagent's types are in this crate's API: a yoagent minor bump is a minor
@@ -38,10 +44,6 @@ tokio = { version = "1.40", default-features = false, features = ["sync", "macro
 tokio-util = "0.7"
 tracing = "0.1"
 
-# Signalling a plugin's process group (`PluginOptions::own_process_group`).
-[target.'cfg(unix)'.dependencies]
-libc = { version = "0.2", optional = true }
-
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 yoagent = { path = "../..", version = "0.28.0" }
@@ -53,6 +55,10 @@ required-features = ["process"]
 [[test]]
 name = "process_test"
 required-features = ["process"]
+
+[[test]]
+name = "http_test"
+required-features = ["http", "process"]
 
 [[test]]
 name = "conformance_test"

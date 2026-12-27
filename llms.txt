@@ -35,6 +35,7 @@ Book: https://yologdev.github.io/yoagent/ · API: https://docs.rs/yoagent · Sou
 - [Testing your agent](docs/guides/testing.md): MockProvider
 - [MCP](docs/guides/mcp.md) · [OpenAPI](docs/guides/openapi.md)
 - [WebAssembly and Cloudflare Workers](docs/guides/wasm-workers.md)
+- [Plugins in other languages](docs/guides/plugins.md): hooks and tools in a process, at a URL or in a Worker
 
 ## Reference
 
@@ -52,6 +53,7 @@ Book: https://yologdev.github.io/yoagent/ · API: https://docs.rs/yoagent · Sou
 - [yoagent-rutis](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis): plugins at runtime (Rust, TypeScript on Node or Bun, Python, Go); pi extensions and DeepSeek Harness plugins unchanged
 - [Plugin compatibility](docs/evals/plugin-compatibility.md): measured, top 20 per ecosystem
 - [yoagent-workers](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-workers): Cloudflare Workers bindings
+- [yoagent-plugins](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins): extensions outside the agent, in any language (a process, a URL, a Worker object), over a small protocol; not published yet
 
 ## Optional
 

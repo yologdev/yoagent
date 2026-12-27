@@ -726,19 +726,16 @@ fn kill_group(group: &std::sync::Mutex<Option<u32>>, child: &mut Child, command:
         return;
     };
     #[cfg(unix)]
-    if let (Ok(pgid), Some(_)) = (libc::pid_t::try_from(group), leader_state(pid)) {
-        // SAFETY: `killpg` takes two integers and touches no memory of
-        // ours. The leader is ours and uncollected (just asked, under the
-        // lock): the id is still its group's.
-        if unsafe { libc::killpg(pgid, libc::SIGKILL) } == -1 {
-            let e = std::io::Error::last_os_error();
-            // ESRCH: the group is already gone.
-            if e.raw_os_error() != Some(libc::ESRCH) {
-                debug!("MCP server '{command}': killing its process group: {e}");
-            }
+    {
+        // The group's id is its leader's process id.
+        debug_assert_eq!(group, pid);
+        match crate::process_group::kill(group) {
+            Ok(true) => {}
+            Ok(false) => debug!(
+                "MCP server '{command}': its command is no longer ours to signal; its process group is left alone"
+            ),
+            Err(e) => debug!("MCP server '{command}': killing its process group: {e}"),
         }
-    } else {
-        debug!("MCP server '{command}': its command is no longer ours to signal; its process group is left alone");
     }
     #[cfg(not(unix))]
     let _ = (group, pid);
@@ -772,22 +769,7 @@ fn exited_already(group: &std::sync::Mutex<Option<u32>>, child: &mut Child) -> b
 /// SIGCHLD).
 #[cfg(all(feature = "native", unix))]
 fn leader_state(pid: u32) -> Option<bool> {
-    let pid = libc::id_t::try_from(pid).ok()?;
-    // SAFETY: `info` is a zeroed `siginfo_t` we own, written by `waitid`
-    // only; `WNOWAIT` leaves a zombie for its owner to collect, `WNOHANG`
-    // never blocks. `si_signo` stays 0 while the child runs (the struct
-    // was zeroed; some systems do not fill it then) and is SIGCHLD once
-    // it has exited.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let ok = libc::waitid(
-            libc::P_PID,
-            pid,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        ) == 0;
-        ok.then_some(info.si_signo == libc::SIGCHLD)
-    }
+    crate::process_group::leader(pid).map(|leader| leader == crate::process_group::Leader::Exited)
 }
 
 /// With an own process group still to kill: where the leader stands, its

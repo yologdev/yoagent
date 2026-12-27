@@ -75,56 +75,29 @@ impl StderrTail {
     }
 }
 
-/// The leader `pid` as `waitid` sees it without collecting it (`WNOWAIT`):
-/// `Some(true)` exited (a zombie, its pid still held), `Some(false)`
-/// running, `None` not ours (collected, or reaped unseen under an ignored
-/// SIGCHLD).
-#[cfg(unix)]
-fn leader_state(pid: u32) -> Option<bool> {
-    let pid = libc::id_t::try_from(pid).ok()?;
-    // SAFETY: `info` is a zeroed `siginfo_t` we own, written by `waitid`
-    // only; `WNOWAIT` leaves a zombie for its owner to collect, `WNOHANG`
-    // never blocks. `si_signo` stays 0 while the child runs (the struct
-    // was zeroed; some systems do not fill it then) and is SIGCHLD once
-    // it has exited.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let ok = libc::waitid(
-            libc::P_PID,
-            pid,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        ) == 0;
-        ok.then_some(info.si_signo == libc::SIGCHLD)
-    }
-}
-
 /// Kill the process group `group` names (taken, so once), while its leader
 /// `child` is still ours: running, or exited and not yet collected. Only
 /// then is the id still that group's; a collected leader's id may belong to
-/// someone else by now, and the group is left alone.
+/// someone else by now, and the group is left alone. The rules are
+/// yoagent's own ([`yoagent::process_group`]).
 fn kill_group(group: &Mutex<Option<u32>>, child: &mut tokio::process::Child) {
     let Some(group) = group.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return;
     };
     #[cfg(unix)]
     {
-        let ours = child.id().and_then(leader_state).is_some();
-        let Some(pgid) = libc::pid_t::try_from(group).ok().filter(|_| ours) else {
-            tracing::debug!(
-                "a plugin's command is no longer ours to signal; its process group is left alone"
-            );
-            return;
+        // `id()` is `None` once tokio collected the child: its number may
+        // already be another child's.
+        let killed = match child.id() {
+            Some(_) => yoagent::process_group::kill(group),
+            None => Ok(false),
         };
-        // SAFETY: `killpg` takes two integers and touches no memory of
-        // ours. The leader is ours and uncollected (just asked, with the
-        // child locked by the caller): the id is still its group's.
-        if unsafe { libc::killpg(pgid, libc::SIGKILL) } == -1 {
-            let e = std::io::Error::last_os_error();
-            // ESRCH: the group is already gone.
-            if e.raw_os_error() != Some(libc::ESRCH) {
-                tracing::debug!("killing a plugin's process group: {e}");
-            }
+        match killed {
+            Ok(true) => {}
+            Ok(false) => tracing::debug!(
+                "a plugin's command is no longer ours to signal; its process group is left alone"
+            ),
+            Err(e) => tracing::debug!("killing a plugin's process group: {e}"),
         }
     }
     #[cfg(not(unix))]
@@ -369,10 +342,13 @@ impl ProcessCarrier {
         let mut child = self.child.lock().unwrap();
         #[cfg(unix)]
         if self.group.lock().unwrap().is_some() {
-            match child.id().and_then(leader_state) {
-                Some(true) => kill_group(&self.group, &mut child),
-                Some(false) => return None,
-                None => {}
+            use yoagent::process_group::{leader, Leader};
+            match child.id().and_then(leader) {
+                Some(Leader::Exited) => kill_group(&self.group, &mut child),
+                Some(Leader::Running) => return None,
+                // Not ours to look at, or a state this version does not
+                // know: ask `try_wait`.
+                _ => {}
             }
         }
         match child.try_wait() {
