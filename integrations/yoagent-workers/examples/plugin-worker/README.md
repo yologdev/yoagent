@@ -83,10 +83,13 @@ answered as above, three times of three. A first try served the URL from
 the policy Worker's own `fetch`: `initialize` worked, but the policy's host
 call did not: the request that asked ended without its reply, so the agent
 denied the call and stopped the run (the local runtime does not show
-this). The answer to a host call arrives as a request of its own, which a
-plain Worker may handle in another isolate (without the session) or in a
-request context that cannot reach the waiting one; which of the two it
-was, was not isolated. Served from the Durable Object, as
+this). A separate probe Worker, run the same day, showed two causes. A response
+that waits for a promise only another request can settle is ended by the
+runtime (after 0.1 to 0.2 seconds, with status 200 and no further line;
+three of three). And requests are spread over instances: the request
+bringing the answer reached another instance than the waiting one five
+times of five, and six plain requests saw at least four instances. Either
+alone is enough. Served from the Durable Object, as
 the example now does, it works. Right after a deploy, a route answered
 `error code: 1042` for some seconds.
 
