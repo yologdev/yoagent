@@ -15,7 +15,7 @@ agent ([`src/lib.rs`](src/lib.rs)) in five ways, one per route:
 | `/service` | In another Worker | A service binding to its `Policy` entry point |
 | `/durable` | In a Durable Object | Its stub |
 | `/dynamic` | In a Worker loaded at run time from source text (a Dynamic Worker) | Its `Policy` entry point |
-| `/url?at=<URL>` | Served at a URL (here by the policy Worker's `fetch`) | The URL |
+| `/url?at=<URL>` | Served at a URL (here the policy Worker's, answered by its Durable Object) | The URL |
 
 The Rust side is the same line for the first four,
 `yoagent_workers::plugin::connect(plugin)`, and
@@ -72,9 +72,25 @@ npx wrangler deploy -c wrangler.agent.jsonc
 
 Deployed this way on 2026-12-27 (wrangler 4.177, about 650 KiB compressed):
 `/local`, `/service`, `/durable` and `/dynamic` each answered as above and
-`/none` was refused, then both Workers were deleted. (`/url` was added
-afterwards and has not been run deployed; the policy Worker is not public
-as configured, `workers_dev: false`.) The agent's Worker is
+`/none` was refused, then both Workers were deleted.
+
+`/url` was run deployed the same day, with two changes to the configs for
+the run: the policy Worker public (`"workers_dev": true`, so it has a URL)
+and the agent's Worker with the compatibility flag
+`global_fetch_strictly_public` (so a fetch to another Worker of the same
+account goes out as a public request). `/url?at=<the policy Worker's URL>`
+answered as above, three times of three. A first try served the URL from
+the policy Worker's own `fetch`: `initialize` worked, but the policy's host
+call did not: the request that asked ended without its reply, so the agent
+denied the call and stopped the run (the local runtime does not show
+this). The answer to a host call arrives as a request of its own, which a
+plain Worker may handle in another isolate (without the session) or in a
+request context that cannot reach the waiting one; which of the two it
+was, was not isolated. Served from the Durable Object, as
+the example now does, it works. Right after a deploy, a route answered
+`error code: 1042` for some seconds.
+
+The agent's Worker is
 public at its `workers.dev` address and checks no credentials: delete it
 when done (`npx wrangler delete -c …`).
 
@@ -96,6 +112,7 @@ when done (`npx wrangler delete -c …`).
 - **A URL:** a plugin that runs somewhere else altogether (another
   provider, a server, another language). It needs its own credentials
   (`HttpOptions::header`), since nothing but the URL ties it to the agent.
-  A Worker that serves one keeps a session's state in one isolate; a
-  session it has lost is answered `404`, and the agent then treats the
-  plugin as gone.
+  A Worker that serves one does so from a Durable Object (see "Deploying
+  it"); a session the
+  server has lost is answered `404`, and the agent then treats the plugin
+  as gone.

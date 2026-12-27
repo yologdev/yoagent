@@ -20,6 +20,11 @@
 //   import { httpPlugin } from "./yoagent-plugin.mjs";
 //   export default { fetch: httpPlugin({ name: "policy", hooks: { ... } }) };
 //
+// On Cloudflare, serve it from a Durable Object's `fetch` instead: sessions
+// are kept in memory, and the answer to a host call is a request of its
+// own, which a plain Worker does not promise to bring to the instance and
+// the request that wait for it.
+//
 // Hook parameters and answers are the protocol's own JSON (snake_case).
 // In a child process standard output is the protocol's: log with `log(...)`
 // or to standard error, never with console.log. This file uses nothing of

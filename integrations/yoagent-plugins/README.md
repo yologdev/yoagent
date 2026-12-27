@@ -226,6 +226,16 @@ The server side is in both SDKs: `httpPlugin(definition)` is a web
 front of it, and Python has `plugin.serve_http(port=…)`. None of them
 checks credentials: that is for whatever stands in front.
 
+On Cloudflare, serve `httpPlugin` from a Durable Object (its `fetch`
+method), not from a plain Worker's `fetch`. It keeps each session in
+memory, and over HTTP the answer to a host call and a `cancel` arrive as
+requests of their own. A plain Worker does not promise that those reach
+the instance that holds the session, or that they can reach the request
+that waits. Deployed, a hook that called the host from a plain Worker
+ended without its reply, and the host treated the hook as failed (which of
+the two causes it was, was not isolated). A Durable Object is one object
+for every request.
+
 ## SDKs
 
 - JavaScript: [`sdk/node`](sdk/node) (package `yoagent-plugin`, with types).

@@ -1,6 +1,6 @@
 // The plugin, four ways: the same definition as an object in this Worker,
 // behind a service binding, inside a Durable Object, and at this Worker's
-// URL.
+// URL (served by the Durable Object).
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 
 import { createPlugin, httpPlugin } from "./yoagent-plugin.mjs";
@@ -34,18 +34,33 @@ export class Policy extends WorkerEntrypoint {
   }
 }
 
-/** For a Durable Object: one plugin object for every message. */
+/**
+ * For a Durable Object: one plugin object for every message. It also
+ * serves the plugin over HTTP (`fetch`), for the Worker's URL below.
+ */
 export class StatefulPolicy extends DurableObject {
   plugin = noDeletes();
+  http = httpPlugin(definition);
 
   send(message, host) {
     return this.plugin.send(message, host);
   }
+
+  fetch(request) {
+    return this.http(request);
+  }
 }
 
 /**
- * For a URL: the protocol's HTTP carrier. What the plugin keeps between
- * messages lives in this isolate; a plugin that must not lose it belongs
- * in a Durable Object.
+ * For a URL: the protocol's HTTP carrier, handed to the Durable Object.
+ * Over HTTP the answer to a host call, and a `cancel`, arrive as requests
+ * of their own. A plain Worker does not promise to bring them to the
+ * request that waits (each request has its own context, and may be in
+ * another isolate): deployed, that request ended without its reply. A
+ * Durable Object is one object for all of them.
  */
-export default { fetch: httpPlugin(definition) };
+export default {
+  fetch(request, env) {
+    return env.STATEFUL.get(env.STATEFUL.idFromName("url")).fetch(request);
+  },
+};
