@@ -1,6 +1,6 @@
 [package]
 name = "yoagent-plugins"
-version = "0.0.0"
+version = "0.1.0-dev.1"
 edition = "2021"
 resolver = "3"
 description = "Run yoagent extensions outside the agent's process, in any language: one yoagent Extension per plugin, speaking a small request/reply protocol"
@@ -13,8 +13,8 @@ categories = ["asynchronous", "development-tools"]
 authors = ["Yuanhao <yuanhao@yolog.dev>"]
 # Notes for contributors' coding agents, not for users of the crate.
 exclude = ["CLAUDE.md"]
-# Not published yet: the first release follows the hardened process carrier.
-publish = false
+# A development release (-dev): for yobuild's own development release. The
+# first stable release follows the hardened process carrier.
 rust-version = "1.86"
 
 [features]
@@ -37,7 +37,7 @@ http = ["tokio/rt", "tokio/time", "yoagent/native"]
 # yoagent's types are in this crate's API: a yoagent minor bump is a minor
 # bump here. No default features: whether the agent has the native tools is
 # the application's choice, not this crate's.
-yoagent = { path = "../..", version = "0.28.0", default-features = false }
+yoagent = { path = "../..", version = "0.28.5-dev.1", default-features = false }
 async-trait = "0.1"
 # Reading a response as it arrives (the HTTP carrier).
 futures-util = { version = "0.3", default-features = false }
@@ -56,7 +56,7 @@ js-sys = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
-yoagent = { path = "../..", version = "0.28.0" }
+yoagent = { path = "../..", version = "0.28.5-dev.1" }
 
 [[example]]
 name = "conformance"
