@@ -8,9 +8,9 @@ tool call run? Is this input acceptable? Run this tool.
 Plugins come from a separate crate, [`yoagent-plugins`], which turns one
 plugin into one `Extension`. yoagent's core does not depend on it.
 
-> `yoagent-plugins` is not published yet. Until its first release, depend
-> on it from the repository (`git = "https://github.com/yologdev/yoagent"`).
-> The protocol is version 1; the crate's API may still change.
+> `yoagent-plugins` is on crates.io from 0.1.0, which needs yoagent 0.28.5
+> or later. The protocol is version 1; the crate's API may still change
+> before 1.0.
 
 ## When to use one
 

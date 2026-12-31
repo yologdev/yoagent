@@ -4,7 +4,7 @@ Guidance for Claude Code when working in `integrations/yoagent-plugins/`. The re
 
 ## What it is
 
-A yoagent `Extension` whose hooks run outside the agent's process: the loop asks a plugin a question at each hook and waits for the answer. It is to replace `yoagent-rutis` (kept until the last goal; do not migrate that crate to newer rutis meanwhile). Own crate, not a workspace member, `publish = false` until its first release (planned after the process carrier is hardened), `yoagent` by path + version with `default-features = false`.
+A yoagent `Extension` whose hooks run outside the agent's process: the loop asks a plugin a question at each hook and waits for the answer. It is to replace `yoagent-rutis` (kept until the last goal; do not migrate that crate to newer rutis meanwhile). Own crate, not a workspace member, published as `yoagent-plugins` (first release 0.1.0, with yoagent 0.28.5), `yoagent` by path + version with `default-features = false`.
 
 Rules agreed for the design:
 

@@ -113,7 +113,7 @@ Cloudflare Workers bindings (`env.AI` → Clef `AiBackend`; a JavaScript object 
 
 yoagent agents extended at runtime by rutis plugins (Rust, TypeScript, Python, Go), as one `Extension`; the DSH and pi adapters live under its `plugins/`. Published as `yoagent-rutis`. yoagent's core must never depend on rutis. Details: `integrations/yoagent-rutis/CLAUDE.md`.
 
-### Plugins (`integrations/yoagent-plugins/`, separate crate, unreleased)
+### Plugins (`integrations/yoagent-plugins/`, separate crate)
 
 An `Extension` whose hooks run outside the agent's process (a child process; a URL; in a Worker a JavaScript object, through `yoagent-workers`), over a small request/reply protocol (`PROTOCOL.md` there, version 1) with Node and Python SDKs and a conformance suite. It is to replace the rutis bridge. yoagent's core must never depend on it. Details: `integrations/yoagent-plugins/CLAUDE.md`.
 

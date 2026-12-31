@@ -5,7 +5,7 @@ description: Use when building, extending or upgrading an agent on the yoagent R
 
 # yoagent: which feature for which job
 
-Written for **yoagent 0.28.4** (and yoagent-rutis 0.14.0); the recipes
+Written for **yoagent 0.28.5** (and yoagent-rutis 0.14.0); the recipes
 below are compiled by `tests/skill_test.rs`, line for line. Check what you
 build against: `cargo tree -p yoagent` or `Cargo.lock`. If you are on an
 older version, read [What changed](#what-changed) first.
@@ -304,6 +304,17 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
+- **0.28.5** — nothing yoagent does itself changes. Two modules are
+  public for crates that work beside it: `yoagent::http` (`client()`, a
+  `reqwest::Client` built as yoagent builds its own: added root
+  certificates, redirects only within the first origin; `Secrets`, which
+  replaces a connection's configured credentials in text) and
+  `yoagent::process_group` (Unix, `native`: `leader(pid)`, `kill(pid)`
+  for a child that leads its own process group). `reqwest` is re-exported
+  as `yoagent::http::reqwest`. The **yoagent-plugins** crate has its
+  first release, 0.1.0: an `Extension` whose hooks run in another
+  process, at a URL or in a Worker, in any language
+  ([guide](docs/guides/plugins.md)).
 - **0.28.4** — retries and reasoning effort. A gateway's HTTP 502 or
   504 is retried like a network error (a model's own `DEADLINE_EXCEEDED`
   is not). `Agent::with_rate_limit_window(duration)` (opt-in) gives rate

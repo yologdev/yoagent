@@ -4,7 +4,9 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.28.5 (2026-12-31)
+
+Two modules for crates that work beside yoagent, and the first release of `yoagent-plugins` (0.1.0), which needs them. No breaking change, and nothing yoagent does itself changes.
 
 - **`yoagent::http` and `yoagent::process_group`: two of yoagent's own rules, public for crates that work beside it.** A crate that sends HTTP requests or starts processes for an agent (a plugin host) had to copy rules that were private here. `http::client()` builds a `reqwest::Client` the way yoagent builds its own: it trusts the certificates added with `tls::add_root_certificates`, and follows a redirect only within the origin first asked (`http::refused_redirect(&error)` reads a refusal from the request's error). `http::Secrets` (`of_url`, `with_values`, `redact`) replaces a connection's configured credentials in text, by the rules the MCP HTTP transport uses. `process_group::leader(pid)` looks at a child that leads its own process group without collecting it, and `process_group::kill(pid)` kills that group only while the child is still this process's to wait for — what `StdioOptions::own_process_group` does (Unix, `native`). `reqwest` is re-exported as `yoagent::http::reqwest`, which makes a new major version of `reqwest` a breaking change of yoagent. Nothing yoagent does itself changes.
 
