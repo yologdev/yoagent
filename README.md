@@ -200,8 +200,7 @@ audit logs ([guide](https://yologdev.github.io/yoagent/concepts/extensions.html)
 
 **Plugins in any language.** [`yoagent-plugins`](integrations/yoagent-plugins/) runs an
 `Extension` outside the agent's process: a child process, a program at a URL, or a JavaScript
-object in a Cloudflare Worker (through `yoagent-workers`, from the repository until its next
-release). At each hook the loop asks the plugin
+object in a Cloudflare Worker (through `yoagent-workers`). At each hook the loop asks the plugin
 a question and waits for the answer, over a small request/reply protocol, with SDKs for Node and
 Python and a conformance suite for any other language
 ([guide](https://yologdev.github.io/yoagent/guides/plugins.html)).

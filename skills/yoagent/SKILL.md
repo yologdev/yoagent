@@ -304,6 +304,11 @@ UI, model layer, agents) rather than add agent tools.
 
 Newest first; the full list is `CHANGELOG.md`.
 
+- **yoagent-workers 0.6.0** — the `plugin` module: a JavaScript object
+  with `send(message)` (the plugin SDK's `createPlugin`, a service
+  binding, a Durable Object stub) as an `Extension`, through
+  `yoagent_workers::plugin::connect(object)`. Needs yoagent 0.28.5 or
+  later and yoagent-plugins 0.1; nothing in yoagent or in `ai` changes.
 - **0.28.5** — nothing yoagent does itself changes. Two modules are
   public for crates that work beside it: `yoagent::http` (`client()`, a
   `reqwest::Client` built as yoagent builds its own: added root
