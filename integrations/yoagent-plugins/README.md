@@ -9,8 +9,7 @@ acceptable, run this tool. So a plugin can do what a Rust `Extension` can,
 and nothing more. The messages are a small protocol,
 [`PROTOCOL.md`](PROTOCOL.md).
 
-> Not released yet. The protocol is version 1; the crate's API may still
-> change before its first release.
+> The protocol is version 1; the crate's API may still change before 1.0.
 
 ## A plugin in Node
 
