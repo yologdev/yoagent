@@ -198,6 +198,14 @@ yoagent's own budget, tool gate and input guard are built the same way. Six runn
 `extension_*` examples cover policies, redaction, verifiers, budgets, sub-agent policy and
 audit logs ([guide](https://yologdev.github.io/yoagent/concepts/extensions.html)).
 
+**Plugins in any language.** [`yoagent-plugins`](integrations/yoagent-plugins/) runs an
+`Extension` outside the agent's process: a child process, a program at a URL, or a JavaScript
+object in a Cloudflare Worker (through `yoagent-workers`, from the repository until its next
+release). At each hook the loop asks the plugin
+a question and waits for the answer, over a small request/reply protocol, with SDKs for Node and
+Python and a conformance suite for any other language
+([guide](https://yologdev.github.io/yoagent/guides/plugins.html)).
+
 **Plugins and other ecosystems.** [`yoagent-rutis`](integrations/yoagent-rutis/) turns
 [rutis](https://github.com/arcships/rutis) plugins — Rust, TypeScript (Node or Bun), Python or Go, loaded,
 reloaded and unloaded at runtime — into one `Extension`. Through small adapters it also runs many
@@ -281,7 +289,8 @@ Seventeen of the 22 runnable examples in [`examples/`](examples/) are below; ten
 ² Scripted offline by default; `-- --live` uses `DEEPSEEK_API_KEY` or `ANTHROPIC_API_KEY`.
 
 The companion crates have their own: [`language_plugins`, `pi_extensions` and `dsh_tools`](integrations/yoagent-rutis/README.md)
-(TypeScript, Python, pi and DSH plugins) and a [Clef tool-gate Worker](integrations/yoagent-workers/examples/clef-worker/).
+(TypeScript, Python, pi and DSH plugins), a [Clef tool-gate Worker](integrations/yoagent-workers/examples/clef-worker/)
+and a [plugin in a Worker](integrations/yoagent-workers/examples/plugin-worker/).
 
 ---
 

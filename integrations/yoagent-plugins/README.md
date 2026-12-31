@@ -29,6 +29,17 @@ definePlugin({
 
 ## Using it
 
+```toml
+[dependencies]
+yoagent = "0.28.5"
+yoagent-plugins = "0.1"
+```
+
+The default features are the two carriers a native host uses: `process` (a
+child process) and `http` (a plugin at a URL). Both turn on yoagent's
+`native` feature. A build for wasm32 takes neither
+(`default-features = false`): there the URL carrier needs no feature.
+
 ```rust
 use yoagent::provider::ModelConfig;
 use yoagent::Agent;
