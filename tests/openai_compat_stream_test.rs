@@ -1008,3 +1008,49 @@ async fn openrouter_keeps_no_redacted_reasoning() {
     assert_eq!(content.len(), 1, "{content:?}");
     assert!(matches!(&content[0], Content::Text { text } if text == "Hello."));
 }
+
+/// A turn with encrypted reasoning only has no thinking block when its tool
+/// call starts: the block that stores the reasoning goes after the call, so
+/// the index the call's events carried stays the call's.
+#[tokio::test]
+async fn openrouter_stores_encrypted_only_reasoning_after_the_tool_calls() {
+    let turn = [
+        chunk(r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"OPAQUE","index":0}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"get_date","arguments":"{}"}}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls","index":0}]}"#),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let server = serve(turn).await;
+    let config = openrouter_config(&server.uri(), "anthropic/claude-test");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let message = OpenAiCompatProvider
+        .stream(config, tx, CancellationToken::new())
+        .await
+        .unwrap();
+    let Message::Assistant { content, .. } = &message else {
+        panic!("expected an assistant message");
+    };
+    assert!(
+        matches!(&content[0], Content::ToolCall { .. }),
+        "{content:?}"
+    );
+    assert!(
+        matches!(&content[1], Content::Thinking { thinking, redacted: Some(_), .. } if thinking.is_empty()),
+        "{content:?}"
+    );
+    let mut indexes = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            yoagent::provider::StreamEvent::ToolCallStart { content_index, .. }
+            | yoagent::provider::StreamEvent::ToolCallEnd { content_index } => {
+                indexes.push(content_index)
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        !indexes.is_empty() && indexes.iter().all(|&i| i == 0),
+        "{indexes:?}"
+    );
+}

@@ -192,8 +192,8 @@ it back, and only on requests that carry tools:
   string. Stored entries go only to the endpoint and model id they came from:
   after a model switch that turn sends no reasoning at all.
 
-Streamed `reasoning_details` arrive in fragments; an entry continues the one
-before it when both have the same `type` and `index`. That joining rule is
+Streamed `reasoning_details` arrive in fragments; an entry continues the
+earlier one of the same `type` and `index`. That joining rule is
 yoagent's reading of OpenRouter's "built by concatenating all chunks in
 order". The plain-text path has run against OpenRouter; the signed and
 encrypted path is tested against a mock server only. A turn whose encrypted

@@ -490,9 +490,9 @@ pub struct OpenAiCompat {
     /// carry (an entry that is not `reasoning.text`, or a signature); a
     /// turn of plain reasoning text is covered by
     /// [`replays_reasoning_content`](Self::replays_reasoning_content).
-    /// Streamed fragments are joined in order: an entry continues the one
-    /// before it when both have the same `type` and `index`, its `text`,
-    /// `summary`, `data` and `signature` appended. That rule is this crate's
+    /// Streamed fragments are joined: an entry continues the earlier one of
+    /// the same `type` and `index` (without an `index`, the one just before
+    /// it), its `text`, `summary`, `data` and `signature` appended. That rule is this crate's
     /// reading of "built by concatenating all chunks in order"; the signed
     /// and encrypted cases have not been run against a live model.
     ///

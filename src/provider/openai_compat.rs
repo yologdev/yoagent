@@ -251,10 +251,30 @@ impl StreamProvider for OpenAiCompatProvider {
             }
         }
 
+        // Finalize tool calls. A slot no delta ever touched (an index the
+        // stream skipped — some gateways count from 1) is not a call: emitted,
+        // it would carry no id or name and break the next request.
+        for buf in tool_call_buffers
+            .iter()
+            .filter(|b| !(b.id.is_empty() && b.name.is_empty() && b.arguments.is_empty()))
+        {
+            let args = finalize_tool_arguments(&buf.name, &buf.arguments);
+            content.push(Content::ToolCall {
+                provider_metadata: None,
+                id: buf.id.clone(),
+                name: buf.name.clone(),
+                arguments: args,
+            });
+            let _ = tx.send(StreamEvent::ToolCallEnd {
+                content_index: content.len() - 1,
+            });
+        }
+
         // Structured reasoning goes on the turn's thinking block, to be sent
         // back as received. No block yet (encrypted data only): a new empty
-        // one, after the text — its place does not matter, the request
-        // carries reasoning per message.
+        // one at the end, after the tool calls, so no index already sent in
+        // an event moves — its place does not matter, the request carries
+        // reasoning per message.
         if let Some(stored) = details_origin
             .as_deref()
             .and_then(|origin| stored_reasoning_details(&reasoning_details, origin))
@@ -276,25 +296,6 @@ impl StreamProvider for OpenAiCompatProvider {
                 *redacted = Some(stored);
                 *redacted_protocol = Some(ApiProtocol::OpenAiCompletions);
             }
-        }
-
-        // Finalize tool calls. A slot no delta ever touched (an index the
-        // stream skipped — some gateways count from 1) is not a call: emitted,
-        // it would carry no id or name and break the next request.
-        for buf in tool_call_buffers
-            .iter()
-            .filter(|b| !(b.id.is_empty() && b.name.is_empty() && b.arguments.is_empty()))
-        {
-            let args = finalize_tool_arguments(&buf.name, &buf.arguments);
-            content.push(Content::ToolCall {
-                provider_metadata: None,
-                id: buf.id.clone(),
-                name: buf.name.clone(),
-                arguments: args,
-            });
-            let _ = tx.send(StreamEvent::ToolCallEnd {
-                content_index: content.len() - 1,
-            });
         }
 
         // Tool calls make this a ToolUse turn — unless the output hit the
@@ -357,11 +358,13 @@ fn reasoning_details_origin(
 }
 
 /// Adds one chunk's `reasoning_details` to the turn's. An entry continues
-/// the last one when both have the same `type` and `index` (a streamed
-/// fragment): its `text`, `summary`, `data` and `signature` are appended and
-/// any other field the last one lacks is taken. Anything else starts a new
-/// entry, so the order received is the order kept. Entries that are not
-/// objects are dropped.
+/// an earlier one (a streamed fragment) when both have the same `type` and
+/// the same numeric `index` — the latest such entry, so interleaved indexes
+/// still join — or, without an `index`, when the last entry has the same
+/// `type` and no `index` either. Its `text`, `summary`, `data` and
+/// `signature` are appended and any other field the earlier one lacks is
+/// taken. Anything else starts a new entry, so entries keep the order they
+/// first arrived in. Entries that are not objects are dropped.
 fn join_reasoning_details(kept: &mut Vec<serde_json::Value>, chunk: Option<&serde_json::Value>) {
     const JOINED: &[&str] = &["text", "summary", "data", "signature"];
     let entries = chunk.and_then(|c| c.as_array()).into_iter().flatten();
@@ -369,18 +372,21 @@ fn join_reasoning_details(kept: &mut Vec<serde_json::Value>, chunk: Option<&serd
         let Some(new) = entry.as_object() else {
             continue;
         };
-        let continued = kept
-            .last_mut()
-            .and_then(|last| last.as_object_mut())
-            .filter(|last| {
-                last.get("type") == new.get("type") && last.get("index") == new.get("index")
-            });
-        let Some(last) = continued else {
+        let kind = new.get("type");
+        let index = new.get("index").filter(|i| i.is_number());
+        let same = |have: &serde_json::Value| {
+            have.get("type") == kind && have.get("index").filter(|i| i.is_number()) == index
+        };
+        let at = match index {
+            Some(_) => kept.iter().rposition(same),
+            None => kept.len().checked_sub(1).filter(|&last| same(&kept[last])),
+        };
+        let Some(earlier) = at.and_then(|at| kept[at].as_object_mut()) else {
             kept.push(entry.clone());
             continue;
         };
         for (key, value) in new {
-            match (last.get_mut(key), value) {
+            match (earlier.get_mut(key), value) {
                 (Some(serde_json::Value::String(have)), serde_json::Value::String(more))
                     if JOINED.contains(&key.as_str()) =>
                 {
@@ -388,7 +394,7 @@ fn join_reasoning_details(kept: &mut Vec<serde_json::Value>, chunk: Option<&serd
                 }
                 (Some(have), _) if !have.is_null() => {}
                 _ => {
-                    last.insert(key.clone(), value.clone());
+                    earlier.insert(key.clone(), value.clone());
                 }
             }
         }
@@ -412,7 +418,7 @@ fn stored_reasoning_details(details: &[serde_json::Value], origin: &str) -> Opti
     }
     if details
         .iter()
-        .any(|e| text(e, "data").as_deref() == Some("[REDACTED]"))
+        .any(|e| text(e, "data").is_some_and(|data| data.contains("[REDACTED]")))
     {
         debug!("OpenAI compat: reasoning_details with redacted data are not kept for replay");
         return None;
@@ -2612,6 +2618,8 @@ mod tests {
             ]),
             serde_json::json!([{"type": "reasoning.encrypted", "data": "YY", "id": "e1", "index": 3}]),
             serde_json::json!([{"type": "reasoning.encrypted", "data": "", "id": "ignored", "index": 3}]),
+            // An earlier index again: joins its own entry, not the last.
+            serde_json::json!([{"type": "reasoning.summary", "summary": " Done.", "index": 1}]),
             // Not an array, and not an object: dropped.
             serde_json::json!("text"),
             serde_json::json!([7]),
@@ -2623,9 +2631,28 @@ mod tests {
             serde_json::Value::Array(kept),
             serde_json::json!([
                 {"type": "reasoning.summary", "summary": "Plan: look it up.", "index": 0},
-                {"type": "reasoning.summary", "summary": "Then answer.", "index": 1},
+                {"type": "reasoning.summary", "summary": "Then answer. Done.", "index": 1},
                 {"type": "reasoning.text", "text": "a", "signature": null, "index": 2},
                 {"type": "reasoning.encrypted", "data": "XXYY", "id": "e1", "index": 3},
+            ])
+        );
+
+        // Without an index (absent or null) only the last entry is continued.
+        let mut kept = Vec::new();
+        for chunk in [
+            serde_json::json!([{"type": "reasoning.text", "text": "a"}]),
+            serde_json::json!([{"type": "reasoning.text", "text": "b", "index": null}]),
+            serde_json::json!([{"type": "reasoning.encrypted", "data": "X"}]),
+            serde_json::json!([{"type": "reasoning.text", "text": "c"}]),
+        ] {
+            join_reasoning_details(&mut kept, Some(&chunk));
+        }
+        assert_eq!(
+            serde_json::Value::Array(kept),
+            serde_json::json!([
+                {"type": "reasoning.text", "text": "ab", "index": null},
+                {"type": "reasoning.encrypted", "data": "X"},
+                {"type": "reasoning.text", "text": "c"},
             ])
         );
     }
@@ -2638,6 +2665,9 @@ mod tests {
         assert!(stored_reasoning_details(&plain, "here m").is_none());
         assert!(stored_reasoning_details(&[], "here m").is_none());
         let redacted = [serde_json::json!({"type": "reasoning.encrypted", "data": "[REDACTED]"})];
+        assert!(stored_reasoning_details(&redacted, "here m").is_none());
+        let redacted =
+            [serde_json::json!({"type": "reasoning.encrypted", "data": "[REDACTED][REDACTED]"})];
         assert!(stored_reasoning_details(&redacted, "here m").is_none());
 
         let signed = [serde_json::json!({"type": "reasoning.text", "text": "a", "signature": "s"})];
