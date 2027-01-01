@@ -1,6 +1,6 @@
 {
   "name": "yoagent-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Write a yoagent plugin in JavaScript: hooks and tools that run outside the agent, as a process, at a URL, or as an object in a Worker",
   "license": "MIT",
   "repository": {

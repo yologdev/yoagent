@@ -1,6 +1,6 @@
 [package]
 name = "yoagent-plugins"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 resolver = "3"
 description = "Run yoagent extensions outside the agent's process, in any language: one yoagent Extension per plugin, speaking a small request/reply protocol"

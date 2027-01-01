@@ -4,6 +4,10 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## yoagent-plugins 0.1.1 (2027-01-01)
+
+yoagent-plugins and its two SDK packages only; no code change. The plugin SDKs are now published as `yoagent-plugin` on npm and on PyPI (0.1.0, the files that were in the repository), so `npm install yoagent-plugin` and `pip install yoagent-plugin` replace copying the file. The READMEs shipped in the 0.1.0 crate and packages still said the SDKs were not published; 0.1.1 of the crate and of both packages carries the corrected READMEs and nothing else.
+
 ## yoagent-workers 0.6.0 (2027-01-01)
 
 yoagent-workers only; requires yoagent 0.28.5 or later (was 0.28.0) and yoagent-plugins 0.1. No change to yoagent, and nothing in the `ai` module changes.

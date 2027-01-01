@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yoagent-plugin"
-version = "0.1.0"
+version = "0.1.1"
 description = "Write a yoagent plugin in Python: hooks and tools that run outside the agent, as a process or at a URL"
 readme = "README.md"
 license = "MIT"
