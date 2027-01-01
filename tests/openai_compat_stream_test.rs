@@ -825,3 +825,186 @@ async fn a_tool_call_index_that_skips_a_slot_emits_no_empty_call() {
         .collect();
     assert_eq!(calls, vec![("call_1", "search")]);
 }
+
+/// An OpenRouter config pointed at `base_url`, with one tool.
+fn openrouter_config(base_url: &str, model: &str) -> StreamConfig {
+    let mc = ModelConfig::openai_compat(
+        base_url,
+        model,
+        "openrouter",
+        yoagent::provider::OpenAiCompat::openrouter(),
+    );
+    let mut config = StreamConfig::new(model, "test-key");
+    config.messages = vec![Message::user("What is the date?")];
+    config.tools = vec![yoagent::provider::ToolDefinition {
+        name: "get_date".into(),
+        description: "Today's date".into(),
+        parameters: serde_json::json!({"type": "object", "properties": {}}),
+    }];
+    config.model_config = Some(mc);
+    config
+}
+
+/// The assistant message of the request a mock server received last.
+async fn last_assistant_message(server: &MockServer) -> serde_json::Value {
+    let requests = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .cloned()
+        .expect("an assistant message")
+}
+
+/// OpenRouter (#514): a turn whose `reasoning_details` hold signed and
+/// encrypted blocks is sent back with those blocks as received — streamed
+/// fragments joined, order kept — on the next request with tools, and only
+/// to the model they came from.
+#[tokio::test]
+async fn openrouter_sends_structured_reasoning_back_as_received() {
+    let turn = [
+        chunk(r#"{"choices":[{"delta":{"reasoning":"Need ","reasoning_details":[{"type":"reasoning.text","text":"Need ","signature":null,"id":"r1","format":"anthropic-claude-v1","index":0}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"reasoning":"the date.","reasoning_details":[{"type":"reasoning.text","text":"the date.","index":0}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","signature":"sig-abc","index":0}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"OPAQUE","id":"r2","index":1}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"get_date","arguments":"{}"}}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls","index":0}]}"#),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let server = serve(turn).await;
+    let model = "anthropic/claude-test";
+    let mut config = openrouter_config(&server.uri(), model);
+    let first = run_stream(config.clone()).await.unwrap();
+    let Message::Assistant { content, .. } = &first else {
+        panic!("expected an assistant message");
+    };
+    // The text is shown once, as thinking; the call follows.
+    assert!(
+        matches!(&content[0], Content::Thinking { thinking, .. } if thinking == "Need the date."),
+        "{content:?}"
+    );
+    assert!(
+        matches!(&content[1], Content::ToolCall { .. }),
+        "{content:?}"
+    );
+
+    config.messages.push(first.clone());
+    config.messages.push(Message::ToolResult {
+        tool_call_id: "call-1".into(),
+        tool_name: "get_date".into(),
+        content: vec![Content::Text {
+            text: "2027-01-01".into(),
+        }],
+        is_error: false,
+        timestamp: 0,
+    });
+    run_stream(config.clone()).await.unwrap();
+    let sent = last_assistant_message(&server).await;
+    assert_eq!(
+        sent["reasoning_details"],
+        serde_json::json!([
+            {"type": "reasoning.text", "text": "Need the date.", "signature": "sig-abc",
+             "id": "r1", "format": "anthropic-claude-v1", "index": 0},
+            {"type": "reasoning.encrypted", "data": "OPAQUE", "id": "r2", "index": 1},
+        ]),
+        "{sent}"
+    );
+    // The blocks, not also a string.
+    assert!(sent.get("reasoning_content").is_none(), "{sent}");
+    assert!(sent.get("reasoning").is_none(), "{sent}");
+    assert_eq!(sent["tool_calls"][0]["id"], "call-1");
+
+    // Another model at the same endpoint: neither the blocks nor their text.
+    let mut other = config.clone();
+    other.model = "openai/gpt-test".into();
+    other.model_config.as_mut().unwrap().id = "openai/gpt-test".into();
+    run_stream(other).await.unwrap();
+    let sent = last_assistant_message(&server).await;
+    assert!(sent.get("reasoning_details").is_none(), "{sent}");
+    assert!(sent.get("reasoning_content").is_none(), "{sent}");
+    assert!(!sent.to_string().contains("OPAQUE"), "{sent}");
+
+    // Without tools nothing is added.
+    let mut no_tools = config.clone();
+    no_tools.tools.clear();
+    run_stream(no_tools).await.unwrap();
+    let sent = last_assistant_message(&server).await;
+    assert!(sent.get("reasoning_details").is_none(), "{sent}");
+    assert!(!sent.to_string().contains("OPAQUE"), "{sent}");
+}
+
+/// OpenRouter (#514): plain reasoning text goes back as `reasoning_content`
+/// on the next request with tools; a turn without reasoning sends no field.
+#[tokio::test]
+async fn openrouter_sends_plain_reasoning_back_as_a_string() {
+    let with_reasoning = [
+        chunk(r#"{"choices":[{"delta":{"reasoning":"Need ","reasoning_details":[{"type":"reasoning.text","text":"Need ","index":0}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"reasoning":"the date.","reasoning_details":[{"type":"reasoning.text","text":"the date.","index":0}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"content":"Let me check."},"finish_reason":"stop","index":0}]}"#),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let server = serve(with_reasoning).await;
+    let mut config = openrouter_config(&server.uri(), "deepseek/deepseek-test");
+    let first = run_stream(config.clone()).await.unwrap();
+    let Message::Assistant { content, .. } = &first else {
+        panic!("expected an assistant message");
+    };
+    // Nothing a string cannot carry: no stored blocks.
+    assert!(
+        matches!(&content[0], Content::Thinking { thinking, redacted: None, .. } if thinking == "Need the date."),
+        "{content:?}"
+    );
+    config.messages.push(first);
+    config.messages.push(Message::user("Go on."));
+    run_stream(config.clone()).await.unwrap();
+    let sent = last_assistant_message(&server).await;
+    assert_eq!(sent["reasoning_content"], "Need the date.", "{sent}");
+    assert!(sent.get("reasoning_details").is_none(), "{sent}");
+
+    // Without tools nothing is added.
+    let mut no_tools = config.clone();
+    no_tools.tools.clear();
+    run_stream(no_tools).await.unwrap();
+    let sent = last_assistant_message(&server).await;
+    assert!(sent.get("reasoning_content").is_none(), "{sent}");
+
+    // A turn without reasoning sends no field, not an empty one.
+    let plain = [
+        chunk(r#"{"choices":[{"delta":{"content":"Hello."},"finish_reason":"stop","index":0}]}"#),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let server = serve(plain).await;
+    let mut config = openrouter_config(&server.uri(), "deepseek/deepseek-test");
+    let first = run_stream(config.clone()).await.unwrap();
+    config.messages.push(first);
+    config.messages.push(Message::user("Go on."));
+    run_stream(config).await.unwrap();
+    let sent = last_assistant_message(&server).await;
+    assert!(sent.get("reasoning_content").is_none(), "{sent}");
+    assert!(sent.get("reasoning_details").is_none(), "{sent}");
+}
+
+/// Encrypted reasoning streamed as `[REDACTED]` cannot be sent back: the
+/// turn keeps no blocks.
+#[tokio::test]
+async fn openrouter_keeps_no_redacted_reasoning() {
+    let turn = [
+        chunk(r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"[REDACTED]","index":0}]},"index":0}]}"#),
+        chunk(r#"{"choices":[{"delta":{"content":"Hello."},"finish_reason":"stop","index":0}]}"#),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let server = serve(turn).await;
+    let config = openrouter_config(&server.uri(), "anthropic/claude-test");
+    let first = run_stream(config).await.unwrap();
+    let Message::Assistant { content, .. } = &first else {
+        panic!("expected an assistant message");
+    };
+    assert_eq!(content.len(), 1, "{content:?}");
+    assert!(matches!(&content[0], Content::Text { text } if text == "Hello."));
+}

@@ -371,16 +371,11 @@ fn release_reasoning(pending: &mut Vec<Value>, paired: bool, input: &mut Vec<Val
 /// [`OpenAiCompat::replays_reasoning_items`] is on and the base URL parses
 /// to a real origin.
 pub(crate) fn reasoning_origin(config: &StreamConfig) -> Option<String> {
-    use sha2::Digest;
     let model = config.model_config.as_ref()?;
     if !model.compat.as_ref()?.replays_reasoning_items {
         return None;
     }
-    let origin = reqwest::Url::parse(&model.base_url)
-        .ok()
-        .map(|url| (url.origin(), url))
-        .filter(|(origin, _)| origin.is_tuple());
-    let Some((origin, url)) = origin else {
+    let Some(origin) = endpoint_origin(&model.base_url, &config.model) else {
         // The setting is on and does nothing: say so. The URL is not
         // printed (it may hold a key).
         warn!(
@@ -390,13 +385,22 @@ pub(crate) fn reasoning_origin(config: &StreamConfig) -> Option<String> {
         );
         return None;
     };
+    Some(origin)
+}
+
+/// Where stored reasoning came from: the endpoint's scheme, host and port, a
+/// digest of its path, and the model id (see [`reasoning_origin`]). `None`
+/// for a base URL that does not parse to a real origin.
+pub(crate) fn endpoint_origin(base_url: &str, model: &str) -> Option<String> {
+    use sha2::Digest;
+    let url = reqwest::Url::parse(base_url).ok()?;
+    let origin = url.origin();
+    if !origin.is_tuple() {
+        return None;
+    }
     let path = sha2::Sha256::digest(url.path().trim_end_matches('/').as_bytes());
     let path: String = path.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    Some(format!(
-        "{}#{path} {}",
-        origin.ascii_serialization(),
-        config.model
-    ))
+    Some(format!("{}#{path} {model}", origin.ascii_serialization()))
 }
 
 /// A stored reasoning item read back for replay.
