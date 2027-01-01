@@ -45,7 +45,7 @@ yoagent places up to 4 cache breakpoints automatically (Anthropic's limit):
 1. **System prompt** — stable across all turns
 2. **Tool definitions** — rarely change between turns
 3. **Conversation history** — the second-to-last message (or the latest one before it with a block that can carry a breakpoint: never a thinking block or empty text), so the growing prefix is cached
-4. **Bridge** — after a large batch of tool calls, the message just before the newest assistant message, when 16 or more content blocks separate it from the history breakpoint. Anthropic looks back only about 20 blocks for an earlier cache entry, so this keeps the previous request's entry reachable
+4. **Bridge** — after a large batch of tool calls, the message just before the newest assistant message, when the content blocks from it through the history-breakpoint message number 16 or more. Anthropic looks back only about 20 blocks for an earlier cache entry, so this keeps the previous request's entry reachable
 
 This means on a typical multi-turn conversation, only the latest user message and the new assistant response cost full price.
 

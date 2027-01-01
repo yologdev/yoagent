@@ -4,7 +4,7 @@ Extend [yoagent](https://crates.io/crates/yoagent) agents at runtime with
 [rutis](https://crates.io/crates/rutis) plugins — in Rust, TypeScript (on
 Node or Bun), Python or Go — through one yoagent `Extension`.
 
-**Status:** on [crates.io](https://crates.io/crates/yoagent-rutis); needs yoagent's `Extension`: yoagent 0.28 (yoagent-rutis 0.14; 0.13 takes yoagent 0.27, 0.10–0.12 yoagent 0.26), and rutis 0.20.0 or a later 0.20. The DSH and pi adapters below cover tools, tool policies, input checks, prompt additions and images; commands and session history belong to the app and are not mapped; dialogs reach the user only through a host `ui` service (`host-ui.ts`, experimental).
+**Status:** on [crates.io](https://crates.io/crates/yoagent-rutis); needs yoagent's `Extension`: yoagent 0.28 (yoagent-rutis 0.14; 0.13 takes yoagent 0.27, 0.10–0.12 yoagent 0.26), and rutis 0.20.0 or a later 0.20. The DSH and pi adapters below cover tools, tool policies, input checks, prompt additions and images; commands and session history belong to the app and are not mapped; dialogs reach the user only through a host `ui` service (`plugins/pi/host-ui.ts`, `plugins/dsh/host-dialogs.ts`; experimental).
 
 rutis (a Rust port of the [Cordis](https://github.com/shigma/cordis) plugin
 kernel) loads, unloads, reloads and hot-updates plugins, and tears down

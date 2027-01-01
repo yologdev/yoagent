@@ -32,7 +32,7 @@ Also run `RUSTDOCFLAGS="-Dwarnings" cargo doc --no-deps --all-features`, which C
 (1.86) job; per-feature builds (default, `openapi`, `gasp`, `decision`, `--no-default-features`);
 a `wasm32-unknown-unknown` clippy job plus the wasm32 test suite under Node; the
 `yoagent-rutis`, `yoagent-workers` and `yoagent-plugins` integration jobs (on a PR, only when it
-touches that crate, `src/`, the manifests or `.github/`); and a GASP conformance job that emits an
+touches that crate, `src/`, `Cargo.toml`/`Cargo.lock`, `.cargo/` or `.github/`); and a GASP conformance job that emits an
 agent repo and validates it against the protocol's checker. Mutation testing runs weekly
 (`.github/workflows/mutants.yml`).
 

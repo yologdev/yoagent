@@ -27,7 +27,7 @@ pub async fn agent_loop_continue(
 ) -> Vec<AgentMessage>
 ```
 
-Resume from existing context. Tool calls left without a result are first answered with an error result (they are not run again), so a history saved mid-turn can be continued. Panics if the context then ends with an assistant message that has no open tool calls: there is nothing to continue from.
+Resume from existing context. Tool calls left without a result are first answered with an error result (they are not run again), so a history saved mid-turn can be continued. Panics if the context is empty, or if it then ends with an assistant message that has no open tool calls: there is nothing to continue from.
 
 ### `default_tools()`
 
