@@ -3,8 +3,9 @@
 Write a [yoagent](https://github.com/yologdev/yoagent) plugin in JavaScript:
 hooks and tools that the agent loop asks while it runs. No dependencies.
 
-> Not on npm yet. Until it is, copy `yoagent-plugin.mjs` (and
-> `serve-http.mjs` for Node's HTTP server), or install from this folder.
+```sh
+npm install yoagent-plugin
+```
 
 ```js
 import { definePlugin } from "yoagent-plugin";

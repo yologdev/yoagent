@@ -4,8 +4,9 @@ Write a [yoagent](https://github.com/yologdev/yoagent) plugin in Python:
 hooks and tools that the agent loop asks while it runs. One file, standard
 library only, Python 3.9 or later.
 
-> Not on PyPI yet. Until it is, copy `yoagent_plugin.py`, or
-> `pip install` this folder.
+```sh
+pip install yoagent-plugin
+```
 
 ```python
 from yoagent_plugin import Plugin

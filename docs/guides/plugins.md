@@ -57,9 +57,9 @@ def judge(params, ctx):
 plugin.run()
 ```
 
-Both SDKs live in the repository under
-[`integrations/yoagent-plugins/sdk`][sdk] (not yet on npm or PyPI: copy the
-file, or install from the folder). A plugin declares the hooks it wants and
+Both SDKs are published as `yoagent-plugin`: `npm install yoagent-plugin`
+and `pip install yoagent-plugin`. Their source is in the repository under
+[`integrations/yoagent-plugins/sdk`][sdk]. A plugin declares the hooks it wants and
 is asked only those:
 
 | Hook | Asked | It answers |

@@ -14,7 +14,7 @@ and nothing more. The messages are a small protocol,
 ## A plugin in Node
 
 ```js
-import { definePlugin } from "./yoagent-plugin.mjs";
+import { definePlugin } from "yoagent-plugin";
 
 definePlugin({
   name: "no-secrets",
@@ -260,8 +260,8 @@ request.
 - Python: [`sdk/python`](sdk/python) (package `yoagent-plugin`).
   `plugin.run()` for a process, `plugin.serve_http()` for a URL.
 
-Neither has dependencies, and neither is published yet: copy the file or
-install from the folder.
+Neither has dependencies. Both are published as `yoagent-plugin`:
+`npm install yoagent-plugin` and `pip install yoagent-plugin`.
 
 Another language needs no SDK. It implements [`PROTOCOL.md`](PROTOCOL.md)
 directly and checks itself with the [conformance suite](conformance/README.md),

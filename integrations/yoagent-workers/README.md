@@ -118,7 +118,7 @@ JavaScript object with one function, `send(message)`. The plugin SDK's
 `createPlugin` makes one:
 
 ```js
-import { createPlugin } from "./yoagent-plugin.mjs";
+import { createPlugin } from "yoagent-plugin";
 
 export const policy = createPlugin({
   name: "no-shell",
