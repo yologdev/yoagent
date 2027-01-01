@@ -4,7 +4,7 @@ Extend [yoagent](https://crates.io/crates/yoagent) agents at runtime with
 [rutis](https://crates.io/crates/rutis) plugins — in Rust, TypeScript (on
 Node or Bun), Python or Go — through one yoagent `Extension`.
 
-**Status:** on [crates.io](https://crates.io/crates/yoagent-rutis); needs yoagent's `Extension`: yoagent 0.28 (yoagent-rutis 0.14; 0.13 takes yoagent 0.27, 0.10–0.12 yoagent 0.26), and rutis 0.20.0 or a later 0.20. The DSH and pi adapters below cover tools, tool policies, input checks, prompt additions and images; commands, dialogs and UI belong to the app and are not mapped.
+**Status:** on [crates.io](https://crates.io/crates/yoagent-rutis); needs yoagent's `Extension`: yoagent 0.28 (yoagent-rutis 0.14; 0.13 takes yoagent 0.27, 0.10–0.12 yoagent 0.26), and rutis 0.20.0 or a later 0.20. The DSH and pi adapters below cover tools, tool policies, input checks, prompt additions and images; commands and session history belong to the app and are not mapped; dialogs reach the user only through a host `ui` service (`host-ui.ts`, experimental).
 
 rutis (a Rust port of the [Cordis](https://github.com/shigma/cordis) plugin
 kernel) loads, unloads, reloads and hot-updates plugins, and tears down
@@ -42,6 +42,7 @@ is a yoagent-rutis minor bump.
 ## Host
 
 ```rust
+use rutis::host::CtxHost; // `Ctx::root` and the other host methods
 use rutis::Ctx;
 use yoagent_rutis::RutisBridge;
 
@@ -138,7 +139,7 @@ and `restrict_runtime` — and the **host starts the runtimes**, with
 | `embedded-adapters` | `adapters::files()`: the pi and DSH adapter files built into the binary (about 370 KB), for hosts installed without this crate's source |
 
 ```toml
-yoagent-rutis = { git = "https://github.com/yologdev/yoagent", features = ["node", "python"] }
+yoagent-rutis = { version = "0.14", features = ["node", "python"] }
 rutis-host = "0.20.0"    # SpawnPlugin and the language launchers
 rutis-loader = "0.20.0"  # rows, resolved on the runtimes
 ```
@@ -272,8 +273,8 @@ def apply(ctx, config):
   most 10 MB, typed `image/png`, `image/jpeg`, `image/gif` or `image/webp`
   (what every provider takes); anything else in `content` fails the answer
   — except, in an `after_tool` edit, an image identical to one in
-  `output.content`: keeping what yoagent let in (`read_file` takes bmp, up
-  to 20 MB) never fails the edit.
+  `output.content`: keeping what yoagent let in (an MCP tool's image
+  of another type, say) never fails the edit.
   Stay under your provider's own limit too (Anthropic: 5 MB base64): an
   image it refuses sits in the history and fails every later request.
 - **16 MiB per message.** rutis refuses a message over 16 MiB: since
@@ -663,9 +664,10 @@ cargo run --manifest-path examples/rutis-agent-tools/Cargo.toml [-- --live]
 ### pi extensions (tools and tool policies)
 
 > **Scope.** The adapter maps what an agent loop can honour: tools, tool
-> policies, input checks, prompt additions and images. Commands, dialogs,
-> UI and session history belong to the app hosting the agent and are not
-> mapped (reported, or refused when they would decide something). It is
+> policies, input checks, prompt additions and images. Commands and
+> session history belong to the app hosting the agent and are not mapped
+> (reported, or refused when they would decide something); dialogs reach
+> the user only when the host provides a `ui` service (below). It is
 > pinned to pi 1.1.0 and tested weekly against the latest pi.
 
 [pi](https://github.com/earendil-works/pi) extensions are TypeScript
@@ -712,7 +714,7 @@ another name than yoagent's (`read`, `write`, `edit`, `grep`, `find`) makes
 the adapter deny yoagent's counterpart (`read_file`, ...), so the model
 cannot go around it.
 
-**What is only reported** (a warning in the host's `tracing` logs, through the bridge's `log`; config
+**What is only reported** (an `info` line in the host's `tracing` logs, through the bridge's `log`; config
 `strict: true` makes it a load failure): every other unfired event —
 pi's session events, `agent_before_settle` / `agent_settled`, and an
 observer registered after load whose event types are not subscribed — commands,
@@ -724,14 +726,14 @@ this way (pi video tools do, after the paid work) does not fail; a message
 never starts a turn or reaches the model (yoagent's history is written only
 by its host), unless the extension is granted `wakeFor` (above). The session lives as long as the adapter: in a long-running
 host it grows until the plugin reloads. Other runtime actions (`pi.sendUserMessage` without `wakeFor`, `pi.setModel`,
-...) throw "not available in yoagent". There is no UI: `ctx.hasUI` is false and
+...) throw "not available in yoagent". Without a host `ui` service there is no UI: `ctx.hasUI` is false and
 `ctx.ui` behaves as in pi's print mode (`confirm` answers false), so a
-policy that would ask the user denies. Commands, dialogs and session
-history are planned as host-level plugin services — `ui` and `commands`
-provided by the attached client, `session` by the host that owns the
-session — which the adapter would route `ctx.ui.*`, `registerCommand` and
-the session calls to; without them it stays in print mode (design: yo's
-`docs/WEB-UI-DESIGN.md` §7, [yoyo-meme/yo#3](https://github.com/yoyo-meme/yo/pull/3); not built).
+policy that would ask the user denies. When the host provides a `ui`
+service and loads [`plugins/pi/host-ui.ts`](plugins/pi/host-ui.ts) in the
+adapter's runtime (experimental; it re-provides `ui` as `pi-host-ui`), the
+context is pi's RPC mode: `hasUI` is true and `select`, `confirm`, `input`,
+`editor` and `notify` reach the user; a failed request is answered as in
+print mode. Commands and session history are not mapped.
 
 **Host setup.** Install the bridge's extension with `.require_policy()`, so
 a run that starts before the adapter registered (or after it failed to
@@ -866,7 +868,7 @@ tool wins, with a warning) rather than refusing (4).
   restart, config `update`, and dependency-driven eviction (and comes back on
   reload).
 - **Names are unique across plugins**: handler names, and static tool names.
-  A clash is refused with `CordisError::ServiceExists` and logged (`warn!`,
+  A clash is refused with a `rutis::Error` of `ErrorKind::ServiceExists` and logged (`warn!`,
   naming the holder). A plugin that `?`s it fails to load, and is **not
   retried** when the holder later unloads. Per-run tools (`with_tools`) are
   not checked at registration: on a clash the earlier handler's tool wins

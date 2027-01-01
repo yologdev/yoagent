@@ -7,8 +7,8 @@ plugin answers, so a plugin can do what a Rust `Extension` can and nothing
 more.
 
 This document defines the messages. How they travel is a **carrier**'s
-business ([Carriers](#carriers)): today a child process, later a JavaScript
-object and an HTTP endpoint. Everything outside that section holds on every
+business ([Carriers](#carriers)): a child process, a JavaScript
+object, or an HTTP endpoint. Everything outside that section holds on every
 carrier.
 
 The words MUST, SHOULD and MAY are used as in RFC 2119.
@@ -312,8 +312,9 @@ How a call travels is the carrier's:
 - Where the plugin is an object, the host hands `send` a second argument:
   an object with a `send(message)` of its own, which takes the request and
   resolves to its reply.
-- Where the plugin only answers requests (HTTP), this is not specified
-  yet.
+- Where the plugin only answers requests (HTTP), the call is a line of
+  the `application/x-ndjson` response to the request it is answering, and
+  its reply arrives as one more `POST` ([HTTP](#http)).
 
 ## Carriers
 
@@ -395,7 +396,9 @@ send(message, host?) -> reply, or a promise of it
 - **From the plugin.** `host`, when the host passes it, is an object with
   a `send(message)` of its own: it takes a request of the plugin's (a
   [host call](#host-functions)) and resolves to its reply. A plugin sends
-  no notifications: it logs with its runtime's own console.
+  no notifications: it logs with its runtime's own console. yoagent's
+  object carrier does not end a host call with its request: the function
+  runs to its end, and the plugin ignores a late reply.
 - **Closing.** There is none: the host stops calling.
 
 ### HTTP

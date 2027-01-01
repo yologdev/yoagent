@@ -18,9 +18,9 @@ In a multi-turn agent loop, each request sends the full context: system prompt +
 | **OpenAI Responses** | Automatic, key-routed | 90% on hits | ✅ Sends `prompt_cache_key` |
 | **Amazon Bedrock** | Explicit (`cachePoint` blocks) | — | Not wired |
 
-Savings are the cached-read discount off base input in this crate's own price
-presets (`CostConfig`) — e.g. `gpt_5_5` prices input at $5/MTok and cache reads
-at $0.50. They are model-dependent; check `CostConfig` for the model you use.
+Savings are the vendors' cached-read discount off base input at the time of
+writing. They are model-dependent, and yoagent bundles no prices: a run is
+billed at the rates in the price table you install (see [Model Pricing](pricing.md)).
 
 "Not wired" means the provider supports something and yoagent does not send it
 yet, as distinct from "None needed", where the provider caches on its own.
@@ -40,11 +40,12 @@ without knowing which shape produced it.** See the measured comparison below.
 
 ### What Gets Cached (Anthropic)
 
-yoagent places up to 3 cache breakpoints automatically:
+yoagent places up to 4 cache breakpoints automatically (Anthropic's limit):
 
 1. **System prompt** — stable across all turns
 2. **Tool definitions** — rarely change between turns
-3. **Conversation history** — second-to-last message, so the growing prefix is cached
+3. **Conversation history** — the second-to-last message (or the latest one before it with a block that can carry a breakpoint: never a thinking block or empty text), so the growing prefix is cached
+4. **Bridge** — after a large batch of tool calls, the message just before the newest assistant message, when 16 or more content blocks separate it from the history breakpoint. Anthropic looks back only about 20 blocks for an earlier cache entry, so this keeps the previous request's entry reachable
 
 This means on a typical multi-turn conversation, only the latest user message and the new assistant response cost full price.
 
@@ -330,7 +331,7 @@ look roughly ten times cheaper than it is.
 The session hit rate is measured across five runs per provider; the per-turn
 figures come from one run each, because earlier runs did not record per-turn
 `cache_write` and could not be re-derived. Costs are computed from the recorded
-token counts at list prices — Anthropic's from `ModelConfig::claude_sonnet_5`,
+token counts at list prices — Anthropic's Claude Sonnet 5 list rates at the time of the run,
 DeepSeek's at its **peak-window** rate (it charges half off-peak, so that column
 over-reports an off-peak run by up to 2×).
 

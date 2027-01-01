@@ -49,7 +49,7 @@ Use a preset when the provider is listed here. Use a custom `ModelConfig` when y
 | `ModelConfig::mistral(id, name)` | Mistral | `OpenAiCompletions` | `https://api.mistral.ai/v1` | 128K | 4,096 |
 | `ModelConfig::mistral_large_4()` | Mistral | `OpenAiCompletions` | `https://api.mistral.ai/v1` | 1M | 32,768 |
 | `ModelConfig::minimax(id, name)` | MiniMax | `OpenAiCompletions` | `https://api.minimax.io/v1` | 1M | 4,096 |
-| `ModelConfig::meta(id, name)` | Meta (Muse Spark, Muse Wonder) — US-only preview as of 2026-07 | `OpenAiCompletions` | `https://api.meta.ai/v1` | 1M | 131,072 |
+| `ModelConfig::meta(id, name)` | Meta (Muse Spark, Muse Wonder) — US-only preview as of 2026-07 | `OpenAiCompletions` | `https://api.meta.ai/v1` | 1,048,576 | 131,072 |
 | `ModelConfig::zai(id, name)` | Z.ai | `OpenAiCompletions` | `https://api.z.ai/api/paas/v4` | 128K | 4,096 |
 | `ModelConfig::glm_5_3()`, `glm_5_3_flash()`, `glm_5_3_flashx()` | Z.ai | `OpenAiCompletions` | `https://api.z.ai/api/paas/v4` | 1M | 128,000 |
 | `ModelConfig::qwen(id, name)` | Qwen / DashScope | `OpenAiCompletions` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | 128K | 4,096 |

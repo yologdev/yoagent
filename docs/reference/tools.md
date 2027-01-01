@@ -95,6 +95,7 @@ pub struct ReadFileTool {
     pub allowed_paths: Vec<String>,    // Path restrictions (empty = no restriction)
     pub max_lines: usize,              // Default: 500 when the call gives no limit (usize::MAX = unbounded)
     pub read_log: Option<ReadLog>,     // Default: None; shared with WriteFileTool (see below)
+    pub max_image_bytes: u64,          // Default: 3,750,000 (5,000,000 as base64); a larger image is refused
 }
 ```
 

@@ -55,7 +55,7 @@ Found 3 TODOs:
   src/lib.rs:15:  // TODO: add tests
   src/utils.rs:8: // TODO: optimize this
 
-  tokens: 1250 in / 89 out
+  tokens: 1250 in / 89 out over 2 turn(s)
 ```
 
 Point it at a hosted model instead by swapping the flag:

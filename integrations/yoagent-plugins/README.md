@@ -135,7 +135,8 @@ hooks: {
 ```
 
 A call belongs to the request the plugin is answering and ends with it: when
-the host gives up on that request, the function is stopped. A hook that
+the host gives up on that request, the function is stopped (in a Worker,
+through the object carrier, it runs to its end). A hook that
 waits on a person should be given no time limit
 (`with_timeout_for(Hook::BeforeTool, None)`). Which functions exist is the
 host's own business; the protocol defines none.

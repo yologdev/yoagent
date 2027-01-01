@@ -249,8 +249,8 @@ let mut config = ModelConfig::local("http://localhost:1234/v1", "qwen3");
 config.cost = Some(CostConfig::new(0.0, 0.0)); // free, not unknown
 ```
 
-To re-price from a table of your own (a negotiated rate, a price change
-yoagent has not released yet), use `config.with_prices(&table)` for one
+To re-price from a table of your own (a negotiated rate, a price your
+installed table does not list yet), use `config.with_prices(&table)` for one
 config, or `prices::global::install_override(table)` / `YOAGENT_PRICES=path` for
 every config built afterwards (`config.reprice()` updates one built earlier);
 see [Model Pricing](../concepts/pricing.md).
@@ -293,12 +293,10 @@ CostConfig::new(5.0, 30.0)
 ```
 
 Tiers are kept sorted, and `cost_usd` takes the last one the prompt clears, so a
-multi-step schedule works. The whole request moves to the tier's rates. The
-OpenAI presets `gpt_5_5`, `gpt_6_astra`, `gpt_6_sol`, `gpt_6_1_sol`,
-`gpt_6_1_terra` and `gpt_6_luna` set one at 272,000 prompt tokens (exclusive); `gpt_5_5`'s
-long-band cache-read rate is unverified — see its rustdoc. `claude_haiku_5_5`
-sets one at 100,000 and `grok_4_7` at 200,000. The other Anthropic presets and
-the Meta presets are flat. A tier's
+multi-step schedule works. The whole request moves to the tier's rates. No
+preset sets a tier itself: a preset carries limits and behaviour, never a rate.
+A config has tiers only when the price table you installed lists them for that
+model, or when you add one with `with_context_tier`. A tier's
 cache rate left at `0.0` bills at that tier's input rate.
 
 One caveat if you add a tier: prompt size is derived as

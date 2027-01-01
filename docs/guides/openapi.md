@@ -105,7 +105,7 @@ Each OpenAPI operation becomes one `AgentTool`:
 |-----------------|-------------|
 | `name()` | `operationId` (with optional prefix) |
 | `label()` | `summary` or `operationId` |
-| `description()` | `description` or `summary` |
+| `description()` | `description` or `summary` (else the path) |
 | `parameters_schema()` | Combined JSON Schema from path/query/header params + request body |
 
 When the LLM calls a tool, the adapter:

@@ -41,7 +41,10 @@ pub enum Content {
         /// block — or an OpenAI Responses / Azure reasoning item (its `id`,
         /// `summary` and `encrypted_content` as a JSON object, plus the ids of
         /// the output items that followed it: `call_ids` and `message_id`),
-        /// whose readable summary, if any, stays in `thinking`.
+        /// whose readable summary, if any, stays in `thinking`. Also a
+        /// Responses reasoning item kept whole (whole-item replay) and
+        /// OpenRouter's `reasoning_details`, which record the endpoint and
+        /// model they came from and are replayed only there.
         /// It is opaque: replayed unmodified, and only to the protocol named
         /// by `redacted_protocol`; every other provider skips it.
         #[serde(default, skip_serializing_if = "Option::is_none")]

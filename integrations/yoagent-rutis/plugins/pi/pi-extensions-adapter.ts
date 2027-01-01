@@ -160,7 +160,7 @@
 // extension, question and answer as `[pi] fixed answer (<file>): …`. `ctx.hasUI` is false and `ctx.ui` behaves as in
 // pi's print mode: `confirm` answers false, `select` and `input` nothing, so
 // a policy that would ask the user denies instead. When the host provides a
-// `ui` service (yoagent-frontend, experimental) and loads `host-ui.ts` next
+// `ui` service (yobuild's frontend, experimental) and loads `host-ui.ts` next
 // to this adapter, the context is pi's RPC mode instead: `hasUI` true, and
 // `select`, `confirm`, `input`, `editor` and `notify` reach the user through
 // it (no frontend or no answer: the same safe defaults).
@@ -565,7 +565,7 @@ const noUi = (file?: string) => new Proxy(
 )
 const NO_UI = noUi()
 
-/** The host's `ui` service (yoagent-frontend), when it provides one. */
+/** The host's `ui` service (yobuild's frontend), when it provides one. */
 interface HostUi {
   request(request: Record<string, unknown>, timeoutMs?: number): Promise<unknown>
   withdraw?(key: string): Promise<void>

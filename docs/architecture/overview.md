@@ -2,7 +2,7 @@
 
 ## Layered Design
 
-yoagent is organized as three conceptual layers within a single crate. Dependencies flow strictly downward — upper layers use lower layers, never the reverse.
+yoagent is organized as three conceptual layers within a single crate. Dependencies mostly flow downward: the loop depends on traits and on the context, retry and extension modules, never on a concrete provider or tool.
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -99,6 +99,10 @@ yoagent/
 │   ├── session.rs              # Session trees, JSONL persistence
 │   ├── skills.rs               # AgentSkills SKILL.md loading
 │   ├── gasp.rs                 # GASP run recording (feature gasp)
+│   ├── http.rs                 # The HTTP client yoagent builds, Secrets (for companion crates)
+│   ├── tls.rs                  # add_root_certificates (native)
+│   ├── process_group.rs        # Process-group leader / kill (native, Unix)
+│   ├── secrets.rs              # Credential redaction (crate-private)
 │   ├── provider/
 │   │   ├── traits.rs           # StreamProvider trait, StreamEvent, ProviderError
 │   │   ├── model.rs            # ModelConfig, ApiProtocol, OpenAiCompat
@@ -197,7 +201,7 @@ Tools receive a `CancellationToken` child token — they should check it for coo
 ## Design Principles
 
 - **Layers are conceptual, not physical.** One crate, clean module boundaries. Feature flags only gate host capabilities (`native`) and optional integrations (`openapi`, `gasp`, `decision`).
-- **Dependencies flow down.** Layer 1 never imports from Layer 2. Layer 2 never imports from Layer 3.
+- **Dependencies mostly flow down.** The loop depends on traits and on the context, retry and extension modules; it never depends on a concrete provider or tool.
 - **Layer 1 is stable.** The core loop and traits change rarely. New features are added in Layer 2 or 3.
 - **Build what's needed.** Layer 3's `Orchestrator` is designed but not implemented. It will be built when a use case demands it, not speculatively.
 - **Simple over clever.** A straightforward loop with good defaults beats an elegant abstraction nobody can debug.

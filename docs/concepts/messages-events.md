@@ -78,7 +78,7 @@ pub enum Content {
     Thinking {
         thinking: String,
         signature: Option<String>,
-        redacted: Option<String>, // provider-encrypted reasoning (Anthropic `redacted_thinking`, Bedrock `redactedContent`, an OpenAI Responses / Azure reasoning item when encrypted reasoning is on)
+        redacted: Option<String>, // provider-held reasoning kept for replay (Anthropic `redacted_thinking`, Bedrock `redactedContent`, an OpenAI Responses / Azure reasoning item when encrypted reasoning or whole-item replay is on, OpenRouter `reasoning_details`)
         redacted_protocol: Option<ApiProtocol>, // the API that produced `redacted`
     },
     ToolCall {
@@ -95,7 +95,9 @@ An assistant message can contain multiple content blocks — e.g., thinking + te
 Redacted (encrypted) reasoning is opaque. It is sent back unmodified, and only
 to the API protocol recorded in `redacted_protocol`; every other provider skips
 it. A block without a recorded protocol (a session saved before the field
-existed) is sent nowhere. Both fields are omitted from JSON when `None`.
+existed) is sent nowhere. A Responses item kept whole and OpenRouter's
+`reasoning_details` also record the endpoint and model they came from, and are
+sent back only there. Both fields are omitted from JSON when `None`.
 
 `Content` is `#[non_exhaustive]` (match with a wildcard arm), and the `ToolCall` and `Thinking` variants are separately `#[non_exhaustive]` — construct them via `Content::tool_call()` / `tool_call_with_metadata()` / `thinking()` / `thinking_signed()` / `thinking_redacted()`. `Message::Assistant` is likewise `#[non_exhaustive]`; custom providers construct it via `Message::assistant()`.
 

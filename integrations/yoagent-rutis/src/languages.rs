@@ -1301,7 +1301,7 @@ const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// image whose `mimeType` is not one of IMAGE_TYPES or whose `data` is not
 /// standard base64 of 1 to MAX_IMAGE_BYTES bytes. An image identical to one
 /// in `kept` (the output an `after_tool` edit was given) passes as it is:
-/// yoagent let it in (`read_file` takes bmp, up to 20 MB), and keeping it
+/// yoagent let it in (an MCP tool's image of another type, say), and keeping it
 /// must not fail the edit.
 fn content_blocks(blocks: &Json, kept: &[Content]) -> Option<Vec<Content>> {
     use base64::Engine as _;
@@ -1477,7 +1477,7 @@ mod tests {
 
     #[test]
     fn an_after_tool_edit_may_keep_an_image_yoagent_let_in() {
-        // read_file returns bmp; MCP tools other types: keeping one is no new image.
+        // MCP tools return other image types: keeping one is no new image.
         let kept = [Content::Image {
             data: "Qk0=".into(),
             mime_type: "image/bmp".into(),
