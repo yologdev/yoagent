@@ -6,8 +6,8 @@ yoagent is organized as three conceptual layers within a single crate. Dependenc
 
 ```
 ┌─────────────────────────────────────────────┐
-│  Layer 3: Orchestration   (partly planned)   │
-│  Delegation today; work modes planned        │
+│  Layer 3: Delegation                        │
+│  Sub-agents, shared state, tree extensions  │
 ├─────────────────────────────────────────────┤
 │  Layer 2: Agent + Providers                  │
 │  Concrete providers, tools, retry, caching,  │
@@ -55,22 +55,17 @@ Batteries-included single-agent layer. Most users interact with this.
 - `rt` — runtime shims (Tokio on native targets, the host executor on wasm32)
 - `Agent` struct — stateful builder wrapping it all together
 
-### Layer 3: Orchestration (partly planned)
+### Layer 3: Delegation
 
-Delegation exists today as `SubAgentTool` (a tool that runs a child loop with its own model, tools and limits; nestable) with `SharedState` for passing artifacts by reference. A higher-level `Orchestrator` with work modes is not implemented.
+Multi-agent work in yoagent is delegation: a tool that runs a child loop.
 
-**Planned capabilities:**
-- `Orchestrator` struct — spawn, delegate, and coordinate multiple agents
-- Work modes:
-  - **Interactive** — multi-turn, human in the loop (current default)
-  - **Autonomous** — runs to completion without input (background tasks, CI)
-  - **Pipeline** — input → output, chainable (scan → fix → verify)
-  - **Supervisor** — delegates to other agents, synthesizes results
-- Fan-out — same task to multiple agents (different providers for diversity)
-- Pipeline chaining — output of agent A feeds input of agent B
-- Agent communication through the orchestrator event bus
+- `SubAgentTool` — a child loop with its own model, tools and limits; nestable, with an optional depth cap (`with_max_depth`)
+- `SharedState` — artifacts passed between agents by key instead of re-pasted into prompts
+- Tree extensions (`with_tree_extension`) — one policy or budget applied to every delegated run at any depth
+- `Agent::delegated_from` / `ToolContext::report_delegated_run` — the same wiring for a delegation tool you write
+- Sub-agent spend reported in its own bucket (`SessionStats::sub_agents`)
 
-**Why not yet:** Multi-agent orchestration adds complexity. The single-agent loop handles 95% of use cases. Layer 3 will be built when a concrete use case drives it, not speculatively.
+There is no orchestrator, task graph or set of work modes in yoagent: coordinating several agents (pipelines, fan-out, supervisors) is built on these pieces by the application or a framework above the library. See the [design philosophy](../design-philosophy.md).
 
 ---
 
@@ -202,6 +197,6 @@ Tools receive a `CancellationToken` child token — they should check it for coo
 
 - **Layers are conceptual, not physical.** One crate, clean module boundaries. Feature flags only gate host capabilities (`native`) and optional integrations (`openapi`, `gasp`, `decision`).
 - **Dependencies mostly flow down.** The loop depends on traits and on the context, retry, extension, tool-source and shared-state modules; it never depends on a concrete provider or tool.
-- **Layer 1 is stable.** The core loop and traits change rarely. New features are added in Layer 2 or 3.
-- **Build what's needed.** Layer 3's `Orchestrator` is designed but not implemented. It will be built when a use case demands it, not speculatively.
+- **Layer 1 is stable.** The core loop and traits change rarely. New features are added in Layer 2 or 3, or as extensions.
+- **Build what's needed.** Orchestration beyond delegation stays above the library; a feature goes in only when every agent needs it, the same way.
 - **Simple over clever.** A straightforward loop with good defaults beats an elegant abstraction nobody can debug.

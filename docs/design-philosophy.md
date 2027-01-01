@@ -2,7 +2,7 @@
 
 **English** · [中文](design-philosophy.zh-CN.md)
 
-Status: current. Date: 2026-10-09.
+Status: current. Date: 2027-01-01.
 
 **yoagent is a loop library: the smallest correct agent loop, and one contract to extend it.** It is not an agent, not a framework and not an app. Agents, frameworks and apps are built on it.
 
@@ -81,6 +81,8 @@ The core never depends on a plugin system. [yoagent-rutis](https://github.com/yo
 
 That bridge is how other agent ecosystems reach yoagent. Tool plugins for the DeepSeek harness (DSH), rutis-agent's tools and pi's extensions plug in through small adapters, with **no change to the loop**. Each adapter maps what the loop can honour (tools, policies, notes, images, logs) and refuses or reports the rest.
 
+A second companion crate, [yoagent-plugins](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins), takes the same route with less machinery: an `Extension` whose hooks are answered outside the agent's process — a child process, a program at a URL, or a JavaScript object in a Cloudflare Worker — over a small request/reply protocol that any language can speak ([guide](guides/plugins.md)). Again the loop does not know the difference.
+
 Two consequences:
 
 - **The contract is the claim, not the adapters.** That three foreign ecosystems fit through one `Extension` is the evidence the contract is general. The adapters themselves follow other projects' releases, and the parts of those ecosystems that need app services (commands, dialogs, sessions) are left to the app that hosts the agent.
@@ -137,4 +139,4 @@ If the answer to the first question is no, the answer is almost always "build it
 
 - [The Agent Loop](concepts/agent-loop.md) · [Extensions](concepts/extensions.md) · [Context Management](concepts/context-management.md) · [Prompt Caching](concepts/prompt-caching.md) · [Model Pricing](concepts/pricing.md) · [GASP](concepts/gasp.md)
 - [Architecture overview](architecture/overview.md) · [WebAssembly & Cloudflare Workers](guides/wasm-workers.md) · [Testing Your Agent](guides/testing.md)
-- [yoagent-rutis](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis) · [rutis design philosophy](https://github.com/arcships/rutis/blob/main/docs/design-philosophy.en.md)
+- [yoagent-rutis](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis) · [yoagent-plugins](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins) · [rutis design philosophy](https://github.com/arcships/rutis/blob/main/docs/design-philosophy.en.md)
