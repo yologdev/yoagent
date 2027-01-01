@@ -138,8 +138,10 @@ because `std::time::Instant::now()` and `SystemTime::now()` panic on wasm32.
 - For what only a Worker has — its bindings in `env` — see the
   [`yoagent-workers`](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-workers)
   crate. It runs Cloudflare's Clef decision models through the Workers AI
-  binding (`env.AI`), so no API token is needed. A binding belongs to one
-  request: build the model and the agent inside the handler. Its
+  binding (`env.AI`), so no API token is needed, and from 0.6 takes a
+  [plugin](plugins.md) written in JavaScript (an object in the same Worker,
+  a service binding or a Durable Object) as an `Extension`. A binding
+  belongs to one request: build the model and the agent inside the handler. Its
   [`clef-worker`](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-workers/examples/clef-worker)
   example is a complete Worker, managed with the Cloudflare CLI (`cf`): an
   agent whose tool calls Clef gates.

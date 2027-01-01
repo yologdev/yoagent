@@ -66,7 +66,7 @@ Before writing loop code of your own, find the hook below.
 | keep API keys from processes it starts | MCP stdio: `StdioOptions::new().env_remove_all(provider::api_key_variables())` (unset, not `""`); elsewhere unset or blank each of `provider::api_key_variables()` | `docs/providers/overview.md` |
 | record runs to a git repo (GASP) | `gasp::GaspRecorder` + `recording_sender` (feature `gasp`, native) | `docs/concepts/gasp.md` |
 | test without a network | `MockProvider` + `Agent::from_provider` | `docs/guides/testing.md` |
-| run on Cloudflare Workers | `default-features = false` (wasm32); the AI binding: [yoagent-workers](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-workers) | `docs/guides/wasm-workers.md` |
+| run on Cloudflare Workers | `default-features = false` (wasm32); the AI binding and plugins written in JavaScript: [yoagent-workers](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-workers) | `docs/guides/wasm-workers.md` |
 
 ## Recipes
 

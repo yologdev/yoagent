@@ -23,7 +23,7 @@ API). yoagent's core never depends on it.
 | Module | Binding | Gives you |
 |---|---|---|
 | `ai` | Workers AI (`env.AI`) | Cloudflare's Clef decision models as a yoagent `DecisionModel` |
-| `plugin` | any object with `send(message)`: an import, a service binding, a Durable Object stub | a [yoagent plugin](../yoagent-plugins) written in JavaScript as a yoagent `Extension` |
+| `plugin` | any object with `send(message)`: an import, a service binding, a Durable Object stub | a [yoagent plugin](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins) written in JavaScript as a yoagent `Extension` |
 
 ## Workers AI decision models: Clef
 
@@ -111,7 +111,7 @@ Outside a Worker, or with an API token instead of a binding, use yoagent's own
 
 ## Plugins written in JavaScript
 
-A [yoagent plugin](../yoagent-plugins) is an extension whose hooks something
+A [yoagent plugin](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins) is an extension whose hooks something
 outside the agent answers: a policy that allows or denies each tool call, an
 input check, an output filter, tools. In a Worker that something is a
 JavaScript object with one function, `send(message)`. The plugin SDK's
