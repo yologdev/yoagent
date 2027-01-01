@@ -4,6 +4,12 @@ All notable changes to `yoagent` are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/), and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## yoagent-workers 0.6.0 (2027-01-01)
+
+yoagent-workers only; requires yoagent 0.28.5 or later (was 0.28.0) and yoagent-plugins 0.1. No change to yoagent, and nothing in the `ai` module changes.
+
+- **Plugins written in JavaScript: the `plugin` module.** `yoagent_workers::plugin::connect(object)` makes a yoagent `Extension` from any JavaScript object that has `send(message)`: one from the plugin SDK's `createPlugin` in the same Worker, a service binding, a Durable Object stub, or a Worker loaded at run time. `connect_with(object, PluginOptions)` also grants the plugin functions of the host's (`host_function`), which it calls from a hook or tool. A plugin that throws, rejects or does not answer has not answered, so a policy that cannot answer denies the call; a request the agent gives up on is cancelled at the object. A plugin that keeps things between messages must be the same object for every message, which a Durable Object is and a service binding's entry point is not. The module re-exports `Plugin`, `PluginOptions`, `HttpOptions` and the rest of what a Worker needs from yoagent-plugins, including `Plugin::connect_http(url)` for a plugin served at a URL. The code was on `main` since 2026-12-27 and could not be published until yoagent-plugins was; the `plugin-worker` example runs it five ways on the local Workers runtime, in CI too.
+
 ## 0.28.5 (2026-12-31)
 
 Two modules for crates that work beside yoagent, and the first release of `yoagent-plugins` (0.1.0), which needs them. No breaking change, and nothing yoagent does itself changes.

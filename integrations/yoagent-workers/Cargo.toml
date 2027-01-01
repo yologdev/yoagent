@@ -1,6 +1,6 @@
 [package]
 name = "yoagent-workers"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 resolver = "3"
 description = "Run yoagent on Cloudflare Workers through the Worker's own bindings: Workers AI decision models (Clef) via env.AI, and plugins written in JavaScript"
@@ -23,8 +23,8 @@ targets = ["wasm32-unknown-unknown"]
 # Everything here exists only on wasm32: a binding is a JavaScript object the
 # Workers runtime hands the Worker. On other targets the crate is empty.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# 0.25.0: pricing is opt-in (`prices::global::pricing_enabled`).
-yoagent = { path = "../..", version = "0.28.0", default-features = false, features = ["decision"] }
+# 0.28.5: what yoagent-plugins 0.1 needs.
+yoagent = { path = "../..", version = "0.28.5", default-features = false, features = ["decision"] }
 # The plugin binding (`plugin::connect`). No default features: its process
 # and HTTP carriers need yoagent's `native`, which does not build for wasm32.
 yoagent-plugins = { path = "../yoagent-plugins", version = "0.1.0", default-features = false }

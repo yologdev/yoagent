@@ -3,8 +3,10 @@
 Run [yoagent](https://crates.io/crates/yoagent) on Cloudflare Workers through
 the Worker's own bindings.
 
-yoagent-workers 0.5 requires yoagent 0.28, which bundles no prices: to price
-Clef, install your own table (see below). 0.4 requires yoagent 0.27, and 0.3
+yoagent-workers 0.6 adds plugins written in JavaScript (the `plugin` module)
+and requires yoagent 0.28.5 or later with yoagent-plugins 0.1. 0.5 requires
+yoagent 0.28, which bundles no prices: to price Clef, install your own table
+(see below). 0.4 requires yoagent 0.27, and 0.3
 requires yoagent 0.26 (requirement bumps, no code change). 0.2 requires
 yoagent 0.25 (it reads `prices::global::pricing_enabled`; nothing is priced
 by default from yoagent 0.25).
@@ -21,6 +23,7 @@ API). yoagent's core never depends on it.
 | Module | Binding | Gives you |
 |---|---|---|
 | `ai` | Workers AI (`env.AI`) | Cloudflare's Clef decision models as a yoagent `DecisionModel` |
+| `plugin` | any object with `send(message)`: an import, a service binding, a Durable Object stub | a [yoagent plugin](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins) written in JavaScript as a yoagent `Extension` |
 
 ## Workers AI decision models: Clef
 
@@ -33,8 +36,8 @@ binding = "AI"
 ```toml
 # Cargo.toml
 [dependencies]
-yoagent = { version = "0.28", default-features = false, features = ["decision"] }
-yoagent-workers = "0.5"
+yoagent = { version = "0.28.5", default-features = false, features = ["decision"] }
+yoagent-workers = "0.6"
 ```
 
 Take both from the same source: crates.io for both as above, or git for both.
@@ -108,7 +111,7 @@ Outside a Worker, or with an API token instead of a binding, use yoagent's own
 
 ## Plugins written in JavaScript
 
-A [yoagent plugin](../yoagent-plugins) is an extension whose hooks something
+A [yoagent plugin](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins) is an extension whose hooks something
 outside the agent answers: a policy that allows or denies each tool call, an
 input check, an output filter, tools. In a Worker that something is a
 JavaScript object with one function, `send(message)`. The plugin SDK's
