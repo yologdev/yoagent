@@ -1,19 +1,19 @@
 {
   "runs": {
     "pi": {
-      "date": "2026-10-16",
+      "date": "2027-01-01",
       "selection": "top 20"
     },
     "dsh": {
-      "date": "2026-10-16",
+      "date": "2027-01-01",
       "selection": "top 20"
     }
   },
   "pi": [
     {
       "name": "pi-mcp-adapter",
-      "version": "5.3.1",
-      "monthly": 1618815,
+      "version": "7.0.1",
+      "monthly": 3215972,
       "description": "MCP (Model Context Protocol) adapter extension for Pi coding agent",
       "skills": {
         "found": 0,
@@ -36,15 +36,27 @@
       "logs": [
         {
           "level": "debug",
-          "message": "[pi] loaded index.ts: events mcp_servers_change, resources_discover, session_start, before_agent_start, session_tree, input, session_shutdown, tool_result; tools mcp"
+          "message": "[pi] pi.exec allowed: nothing"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] loaded index.ts: events mcp_servers_change, resources_discover, session_start, before_agent_start, session_tree, input, session_shutdown, tool_result, agent_end, tool_execution_end, tool_call; tools mcp"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
         },
         {
           "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.ts: event \"mcp_servers_change\"; index.ts: event \"resources_discover\"; index.ts: event \"session_tree\"; index.ts: command /mcp-adapter; index.ts: command /mcp; index.ts: command /mcp-auth; index.ts: flag --mcp-config"
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-mcp-adapter/node_modules/pi-mcp-adapter/index.ts): ctx.modelRegistry → a read-only list of 0 model(s)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.ts: event \"mcp_servers_change\"; index.ts: event \"resources_discover\"; index.ts: event \"session_tree\"; index.ts: command /mcp-adapter; index.ts: command /mcp; index.ts: command /mcp-auth; index.ts: flag --mcp-config; index.ts: flag --mcp-project-servers"
+        },
+        {
+          "level": "warn",
+          "message": "[pi] unloading before the observers were done: no agent_end within 5 s for run(s) probe (dropped if it comes later)"
         }
       ],
       "ecosystem": "pi",
@@ -64,13 +76,14 @@
         "command /mcp-adapter",
         "command /mcp",
         "command /mcp-auth",
-        "flag --mcp-config"
+        "flag --mcp-config",
+        "flag --mcp-project-servers"
       ]
     },
     {
       "name": "billion-context",
-      "version": "0.1.197",
-      "monthly": 1304920,
+      "version": "0.1.219",
+      "monthly": 2307938,
       "description": "A context-compression plugin — small context windows (a 100K context is enough), 5x fewer tokens, month-long single sessions (billions of tokens), and compression quality — for all agents: pi, OpenCode, Codex, Claude Code, and more. billion-context is all",
       "skills": {
         "found": 0,
@@ -78,12 +91,12 @@
         "errors": []
       },
       "loaded": false,
-      "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: pi-native.js: event \"before_provider_headers\"; pi-native.js: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)",
+      "error": "Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: billion-context.js: event \"before_provider_headers\"; billion-context.js: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)",
       "rows": [
         {
           "id": "pi",
           "state": "failed",
-          "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: pi-native.js: event \"before_provider_headers\"; pi-native.js: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
+          "error": "Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: billion-context.js: event \"before_provider_headers\"; billion-context.js: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
         }
       ],
       "without": [],
@@ -92,15 +105,27 @@
       "logs": [
         {
           "level": "debug",
-          "message": "[pi] loaded pi-native.js: events session_before_compact, before_provider_headers, before_provider_request, session_start, session_shutdown, session_compact, session_info_changed, tool_result, before_agent_start; tools none"
+          "message": "[pi] pi.exec allowed: nothing"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] loaded billion-context.js: events tool_call, tool_result, input, session_shutdown, session_before_compact, after_provider_response, session_start, model_select, before_agent_start, before_provider_headers, before_provider_request, session_tree, session_compact, session_info_changed; tools none"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/billion-context/node_modules/billion-context/dist/agent/billion-context.js): ctx.model → undefined"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/billion-context/node_modules/billion-context/dist/agent/billion-context.js): ctx.modelRegistry → a read-only list of 0 model(s)"
         }
       ],
       "ecosystem": "pi",
-      "stderr": "",
+      "stderr": "rutis: pi: failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: billion-context.js: event \"before_provider_headers\"; billion-context.js: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)",
       "resources": {
         "extensions": 1,
         "skills": 0,
@@ -108,13 +133,161 @@
         "themes": 0
       },
       "result": "refused",
-      "detail": "pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: pi-native.js: event \"before_provider_headers\"; pi-native.js: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
+      "detail": "pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: billion-context.js: event \"before_provider_headers\"; billion-context.js: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
+    },
+    {
+      "name": "modern-web-guidance",
+      "version": "1.0.5",
+      "monthly": 1930127,
+      "description": "Keep your agent up to date on the latest web best practices.",
+      "skills": {
+        "found": 2,
+        "loaded": [
+          "chrome-extensions",
+          "modern-web-guidance"
+        ],
+        "errors": []
+      },
+      "loaded": null,
+      "rows": [],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 0,
+        "skills": 2,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works",
+      "detail": "skills only: 2 loaded by yoagent's skills loader"
+    },
+    {
+      "name": "pi-sleep-agent",
+      "version": "0.8.31",
+      "monthly": 1540480,
+      "description": "A reviewable sleep and dream cycle for Pi agent memory.",
+      "skills": {
+        "found": 1,
+        "loaded": [
+          "sleep"
+        ],
+        "errors": []
+      },
+      "loaded": true,
+      "rows": [
+        {
+          "id": "pi",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.ts: events session_start, input, tool_execution_start, tool_execution_end, session_compact, session_shutdown, context, agent_end, agent_settled; tools none"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.ts: event \"session_compact\"; index.ts: event \"agent_settled\"; index.ts: command /sleep"
+        },
+        {
+          "level": "warn",
+          "message": "[pi] unloading before the observers were done: no agent_end within 5 s for run(s) probe (dropped if it comes later)"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 1,
+        "skills": 1,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works, partly",
+      "detail": "input hooks, 1 skill, context checked each run (a rewrite would stop it)",
+      "ignored": [
+        "event \"session_compact\"",
+        "event \"agent_settled\"",
+        "command /sleep"
+      ]
+    },
+    {
+      "name": "pi-subagents",
+      "version": "0.91.0",
+      "monthly": 921971,
+      "description": "Pi extension for single-agent delegation and scripted multi-agent workflows",
+      "skills": {
+        "found": 1,
+        "loaded": [
+          "council-mode"
+        ],
+        "errors": []
+      },
+      "loaded": false,
+      "error": "Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: index.js: event \"context_with_system\" (list an event in allowUnmapped to accept that it goes unenforced)",
+      "rows": [
+        {
+          "id": "pi",
+          "state": "failed",
+          "error": "Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: index.js: event \"context_with_system\" (list an event in allowUnmapped to accept that it goes unenforced)"
+        }
+      ],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.js: events session_start, session_tree, before_agent_start, turn_end, input, model_select, tool_result, agent_end, session_before_switch, session_before_fork, session_compact, session_shutdown, context_with_system, tool_call, agent_start, tool_execution_start, tool_execution_end, message_start, agent_settled, session_before_compact, session_compact_failed; tools subagent, subagent_agents, subagent_status, subagent_steer, subagent_resume, subagent_stop, subagent_wait, subagent_reply, subagent_workflow, subagent_schedule, subagent_mission, subagent_lane, subagent_worktree, subagent_agent_edit, subagent_refine, subagent_watchdog, subagent_inspector, subagent_project, subagent_spawn_budget, subagent_child_command, subagent_dismiss, contact_supervisor, subagent_launch"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-subagents/node_modules/pi-subagents/bundle/index.js): ctx.modelRegistry → a read-only list of 0 model(s)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-subagents/node_modules/pi-subagents/bundle/index.js): ctx.model → undefined"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "rutis: pi: failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: index.js: event \"context_with_system\" (list an event in allowUnmapped to accept that it goes unenforced)",
+      "resources": {
+        "extensions": 1,
+        "skills": 1,
+        "prompts": 6,
+        "themes": 0
+      },
+      "result": "refused",
+      "detail": "pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: index.js: event \"context_with_system\" (list an event in allowUnmapped to accept that it goes unenforced) Its 1 skill still load with yoagent's skills loader."
     },
     {
       "name": "pi-web-access",
-      "version": "0.41.0",
-      "monthly": 762066,
-      "description": "Web search, URL fetching, GitHub repo cloning, PDF extraction, YouTube video understanding, and local video analysis for Pi coding agent. Supports OpenAI, Brave, Parallel, TinyFish, Search1API, Searchinfinity, Querit, Tavily, Firecrawl, Crawl4AI, Jina, SE",
+      "version": "0.49.0",
+      "monthly": 756009,
+      "description": "Web search, URL fetching, GitHub repo cloning, PDF extraction, YouTube video understanding, and local video analysis for Pi coding agent. Supports OpenAI, Brave, Parallel, TinyFish, Searchinfinity, Querit, Tavily, Firecrawl, Crawl4AI, Jina, Kagi, Ollama, ",
       "skills": {
         "found": 0,
         "loaded": [],
@@ -139,15 +312,23 @@
       "logs": [
         {
           "level": "debug",
-          "message": "[pi] loaded index.js: events before_agent_start, agent_settled, session_start, session_tree, session_shutdown, tool_call; tools web_search, source_check, fetch_content, get_search_content, web_enable"
+          "message": "[pi] pi.exec allowed: nothing"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] loaded index.js: events before_agent_start, agent_settled, session_start, session_tree, session_shutdown, tool_call, agent_start, model_select; tools web_search, source_check, fetch_content, get_search_content, web_enable"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
         },
         {
           "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.js: event \"agent_settled\"; index.js: event \"session_tree\"; index.js: command /websearch; index.js: command /curator; index.js: command /google-account; index.js: command /search; index.js: shortcut ctrl+shift+s; index.js: shortcut ctrl+shift+w"
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-web-access/node_modules/pi-web-access/dist/index.js): ctx.model → undefined"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.js: event \"agent_settled\"; index.js: event \"session_tree\"; index.js: event \"model_select\"; index.js: command /websearch; index.js: command /curator; index.js: command /google-account; index.js: command /search; index.js: shortcut ctrl+shift+s; index.js: shortcut ctrl+shift+w"
         }
       ],
       "ecosystem": "pi",
@@ -163,6 +344,7 @@
       "ignored": [
         "event \"agent_settled\"",
         "event \"session_tree\"",
+        "event \"model_select\"",
         "command /websearch",
         "command /curator",
         "command /google-account",
@@ -172,15 +354,16 @@
       ]
     },
     {
-      "name": "pi-subagents",
-      "version": "0.78.0",
-      "monthly": 608963,
-      "description": "Pi extension for single-agent delegation and scripted multi-agent workflows",
+      "name": "context-mode",
+      "version": "2.2.26",
+      "monthly": 386535,
+      "description": "Context window saver for 11 coding agents. Local and free: sandboxed code execution, FTS5 search, session continuity.",
       "skills": {
-        "found": 2,
+        "found": 3,
         "loaded": [
-          "council-mode",
-          "pi-subagents"
+          "ctx-doctor",
+          "ctx-stats",
+          "ctx-upgrade"
         ],
         "errors": []
       },
@@ -194,82 +377,63 @@
       ],
       "without": [],
       "tools": [
-        "bg_wait",
-        "contact_supervisor",
-        "subagent",
-        "subagent_supervisor"
+        "ctx_batch",
+        "ctx_doctor",
+        "ctx_execute",
+        "ctx_index",
+        "ctx_purge",
+        "ctx_resume",
+        "ctx_search",
+        "ctx_stats",
+        "ctx_upgrade"
       ],
-      "note_chars": 0,
+      "note_chars": 589,
       "logs": [
         {
           "level": "debug",
-          "message": "[pi] loaded index.js: events session_start, session_tree, before_agent_start, turn_end, input, model_select, tool_result, agent_end, session_before_switch, session_before_fork, session_compact, session_shutdown, agent_start, message_start, agent_settled, session_before_compact; tools subagent, contact_supervisor, bg_wait, subagents_enable"
+          "message": "[pi] pi.exec allowed: nothing"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] loaded index.js: events before_agent_start, input, tool_call, tool_result, session_compact, agent_end, session_shutdown; tools ctx_execute, ctx_batch, ctx_index, ctx_search, ctx_resume, ctx_stats, ctx_doctor, ctx_upgrade, ctx_purge"
         },
         {
           "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.js: event \"session_tree\"; index.js: event \"turn_end\"; index.js: event \"model_select\"; index.js: event \"agent_end\"; index.js: event \"session_before_switch\"; index.js: event \"session_before_fork\"; index.js: event \"session_compact\"; index.js: event \"agent_start\"; index.js: event \"message_start\"; index.js: event \"agent_settled\"; index.js: event \"session_before_compact\"; index.js: command /subagents-watchdog; index.js: command /subagents; index.js: command /run; index.js: command /subagent-cost; index.js: command /subagents-doctor; index.js: command /subagents-inspect-rpc; index.js: command /subagents-guide; index.js: command /subagents-refine; index.js: command /subagents-fleet; index.js: command /subagents-detach; index.js: command /subagents-stop; index.js: command /subagents-steer; index.js: command /prompt-workflow; index.js: command /subagents-models; index.js: command /subagents-profiles; index.js: command /subagents-load-profile; index.js: command /subagents-refresh-provider-models; index.js: command /subagents-generate-profiles; index.js: command /subagents-check-profile; index.js: renderers"
+          "message": "[pi] not available in yoagent, ignored: index.js: event \"session_compact\""
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
         },
         {
           "level": "warn",
-          "message": "[pi] index.js before_agent_start skipped, so it does not apply: Cannot read properties of undefined (reading 'includes')"
+          "message": "[pi] unloading before the observers were done: no agent_end within 5 s for run(s) probe (dropped if it comes later)"
         }
       ],
       "ecosystem": "pi",
       "stderr": "",
       "resources": {
         "extensions": 1,
-        "skills": 2,
-        "prompts": 6,
+        "skills": 3,
+        "prompts": 0,
         "themes": 0
       },
       "result": "works, partly",
-      "detail": "4 tools, tool-call hooks, input hooks, 2 skills",
+      "detail": "9 tools, tool-call hooks, input hooks, prompt additions, 3 skills",
       "ignored": [
-        "event \"session_tree\"",
-        "event \"turn_end\"",
-        "event \"model_select\"",
-        "event \"agent_end\"",
-        "event \"session_before_switch\"",
-        "event \"session_before_fork\"",
-        "event \"session_compact\"",
-        "event \"agent_start\"",
-        "event \"message_start\"",
-        "event \"agent_settled\"",
-        "event \"session_before_compact\"",
-        "command /subagents-watchdog",
-        "command /subagents",
-        "command /run",
-        "command /subagent-cost",
-        "command /subagents-doctor",
-        "command /subagents-inspect-rpc",
-        "command /subagents-guide",
-        "command /subagents-refine",
-        "command /subagents-fleet",
-        "command /subagents-detach",
-        "command /subagents-stop",
-        "command /subagents-steer",
-        "command /prompt-workflow",
-        "command /subagents-models",
-        "command /subagents-profiles",
-        "command /subagents-load-profile",
-        "command /subagents-refresh-provider-models",
-        "command /subagents-generate-profiles",
-        "command /subagents-check-profile",
-        "renderers"
+        "event \"session_compact\""
       ]
     },
     {
-      "name": "pi-mcp-extension",
-      "version": "1.5.1",
-      "monthly": 327285,
-      "description": "MCP (Model Context Protocol) client extension for the Pi coding agent — connect Pi to any MCP server",
+      "name": "openwiki",
+      "version": "0.11.0",
+      "monthly": 365681,
+      "description": "A CLI that uses a DeepAgents documentation agent to generate and maintain an OpenWiki for a codebase.",
       "skills": {
-        "found": 0,
-        "loaded": [],
+        "found": 1,
+        "loaded": [
+          "openwiki"
+        ],
         "errors": []
       },
       "loaded": true,
@@ -281,55 +445,82 @@
         }
       ],
       "without": [],
-      "tools": [],
+      "tools": [
+        "openwiki_begin",
+        "openwiki_finish",
+        "openwiki_inspect_page_claims",
+        "openwiki_list_wikis",
+        "openwiki_list_workspaces",
+        "openwiki_next_page",
+        "openwiki_read",
+        "openwiki_search",
+        "openwiki_submit_page",
+        "openwiki_submit_plan"
+      ],
       "note_chars": 0,
       "logs": [
         {
           "level": "debug",
-          "message": "[pi] loaded index.ts: events none; tools none"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 0,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "nothing to use",
-      "detail": "loads but registers nothing as installed (it may need configuration first)",
-      "ignored": []
-    },
-    {
-      "name": "@langfuse/pi-observability-plugin",
-      "version": "0.1.2",
-      "monthly": 322140,
-      "description": "Langfuse observability extension for the pi coding agent — traces prompts, agent turns, model generations, and tool calls to Langfuse.",
-      "skills": {
-        "found": 0,
-        "loaded": [],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded index.ts: events session_start; tools none"
+          "message": "[pi] pi.exec allowed: nothing"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] loaded openwiki.js: events session_shutdown; tools openwiki_list_workspaces, openwiki_list_wikis, openwiki_search, openwiki_read, openwiki_begin, openwiki_submit_plan, openwiki_next_page, openwiki_inspect_page_claims, openwiki_submit_page, openwiki_finish"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 1,
+        "skills": 1,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works",
+      "detail": "10 tools, 1 skill",
+      "ignored": []
+    },
+    {
+      "name": "pi-claude-bridge",
+      "version": "0.13.4",
+      "monthly": 354737,
+      "description": "Pi extension that uses Claude Code (via Agent SDK) as a model provider.",
+      "skills": {
+        "found": 0,
+        "loaded": [],
+        "errors": []
+      },
+      "loaded": true,
+      "rows": [
+        {
+          "id": "pi",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.ts: events session_start, session_before_compact, session_before_tree, agent_start, session_shutdown, session_compact, session_tree, tool_call; tools none"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.ts: event \"session_before_compact\"; index.ts: event \"session_before_tree\"; index.ts: event \"session_compact\"; index.ts: event \"session_tree\"; index.ts: model provider claude-bridge"
         }
       ],
       "ecosystem": "pi",
@@ -340,14 +531,296 @@
         "prompts": 0,
         "themes": 0
       },
-      "result": "nothing to use",
-      "detail": "loads but registers only session_start as installed (it may need configuration first)",
-      "ignored": []
+      "result": "works, partly",
+      "detail": "tool-call hooks",
+      "ignored": [
+        "event \"session_before_compact\"",
+        "event \"session_before_tree\"",
+        "event \"session_compact\"",
+        "event \"session_tree\"",
+        "model provider claude-bridge"
+      ]
+    },
+    {
+      "name": "@dietrichgebert/ponytail",
+      "version": "5.4.0",
+      "monthly": 324810,
+      "description": "Lazy senior dev mode for AI agents. The best code is the code you never wrote.",
+      "skills": {
+        "found": 7,
+        "loaded": [
+          "ponytail",
+          "ponytail-audit",
+          "ponytail-debt",
+          "ponytail-gain",
+          "ponytail-help",
+          "ponytail-review",
+          "ponytail-task-to-pr"
+        ],
+        "errors": []
+      },
+      "loaded": true,
+      "rows": [
+        {
+          "id": "pi",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "without": [],
+      "tools": [],
+      "note_chars": 2860,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.js: events input, session_start, session_tree, session_switch, session_branch, agent_start, agent_end, before_agent_start; tools none"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi info] Ponytail loaded: full"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.js: event \"session_tree\"; index.js: event \"session_switch\"; index.js: event \"session_branch\"; index.js: command /ponytail; index.js: command /ponytail-review; index.js: command /ponytail-audit; index.js: command /ponytail-gain; index.js: command /ponytail-debt; index.js: command /ponytail-help; index.js: command /ponytail-task-to-pr"
+        },
+        {
+          "level": "warn",
+          "message": "[pi] unloading before the observers were done: no agent_end within 5 s for run(s) probe (dropped if it comes later)"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 1,
+        "skills": 7,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works, partly",
+      "detail": "input hooks, prompt additions, 7 skills",
+      "ignored": [
+        "event \"session_tree\"",
+        "event \"session_switch\"",
+        "event \"session_branch\"",
+        "command /ponytail",
+        "command /ponytail-review",
+        "command /ponytail-audit",
+        "command /ponytail-gain",
+        "command /ponytail-debt",
+        "command /ponytail-help",
+        "command /ponytail-task-to-pr"
+      ]
+    },
+    {
+      "name": "pi-intercom",
+      "version": "0.21.0",
+      "monthly": 286729,
+      "description": "<p>   <img src=\"banner.png\" alt=\"pi-intercom\" width=\"1100\"> </p>",
+      "skills": {
+        "found": 1,
+        "loaded": [
+          "pi-intercom"
+        ],
+        "errors": []
+      },
+      "loaded": false,
+      "error": "Error: pi extensions failed in session_start: index.ts: pi.getSessionName() is not available in yoagent",
+      "rows": [
+        {
+          "id": "pi",
+          "state": "failed",
+          "error": "Error: pi extensions failed in session_start: index.ts: pi.getSessionName() is not available in yoagent"
+        }
+      ],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.ts: events session_start, session_shutdown, turn_end, agent_before_settle, agent_start, tool_execution_start, tool_execution_end, agent_end, turn_start, model_select, tool_result; tools intercom"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-intercom/node_modules/pi-intercom/index.ts): ctx.model → undefined"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "rutis: pi: failed: Error: pi extensions failed in session_start: index.ts: pi.getSessionName() is not available in yoagent",
+      "resources": {
+        "extensions": 1,
+        "skills": 1,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "refused",
+      "detail": "its session_start failed, so the adapter did not load it: index.ts: pi.getSessionName() is not available in yoagent Its 1 skill still load with yoagent's skills loader."
+    },
+    {
+      "name": "cc-safety-net",
+      "version": "2.13.0",
+      "monthly": 285525,
+      "description": "A coding agent CLI hook - block destructive commands and secret file access",
+      "skills": {
+        "found": 0,
+        "loaded": [],
+        "errors": []
+      },
+      "loaded": true,
+      "rows": [
+        {
+          "id": "pi",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.js: events tool_call; tools none"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.js: command /cc-safety-net"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 1,
+        "skills": 0,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works, partly",
+      "detail": "tool-call hooks",
+      "ignored": [
+        "command /cc-safety-net"
+      ]
+    },
+    {
+      "name": "pi-background-tasks",
+      "version": "2.8.1",
+      "monthly": 210972,
+      "description": "Pi extension for durable background shell tasks, read-only delegated agents, local attested Pi runs, and fixed-purpose Fusion workflows through child Pi processes.",
+      "skills": {
+        "found": 0,
+        "loaded": [],
+        "errors": []
+      },
+      "loaded": false,
+      "error": "Error: pi extensions failed in session_start: anthropic-attribution.js: ctx.modelRegistry.getProvider() is not available in yoagent (no credentials, model calls or providers are handed to extensions)",
+      "rows": [
+        {
+          "id": "pi",
+          "state": "failed",
+          "error": "Error: pi extensions failed in session_start: anthropic-attribution.js: ctx.modelRegistry.getProvider() is not available in yoagent (no credentials, model calls or providers are handed to extensions)"
+        }
+      ],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded anthropic-attribution.js: events session_start, session_shutdown; tools none"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded background-tasks.js: events before_agent_start, session_shutdown, session_start; tools fusion_reason, fusion_investigate, fusion_research, fusion_validate, bg_delegate, bg_result, bg_run, bg_run_pi_attested, bg_status, bg_logs, bg_kill"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-background-tasks/node_modules/pi-background-tasks/dist/extensions/anthropic-attribution.js): ctx.modelRegistry → a read-only list of 0 model(s)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] ctx.modelRegistry.getProvider() is not available in yoagent (no credentials, model calls or providers are handed to extensions)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-background-tasks/node_modules/pi-background-tasks/dist/extensions/background-tasks.js): ctx.modelRegistry → a read-only list of 0 model(s)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-background-tasks/node_modules/pi-background-tasks/dist/extensions/background-tasks.js): ctx.model → undefined"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "rutis: pi: failed: Error: pi extensions failed in session_start: anthropic-attribution.js: ctx.modelRegistry.getProvider() is not available in yoagent (no credentials, model calls or providers are handed to extensions)",
+      "resources": {
+        "extensions": 2,
+        "skills": 0,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "refused",
+      "detail": "its session_start failed, so the adapter did not load it: anthropic-attribution.js: ctx.modelRegistry.getProvider() is not available in yoagent (no credentials, model calls or providers are handed to extensions)"
+    },
+    {
+      "name": "glimpseui",
+      "version": "0.8.1",
+      "monthly": 207896,
+      "description": "Native micro-UI for scripts and agents — cross-platform WebView windows with bidirectional JSON communication",
+      "skills": {
+        "found": 1,
+        "loaded": [
+          "glimpse"
+        ],
+        "errors": []
+      },
+      "loaded": null,
+      "rows": [],
+      "without": [],
+      "tools": [],
+      "note_chars": 0,
+      "logs": [],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 0,
+        "skills": 1,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works",
+      "detail": "skills only: 1 loaded by yoagent's skills loader"
     },
     {
       "name": "@juicesharp/rpiv-ask-user-question",
-      "version": "2.13.8",
-      "monthly": 300854,
+      "version": "2.16.0",
+      "monthly": 204994,
       "description": "Pi extension. A structured questionnaire the model can put to you when it would otherwise guess, with typed options instead of free-form replies.",
       "skills": {
         "found": 0,
@@ -370,11 +843,15 @@
       "logs": [
         {
           "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
           "message": "[pi] loaded index.ts: events before_agent_start; tools ask_user_question"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] no host ui (print mode)"
         }
       ],
       "ecosystem": "pi",
@@ -390,161 +867,10 @@
       "ignored": []
     },
     {
-      "name": "@juicesharp/rpiv-todo",
-      "version": "2.13.8",
-      "monthly": 197874,
-      "description": "Pi extension. A todo list for the model, rendered as a live overlay that survives /reload and conversation compaction.",
-      "skills": {
-        "found": 0,
-        "loaded": [],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [
-        "todo"
-      ],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded index.ts: events session_start, session_compact, session_tree, session_shutdown, tool_execution_end, agent_start; tools todo"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        },
-        {
-          "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.ts: event \"session_compact\"; index.ts: event \"session_tree\"; index.ts: event \"tool_execution_end\"; index.ts: event \"agent_start\"; index.ts: command /todos; index.ts: shortcut ctrl+shift+t"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 0,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "works, partly",
-      "detail": "1 tool",
-      "ignored": [
-        "event \"session_compact\"",
-        "event \"session_tree\"",
-        "event \"tool_execution_end\"",
-        "event \"agent_start\"",
-        "command /todos",
-        "shortcut ctrl+shift+t"
-      ]
-    },
-    {
-      "name": "openwiki",
-      "version": "0.7.2",
-      "monthly": 197413,
-      "description": "A CLI that uses a DeepAgents documentation agent to generate and maintain an OpenWiki for a codebase.",
-      "skills": {
-        "found": 1,
-        "loaded": [
-          "openwiki"
-        ],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [
-        "openwiki_begin",
-        "openwiki_finish",
-        "openwiki_inspect_page_claims",
-        "openwiki_next_page",
-        "openwiki_submit_page",
-        "openwiki_submit_plan"
-      ],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded openwiki.js: events session_shutdown; tools openwiki_begin, openwiki_submit_plan, openwiki_next_page, openwiki_inspect_page_claims, openwiki_submit_page, openwiki_finish"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 1,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "works",
-      "detail": "6 tools, 1 skill",
-      "ignored": []
-    },
-    {
-      "name": "pi-goal-x",
-      "version": "0.32.3",
-      "monthly": 141230,
-      "description": "Adds /goal to pi: conversational goal planning, flexible or ordered goals, persistent progress, and an independent completion auditor.",
-      "skills": {
-        "found": 0,
-        "loaded": [],
-        "errors": []
-      },
-      "loaded": false,
-      "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: goal.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)",
-      "rows": [
-        {
-          "id": "pi",
-          "state": "failed",
-          "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: goal.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded goal.ts: events before_provider_request, context, agent_start, message_start, turn_start, tool_call, tool_execution_end, turn_end, message_end, session_start, session_before_compact, session_compact, session_compact_failed, session_tree, before_agent_start, agent_end, agent_settled, session_shutdown; tools get_goal, create_goal, update_goal, set_goal_tasks, update_goal_task, goal_question, goal_questionnaire, propose_goal_draft"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 0,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "refused",
-      "detail": "pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: goal.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
-    },
-    {
-      "name": "@plannotator/pi-extension",
-      "version": "0.28.22",
-      "monthly": 133196,
-      "description": "Plannotator Pi extension - interactive plan review with annotations, annotate agent messages, and review code/PRs",
+      "name": "pi-context-view",
+      "version": "0.11.1",
+      "monthly": 196060,
+      "description": "Pi extension to visualize context usage and inspect the hidden parts: base prompt, tools defs, and extension injections",
       "skills": {
         "found": 0,
         "loaded": [],
@@ -564,631 +890,15 @@
       "logs": [
         {
           "level": "debug",
-          "message": "[pi] loaded pi-extension: events turn_start, turn_end, message_start, message_update, tool_execution_start, agent_end, agent_settled, session_shutdown, session_start, resources_discover, tool_call, before_agent_start, session_compact, session_tree; tools plannotator_mark_done, plannotator_submit_plan"
+          "message": "[pi] pi.exec allowed: nothing"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        },
-        {
-          "level": "info",
-          "message": "[pi] not available in yoagent, ignored: pi-extension: event \"turn_start\"; pi-extension: event \"turn_end\"; pi-extension: event \"message_start\"; pi-extension: event \"message_update\"; pi-extension: event \"tool_execution_start\"; pi-extension: event \"agent_end\"; pi-extension: event \"agent_settled\"; pi-extension: event \"resources_discover\"; pi-extension: event \"session_compact\"; pi-extension: event \"session_tree\"; pi-extension: command /plannotator-plan-mode; pi-extension: command /plannotator-review; pi-extension: command /plannotator-annotate; pi-extension: command /plannotator-last; pi-extension: shortcut ctrl+alt+p; pi-extension: flag --plan"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 0,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "works, partly",
-      "detail": "tool-call hooks",
-      "ignored": [
-        "event \"turn_start\"",
-        "event \"turn_end\"",
-        "event \"message_start\"",
-        "event \"message_update\"",
-        "event \"tool_execution_start\"",
-        "event \"agent_end\"",
-        "event \"agent_settled\"",
-        "event \"resources_discover\"",
-        "event \"session_compact\"",
-        "event \"session_tree\"",
-        "command /plannotator-plan-mode",
-        "command /plannotator-review",
-        "command /plannotator-annotate",
-        "command /plannotator-last",
-        "shortcut ctrl+alt+p",
-        "flag --plan"
-      ]
-    },
-    {
-      "name": "@companion-ai/feynman",
-      "version": "0.5.47",
-      "monthly": 119524,
-      "description": "The open source AI research agent.",
-      "skills": {
-        "found": 16,
-        "loaded": [
-          "alpha-research",
-          "autoresearch",
-          "deep-research",
-          "docker",
-          "eli5",
-          "literature-review",
-          "ml-training-recipe",
-          "paper-code-audit",
-          "paper-writing",
-          "pdf-explore",
-          "preview",
-          "replication",
-          "research-review",
-          "session-log",
-          "session-search",
-          "source-comparison"
-        ],
-        "errors": []
-      },
-      "loaded": false,
-      "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: research-tools.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)",
-      "rows": [
-        {
-          "id": "pi",
-          "state": "failed",
-          "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: research-tools.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded research-tools.ts: events session_start, session_shutdown, before_agent_start, tool_result, message_end, agent_settled, before_provider_request; tools alpha_annotate_paper, alpha_list_annotations, hf_dataset_info, hf_repo_files, hf_repo_read_file, feynman_science_database_search"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 16,
-        "prompts": 11,
-        "themes": 1
-      },
-      "result": "refused",
-      "detail": "pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: research-tools.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced) Its 16 skills still load with yoagent's skills loader."
-    },
-    {
-      "name": "bigpowers",
-      "version": "2.88.9",
-      "monthly": 115055,
-      "description": "73 agent skills synthesizing 17 years of software engineering discipline into a prescriptive methodology for solo developers",
-      "skills": {
-        "found": 81,
-        "loaded": [
-          "align-grid",
-          "assess-impact",
-          "audit-code",
-          "audit-plan",
-          "build-epic",
-          "change-request",
-          "commit-message",
-          "compose-workflow",
-          "context7-mcp",
-          "craft-skill",
-          "deepen-architecture",
-          "define-language",
-          "define-success",
-          "delegate-task",
-          "deploy",
-          "design-interface",
-          "develop-tdd",
-          "diagnose-root",
-          "diagnose-stall",
-          "dispatch-agents",
-          "edit-document",
-          "elaborate-spec",
-          "enforce-first",
-          "evolve-skill",
-          "execute-plan",
-          "extract-design",
-          "find-way",
-          "fix-bug",
-          "gate-trace",
-          "generate-allure-report",
-          "grill-me",
-          "grill-with-docs",
-          "guard-git",
-          "harden-vps",
-          "hook-commits",
-          "inspect-quality",
-          "investigate-bug",
-          "kickoff-branch",
-          "maintain-wiki",
-          "map-codebase",
-          "migrate-spec",
-          "model-domain",
-          "orchestrate-project",
-          "organize-workspace",
-          "plan-refactor",
-          "plan-release",
-          "plan-tests",
-          "plan-work",
-          "publish-package",
-          "quick-fix",
-          "release-branch",
-          "request-review",
-          "research-first",
-          "reset-baseline",
-          "respond-review",
-          "run-benchmark",
-          "run-evals",
-          "run-planning",
-          "scope-work",
-          "search-skills",
-          "security-review",
-          "seed-conventions",
-          "session-state",
-          "setup-environment",
-          "simple-english",
-          "simulate-agents",
-          "slice-tasks",
-          "smoke-test",
-          "spike-prototype",
-          "stocktake-skills",
-          "survey-context",
-          "terse-mode",
-          "trace-requirement",
-          "using-bigpowers",
-          "validate-contracts",
-          "validate-fix",
-          "verify-work",
-          "visual-dashboard",
-          "wire-ci",
-          "wire-observability",
-          "write-document"
-        ],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [
-        "bigpowers_skill"
-      ],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded omp-hooks.ts: events session_start, tool_call; tools bigpowers_skill"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] loaded index.ts: events none; tools none"
         },
         {
           "level": "info",
-          "message": "[pi info] bigpowers: 81 skills loaded"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 81,
-        "prompts": 81,
-        "themes": 0
-      },
-      "result": "works",
-      "detail": "1 tool, tool-call hooks, 81 skills",
-      "ignored": []
-    },
-    {
-      "name": "pi-powerline-footer",
-      "version": "0.20.1",
-      "monthly": 104616,
-      "description": "Powerline-style status bar extension for pi coding agent",
-      "skills": {
-        "found": 0,
-        "loaded": [],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded index.ts: events session_start, session_shutdown, tool_result, user_bash, model_select, thinking_level_select, session_tree, session_info_changed, before_agent_start, input, agent_start, message_update, message_start, message_end, turn_end, session_before_compact, session_compact, session_compact_failed, agent_settled, tool_call, agent_end; tools none"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        },
-        {
-          "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.ts: event \"user_bash\"; index.ts: event \"model_select\"; index.ts: event \"thinking_level_select\"; index.ts: event \"session_tree\"; index.ts: event \"session_info_changed\"; index.ts: event \"agent_start\"; index.ts: event \"message_update\"; index.ts: event \"message_start\"; index.ts: event \"turn_end\"; index.ts: event \"session_before_compact\"; index.ts: event \"session_compact\"; index.ts: event \"session_compact_failed\"; index.ts: event \"agent_settled\"; index.ts: event \"agent_end\"; index.ts: command /cd; index.ts: command /reply; index.ts: command /queue; index.ts: command /powerline; index.ts: command /stash-history; index.ts: command /bash-mode; index.ts: command /powerline-perf; index.ts: command /bash-reset; index.ts: command /vibe"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 0,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "works, partly",
-      "detail": "tool-call hooks, input hooks, message_end checked each run (a rewrite would stop it)",
-      "ignored": [
-        "event \"user_bash\"",
-        "event \"model_select\"",
-        "event \"thinking_level_select\"",
-        "event \"session_tree\"",
-        "event \"session_info_changed\"",
-        "event \"agent_start\"",
-        "event \"message_update\"",
-        "event \"message_start\"",
-        "event \"turn_end\"",
-        "event \"session_before_compact\"",
-        "event \"session_compact\"",
-        "event \"session_compact_failed\"",
-        "event \"agent_settled\"",
-        "event \"agent_end\"",
-        "command /cd",
-        "command /reply",
-        "command /queue",
-        "command /powerline",
-        "command /stash-history",
-        "command /bash-mode",
-        "command /powerline-perf",
-        "command /bash-reset",
-        "command /vibe"
-      ]
-    },
-    {
-      "name": "context-mode",
-      "version": "1.0.169",
-      "monthly": 102090,
-      "description": "MCP plugin that saves 98% of your context window. Works with Claude Code, Gemini CLI, VS Code Copilot, OpenCode, and Codex CLI. Sandboxed code execution, FTS5 knowledge base, and intent-driven search.",
-      "skills": {
-        "found": 8,
-        "loaded": [
-          "context-mode",
-          "ctx-doctor",
-          "ctx-index",
-          "ctx-insight",
-          "ctx-purge",
-          "ctx-search",
-          "ctx-stats",
-          "ctx-upgrade"
-        ],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded extension.js: events session_start, tool_call, tool_result, before_agent_start, context, before_provider_response, turn_end, session_before_compact, session_compact, session_shutdown; tools none"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        },
-        {
-          "level": "info",
-          "message": "[pi] not available in yoagent, ignored: extension.js: event \"before_provider_response\"; extension.js: event \"turn_end\"; extension.js: event \"session_before_compact\"; extension.js: event \"session_compact\"; extension.js: command /ctx-stats; extension.js: command /ctx-doctor"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 8,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "works, partly",
-      "detail": "tool-call hooks, 8 skills, context checked each run (a rewrite would stop it)",
-      "ignored": [
-        "event \"before_provider_response\"",
-        "event \"turn_end\"",
-        "event \"session_before_compact\"",
-        "event \"session_compact\"",
-        "command /ctx-stats",
-        "command /ctx-doctor"
-      ]
-    },
-    {
-      "name": "pi-lens",
-      "version": "4.4.3",
-      "monthly": 101483,
-      "description": "Real-time code feedback for pi — LSP, linters, formatters, type-checking, structural analysis & booboo",
-      "skills": {
-        "found": 4,
-        "loaded": [
-          "pi-lens-ast-grep",
-          "pi-lens-lsp-navigation",
-          "pi-lens-write-ast-grep-rule",
-          "pi-lens-write-tree-sitter-rule"
-        ],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [
-        "effective_config",
-        "lens_diagnostics",
-        "module_report",
-        "pi_lens_activate_tools",
-        "project_report",
-        "read_enclosing",
-        "read_symbol",
-        "symbol_search"
-      ],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded index.js: events resources_discover, session_start, session_tree, tool_call, tool_result, tool_execution_end, turn_start, agent_end, turn_end, agent_settled, session_shutdown, message_end, context; tools lens_diagnostics, symbol_search, effective_config, project_report, module_report, read_symbol, read_enclosing, pi_lens_activate_tools, ast_grep_search, ast_grep_replace, ast_grep_outline, lsp_navigation, lens_diagnostic_mark"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        },
-        {
-          "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.js: event \"resources_discover\"; index.js: event \"session_tree\"; index.js: event \"tool_execution_end\"; index.js: event \"turn_start\"; index.js: event \"agent_end\"; index.js: event \"turn_end\"; index.js: event \"agent_settled\"; index.js: command /lens-toggle; index.js: command /lens-context-toggle; index.js: command /lens-widget-toggle; index.js: command /lens-tdi; index.js: command /lens-map; index.js: command /lens-health; index.js: command /lens-perf; index.js: command /lens-tools; index.js: command /lens-allow-edit; index.js: flag --no-lens; index.js: flag --no-lsp; index.js: flag --no-autoformat; index.js: flag --immediate-format; index.js: flag --no-autofix; index.js: flag --no-tests; index.js: flag --no-delta; index.js: flag --lens-guard; index.js: flag --lens-checkout-guard; index.js: flag --no-opengrep; index.js: flag --no-read-guard; index.js: flag --no-lens-context; index.js: flag --lens-turn-summary; index.js: flag --lens-actionable-warnings; index.js: flag --lens-actionable-warning-actions; index.js: flag --lens-actionable-warning-autofix; index.js: flag --lens-actionable-warning-all; index.js: flag --lens-compact-tool-line; index.js: flag --lens-compact-lsp-status; index.js: flag --lens-hide-lsp-status; index.js: flag --lens-compact-widget; index.js: flag --no-lazy-tools; index.js: flag --lens-turn-end-madge; index.js: flag --no-knip; index.js: flag --no-jscpd; index.js: flag --no-madge; index.js: flag --no-gitleaks; index.js: flag --no-govulncheck; index.js: flag --no-dead-code; index.js: flag --no-complexity; index.js: flag --no-tool; index.js: renderers"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 4,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "works, partly",
-      "detail": "8 tools, tool-call hooks, 4 skills, message_end and context checked each run (a rewrite would stop it)",
-      "ignored": [
-        "event \"resources_discover\"",
-        "event \"session_tree\"",
-        "event \"tool_execution_end\"",
-        "event \"turn_start\"",
-        "event \"agent_end\"",
-        "event \"turn_end\"",
-        "event \"agent_settled\"",
-        "command /lens-toggle",
-        "command /lens-context-toggle",
-        "command /lens-widget-toggle",
-        "command /lens-tdi",
-        "command /lens-map",
-        "command /lens-health",
-        "command /lens-perf",
-        "command /lens-tools",
-        "command /lens-allow-edit",
-        "flag --no-lens",
-        "flag --no-lsp",
-        "flag --no-autoformat",
-        "flag --immediate-format",
-        "flag --no-autofix",
-        "flag --no-tests",
-        "flag --no-delta",
-        "flag --lens-guard",
-        "flag --lens-checkout-guard",
-        "flag --no-opengrep",
-        "flag --no-read-guard",
-        "flag --no-lens-context",
-        "flag --lens-turn-summary",
-        "flag --lens-actionable-warnings",
-        "flag --lens-actionable-warning-actions",
-        "flag --lens-actionable-warning-autofix",
-        "flag --lens-actionable-warning-all",
-        "flag --lens-compact-tool-line",
-        "flag --lens-compact-lsp-status",
-        "flag --lens-hide-lsp-status",
-        "flag --lens-compact-widget",
-        "flag --no-lazy-tools",
-        "flag --lens-turn-end-madge",
-        "flag --no-knip",
-        "flag --no-jscpd",
-        "flag --no-madge",
-        "flag --no-gitleaks",
-        "flag --no-govulncheck",
-        "flag --no-dead-code",
-        "flag --no-complexity",
-        "flag --no-tool",
-        "renderers"
-      ]
-    },
-    {
-      "name": "@dietrichgebert/ponytail",
-      "version": "5.3.1",
-      "monthly": 101019,
-      "description": "Lazy senior dev mode for AI agents. The best code is the code you never wrote.",
-      "skills": {
-        "found": 6,
-        "loaded": [
-          "ponytail",
-          "ponytail-audit",
-          "ponytail-debt",
-          "ponytail-gain",
-          "ponytail-help",
-          "ponytail-review"
-        ],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 2860,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded index.js: events input, session_start, session_tree, session_switch, session_branch, agent_start, agent_end, before_agent_start; tools none"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        },
-        {
-          "level": "info",
-          "message": "[pi info] Ponytail loaded: full"
-        },
-        {
-          "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.js: event \"session_tree\"; index.js: event \"session_switch\"; index.js: event \"session_branch\"; index.js: event \"agent_start\"; index.js: event \"agent_end\"; index.js: command /ponytail; index.js: command /ponytail-review; index.js: command /ponytail-audit; index.js: command /ponytail-gain; index.js: command /ponytail-debt; index.js: command /ponytail-help"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 1,
-        "skills": 6,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "works, partly",
-      "detail": "input hooks, prompt additions, 6 skills",
-      "ignored": [
-        "event \"session_tree\"",
-        "event \"session_switch\"",
-        "event \"session_branch\"",
-        "event \"agent_start\"",
-        "event \"agent_end\"",
-        "command /ponytail",
-        "command /ponytail-review",
-        "command /ponytail-audit",
-        "command /ponytail-gain",
-        "command /ponytail-debt",
-        "command /ponytail-help"
-      ]
-    },
-    {
-      "name": "pi-background-tasks",
-      "version": "2.6.10",
-      "monthly": 97554,
-      "description": "Pi extension for durable background shell tasks, read-only delegated agents, local attested Pi runs, and fixed-purpose Fusion workflows through child Pi processes.",
-      "skills": {
-        "found": 0,
-        "loaded": [],
-        "errors": []
-      },
-      "loaded": false,
-      "error": "plugin failed: Error: pi extensions failed in session_start: anthropic-attribution.js: Cannot read properties of undefined (reading 'getProvider')",
-      "rows": [
-        {
-          "id": "pi",
-          "state": "failed",
-          "error": "plugin failed: Error: pi extensions failed in session_start: anthropic-attribution.js: Cannot read properties of undefined (reading 'getProvider')"
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded anthropic-attribution.js: events session_start, session_shutdown; tools none"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] loaded background-tasks.js: events before_agent_start, session_shutdown, session_start; tools fusion_reason, fusion_investigate, fusion_research, fusion_validate, bg_delegate, bg_result, bg_run, bg_run_pi_attested, bg_status, bg_logs, bg_kill"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        }
-      ],
-      "ecosystem": "pi",
-      "stderr": "",
-      "resources": {
-        "extensions": 2,
-        "skills": 0,
-        "prompts": 0,
-        "themes": 0
-      },
-      "result": "refused",
-      "detail": "its session_start failed, so the adapter did not load it: anthropic-attribution.js: Cannot read properties of undefined (reading 'getProvider')"
-    },
-    {
-      "name": "@langchain/langsmith-pi-extension",
-      "version": "0.2.1",
-      "monthly": 89876,
-      "description": "LangSmith extension for Pi Coding Agent",
-      "skills": {
-        "found": 0,
-        "loaded": [],
-        "errors": []
-      },
-      "loaded": true,
-      "rows": [
-        {
-          "id": "pi",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "without": [],
-      "tools": [],
-      "note_chars": 0,
-      "logs": [
-        {
-          "level": "debug",
-          "message": "[pi] loaded index.js: events session_start; tools none"
-        },
-        {
-          "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
-        },
-        {
-          "level": "info",
-          "message": "[pi] not available in yoagent, ignored: index.js: command /langsmith-tracing"
+          "message": "[pi] not available in yoagent, ignored: index.ts: command /context"
         }
       ],
       "ecosystem": "pi",
@@ -1202,39 +912,208 @@
       "result": "nothing to use",
       "detail": "loads; everything it registers is ignored here",
       "ignored": [
-        "command /langsmith-tracing"
+        "command /context"
       ]
     },
     {
-      "name": "@narumitw/pi-usage",
-      "version": "0.66.0",
-      "monthly": 83788,
-      "description": "Pi extension that shows current-account usage and DeepSeek API balance for supported providers.",
+      "name": "@tintinweb/pi-subagents",
+      "version": "0.27.0",
+      "monthly": 187742,
+      "description": "Claude Code-like subagents and workflow orchestration for the pi coding agent — parallel execution, live widget, fleet view, custom agent types, mid-run steering, dynamic workflows, Claude Code compatibility, look and feel.",
+      "skills": {
+        "found": 1,
+        "loaded": [
+          "workflow-authoring"
+        ],
+        "errors": []
+      },
+      "loaded": true,
+      "rows": [
+        {
+          "id": "pi",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "without": [],
+      "tools": [
+        "Agent",
+        "SubagentWorkflow",
+        "get_subagent_result",
+        "steer_subagent"
+      ],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.ts: events before_agent_start, session_start, input, session_before_switch, session_shutdown, tool_execution_start, turn_end, agent_end, agent_settled, agent_start, agent_before_settle; tools Agent, SubagentWorkflow, get_subagent_result, steer_subagent"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/@tintinweb__pi-subagents/node_modules/@tintinweb/pi-subagents/src/index.ts): ctx.isProjectTrusted() → false"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.ts: event \"session_before_switch\"; index.ts: event \"agent_settled\"; index.ts: event \"agent_before_settle\"; index.ts: command /agents; index.ts: flag --subagents-workflow-file; index.ts: renderers"
+        },
+        {
+          "level": "warn",
+          "message": "[pi] unloading before the observers were done: no agent_end within 5 s for run(s) probe (dropped if it comes later)"
+        },
+        {
+          "level": "warn",
+          "message": "[pi] /tmp/yoagent-matrix-0dl5zp/pi/@tintinweb__pi-subagents/node_modules/@tintinweb/pi-subagents/src/index.ts: refused pi.exec(\"git\") is not allowed by the host (the adapter's `exec` / `execFor` setting)"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 1,
+        "skills": 1,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works, partly",
+      "detail": "4 tools, input hooks, 1 skill",
+      "ignored": [
+        "event \"session_before_switch\"",
+        "event \"agent_settled\"",
+        "event \"agent_before_settle\"",
+        "command /agents",
+        "flag --subagents-workflow-file",
+        "renderers"
+      ]
+    },
+    {
+      "name": "pi-deltabox",
+      "version": "0.1.7",
+      "monthly": 186869,
+      "description": "Pi extension: agent-native sandbox sessions with diff/commit/abort, powered by deltabox-lite",
       "skills": {
         "found": 0,
         "loaded": [],
         "errors": []
       },
-      "loaded": false,
-      "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: index.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)",
+      "loaded": true,
       "rows": [
         {
           "id": "pi",
-          "state": "failed",
-          "error": "plugin failed: Error: pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: index.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
+          "state": "active",
+          "error": null
         }
       ],
-      "without": [],
-      "tools": [],
+      "without": [
+        "bash"
+      ],
+      "tools": [
+        "bash",
+        "edit",
+        "find",
+        "grep",
+        "ls",
+        "read",
+        "write"
+      ],
       "note_chars": 0,
       "logs": [
         {
           "level": "debug",
-          "message": "[pi] loaded index.ts: events session_start, session_tree, model_select, turn_start, session_shutdown, before_provider_request, message_end; tools none"
+          "message": "[pi] pi.exec allowed: nothing"
         },
         {
           "level": "debug",
-          "message": "[pi] no host ui (print mode): service pi-host-ui is not available"
+          "message": "[pi] loaded extension.js: events tool_call, session_start, session_shutdown, before_agent_start, agent_end; tools read, write, edit, bash, grep, find, ls"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi info] Deltabox changes are host-visible immediately; commit accepts and abort reverts them."
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: extension.js: command /deltabox-status; extension.js: command /deltabox-review; extension.js: command /deltabox-commit; extension.js: command /deltabox-abort; extension.js: command /deltabox-sync; extension.js: command /deltabox-skip; extension.js: command /deltabox-diff; extension.js: command /deltabox-mode; extension.js: command /deltabox-exit"
+        },
+        {
+          "level": "warn",
+          "message": "[pi] unloading before the observers were done: no agent_end within 5 s for run(s) probe (dropped if it comes later)"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "rutis: pi: failed: Error: a pi extension's tool \"bash\" is named like yoagent's built-in \"bash\"; if the host installs that one too, it runs instead of the pi tool. Leave yoagent's out and list it in withoutBuiltins",
+      "resources": {
+        "extensions": 1,
+        "skills": 0,
+        "prompts": 0,
+        "themes": 0
+      },
+      "result": "works, partly",
+      "detail": "7 tools, tool-call hooks, replaces yoagent's bash",
+      "ignored": [
+        "command /deltabox-status",
+        "command /deltabox-review",
+        "command /deltabox-commit",
+        "command /deltabox-abort",
+        "command /deltabox-sync",
+        "command /deltabox-skip",
+        "command /deltabox-diff",
+        "command /deltabox-mode",
+        "command /deltabox-exit"
+      ]
+    },
+    {
+      "name": "pi-schedule-prompt",
+      "version": "0.5.1",
+      "monthly": 154454,
+      "description": "Pi's Heartbeat - A pi extension for scheduling recurring and one-shot main agent or background prompts with cron-like functionality",
+      "skills": {
+        "found": 0,
+        "loaded": [],
+        "errors": []
+      },
+      "loaded": true,
+      "rows": [
+        {
+          "id": "pi",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "without": [],
+      "tools": [
+        "schedule_prompt"
+      ],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.ts: events session_start, session_shutdown, agent_start, agent_settled, input, user_bash, ui_prompt_start, ui_prompt_end; tools schedule_prompt"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-schedule-prompt/node_modules/pi-schedule-prompt/src/index.ts): ctx.isProjectTrusted() → false"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.ts: event \"agent_settled\"; index.ts: event \"user_bash\"; index.ts: event \"ui_prompt_start\"; index.ts: event \"ui_prompt_end\"; index.ts: command /schedule-prompt; index.ts: renderers"
         }
       ],
       "ecosystem": "pi",
@@ -1245,20 +1124,159 @@
         "prompts": 0,
         "themes": 0
       },
-      "result": "refused",
-      "detail": "pi extensions handle events yoagent never fires, which would decide or rewrite what the agent does: index.ts: event \"before_provider_request\" (list an event in allowUnmapped to accept that it goes unenforced)"
+      "result": "works, partly",
+      "detail": "1 tool, input hooks",
+      "ignored": [
+        "event \"agent_settled\"",
+        "event \"user_bash\"",
+        "event \"ui_prompt_start\"",
+        "event \"ui_prompt_end\"",
+        "command /schedule-prompt",
+        "renderers"
+      ]
+    },
+    {
+      "name": "pi-extensible-workflows",
+      "version": "6.4.0",
+      "monthly": 152036,
+      "description": "Deterministic multi-agent workflow orchestration and codemode scripts for Pi",
+      "skills": {
+        "found": 0,
+        "loaded": [],
+        "errors": []
+      },
+      "loaded": true,
+      "rows": [
+        {
+          "id": "pi",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "without": [],
+      "tools": [
+        "subagents_inspect",
+        "subagents_retry",
+        "subagents_run",
+        "subagents_steer",
+        "subagents_stop",
+        "workflow",
+        "workflow_catalog",
+        "workflow_respond",
+        "workflow_resume",
+        "workflow_retry",
+        "workflow_status",
+        "workflow_stop"
+      ],
+      "note_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[pi] pi.exec allowed: nothing"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.js: events none; tools none"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.js: events session_start, session_shutdown, resources_discover, tool_result; tools workflow_respond, workflow_stop, workflow_status, workflow_retry, workflow_resume, workflow"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.js: events session_start, session_shutdown; tools subagents_run, subagents_inspect, subagents_steer, subagents_stop, subagents_retry"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] loaded index.js: events session_shutdown; tools none"
+        },
+        {
+          "level": "debug",
+          "message": "[pi] no host ui (print mode)"
+        },
+        {
+          "level": "info",
+          "message": "[pi] fixed answer (/tmp/yoagent-matrix-0dl5zp/pi/pi-extensible-workflows/node_modules/pi-extensible-workflows/dist/src/index.js): ctx.isProjectTrusted() → false"
+        },
+        {
+          "level": "info",
+          "message": "[pi] not available in yoagent, ignored: index.js: event \"resources_discover\"; index.js: command /workflow; index.js: command /agents; index.js: renderers; index.js: command /subagents"
+        }
+      ],
+      "ecosystem": "pi",
+      "stderr": "",
+      "resources": {
+        "extensions": 4,
+        "skills": 0,
+        "prompts": 8,
+        "themes": 0
+      },
+      "result": "works, partly",
+      "detail": "12 tools, tool-call hooks",
+      "ignored": [
+        "event \"resources_discover\"",
+        "command /workflow",
+        "command /agents",
+        "renderers",
+        "command /subagents"
+      ]
     }
   ],
   "dsh": [
     {
+      "name": "dsh-mobile-plugin",
+      "version": "0.5.237",
+      "monthly": 11629888,
+      "description": "Mobile API (/api/mobile/v1) and relay client for the DSH mobile app — desktop profile build (dsh 0.2.x / 0.3.x / 0.4.x, peers resolved by the host)",
+      "services": {
+        "present": [],
+        "missing": [
+          "webServer"
+        ],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "dsh-mobile",
+          "state": "waiting",
+          "error": null
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-settings",
+        "@deepseek-ai/dsh-tools"
+      ],
+      "inject": [
+        "webServer"
+      ],
+      "importErrors": {},
+      "installNote": "installed without npm resolving its peers",
+      "result": "needs a DSH host",
+      "detail": "waits for services yoagent's DSH runtime does not run: webServer. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
+    },
+    {
       "name": "dshmarket",
-      "version": "1.66.28",
-      "monthly": 596609,
+      "version": "1.89.4",
+      "monthly": 1418301,
       "description": "Visual plugin market inside DeepSeek Harness — browse, search, and one-click install community plugins. · DSH 可视化插件市场：逛一逛，点一下，装好。",
       "services": {
         "present": [],
         "missing": [],
-        "importErrors": {}
+        "importErrors": {},
+        "lookupErrors": {}
       },
       "rows": [
         {
@@ -1269,7 +1287,12 @@
       ],
       "tools": [],
       "guidance_chars": 0,
-      "logs": [],
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
       "ecosystem": "dsh",
       "stderr": "",
       "client": true,
@@ -1282,143 +1305,543 @@
       "detail": "starts, but adds no tools or guidance (UI, settings or server features). Its web UI needs DSH's web client."
     },
     {
-      "name": "@michengai/dsh-skills-manager",
-      "version": "1.1.23",
-      "monthly": 209555,
-      "description": "DSH Skills Manager — 在 DeepSeek Harness 中统一加载并安全管理本机 Agent Skills · Load and safely manage local Agent Skills in DSH",
+      "name": "dsh-skillpie",
+      "version": "2.5.1",
+      "monthly": 1278826,
+      "description": "SkillPie skill library for DeepSeek Harness: a Skills tab beside Discover on the Plugins page - search and install agent skills, pairing sign-in, unlock paid skills with points, WeChat Pay top-up and membership, publish your own skills.",
       "services": {
-        "present": [
-          "skills",
-          "tools"
-        ],
-        "missing": [
-          "webServer",
-          "sessions"
-        ],
-        "importErrors": {}
+        "present": [],
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
       },
       "rows": [
         {
-          "id": "skills-manager",
+          "id": "dsh-skillpie",
           "state": "active",
           "error": null
         }
       ],
       "tools": [],
       "guidance_chars": 0,
-      "logs": [],
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
       "ecosystem": "dsh",
       "stderr": "",
       "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-host-webserver",
-        "@deepseek-ai/dsh-session",
-        "@deepseek-ai/dsh-skill",
-        "@deepseek-ai/dsh-tools",
-        "@deepseek-ai/dsh-web-app"
-      ],
-      "inject": [
-        "webServer",
-        "skills",
-        "tools",
-        "sessions"
-      ],
-      "importErrors": {},
-      "installNote": "installed without npm resolving its peers",
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: webServer, sessions. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
-    },
-    {
-      "name": "@michengai/dsh-archive-manager",
-      "version": "1.0.20",
-      "monthly": 186731,
-      "description": "归档、恢复、收藏和永久删除会话，并诊断损坏的会话日志。 · Archive, restore, favorite, and permanently delete sessions, and diagnose damaged session logs.",
-      "services": {
-        "present": [],
-        "missing": [],
-        "importErrors": {
-          "@michengai/dsh-archive-manager": "Cannot find package '@deepseek-ai/dsh-spill' imported from /tmp/yoagent-matrix-byZAX7/dsh/@michengai__dsh-archive-manager/node_modules/@deepseek-ai/dsh-spill-local/lib/index.js"
-        }
-      },
-      "rows": [
-        {
-          "id": "ui-workspace-archive-manager",
-          "state": "unresolved",
-          "error": "cannot load \"@michengai/dsh-archive-manager\": Error: Cannot find package '@deepseek-ai/dsh-spill' imported from /tmp/yoagent-matrix-byZAX7/dsh/@michengai__dsh-archive-manager/node_modules/@deepseek-ai/dsh-spill-local/lib/index.js"
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-client-connection",
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-store",
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-primitives",
-        "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-workspace",
-        "@deepseek-ai/dsh-host-webserver",
-        "@deepseek-ai/dsh-session",
-        "@deepseek-ai/dsh-session-format-catalog",
-        "@deepseek-ai/dsh-session-projection-cache",
-        "@deepseek-ai/dsh-spill-local",
-        "@deepseek-ai/dsh-storage-domain",
-        "@deepseek-ai/dsh-typert-protocol",
-        "@deepseek-ai/dsh-typert-registry",
-        "@deepseek-ai/dsh-workspace"
-      ],
-      "inject": [],
-      "importErrors": {
-        "ui-workspace-archive-manager": "Cannot find package '@deepseek-ai/dsh-spill' imported from /tmp/yoagent-matrix-byZAX7/dsh/@michengai__dsh-archive-manager/node_modules/@deepseek-ai/dsh-spill-local/lib/index.js"
-      },
-      "installNote": "installed without npm resolving its peers",
-      "result": "needs a DSH host",
-      "detail": "loads DSH packages an agent library does not ship: @deepseek-ai/dsh-spill. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
-    },
-    {
-      "name": "dsh-whale-widget",
-      "version": "0.4.2",
-      "monthly": 186009,
-      "description": "DSH Web 界面右下角的 DeepSeek 余额小鲸鱼挂件:余额/今日已用/峰谷定价、自定义泡泡点击序列(文本/余额/今日/峰谷/图片/随机语句与并列加权选择)、逐行样式与字体、悬浮快捷编辑、音效与每轮消耗、自定义角色/动图/音效、吸附与翻转自定义",
-      "services": {
-        "present": [],
-        "missing": [],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "dsh-whale-widget",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": false,
       "peers": [],
       "inject": [],
       "importErrors": {},
       "result": "not applicable",
-      "detail": "starts, but adds no tools or guidance (UI, settings or server features)."
+      "detail": "starts, but adds no tools or guidance (UI, settings or server features). Its web UI needs DSH's web client."
     },
     {
-      "name": "dsh-cost-meter",
-      "version": "1.8.35",
-      "monthly": 111200,
-      "description": "DeepSeek Harness 会话费用统计插件:本会话成本、当日费用、历史记录与官方价格同步,支持多厂商多模型价格计费(内置 170+ 模型 ID 价格目录与自动匹配)、主流 Coding Plan 订阅额度查询与显示(13 家,含 OpenDesign 工作区查询、含小米 MiMo Token Plan 控制台 Cookie 查询、SCNet Token Plan 本地 Credits 计量与火山方舟 Volcano Ark Coding Plan AK/SK 签名查询)、自定义 Provider ",
+      "name": "dsh-tokenbank",
+      "version": "0.3.32",
+      "monthly": 1135895,
+      "description": "DSH 免费模型插件：注册免费领 TOKEN，一键接入 TokenBank 免费模型并自动同步；支持会员专享模型、余额与微信充值、TOKEN 交易行情与排行榜、API Key 托管生息和低余额提醒。官网：https://bank.skillpie.cn",
       "services": {
         "present": [],
         "missing": [],
-        "importErrors": {}
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "dsh-tokenbank",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [],
+      "inject": [],
+      "importErrors": {},
+      "result": "not applicable",
+      "detail": "starts, but adds no tools or guidance (UI, settings or server features). Its web UI needs DSH's web client."
+    },
+    {
+      "name": "dsh-remote",
+      "version": "2.9.1",
+      "monthly": 805986,
+      "description": "SSH remote workspaces for DeepSeek Harness: parallel projects across hosts, remote file browsing and editing, recursive search, terminals, Git diffs, and workspace-bound Agent tools to edit, build and test remotely. Optional IDE layout.",
+      "services": {
+        "present": [
+          "tools",
+          "systemPrompt"
+        ],
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "dsh-remote",
+          "state": "failed",
+          "error": "Error: cannot get property \"loader\" without inject"
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "rutis: dsh-remote: failed: Error: cannot get property \"loader\" without inject",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-commands",
+        "@deepseek-ai/dsh-host-webserver",
+        "@deepseek-ai/dsh-system-prompt",
+        "@deepseek-ai/dsh-tools"
+      ],
+      "inject": [
+        "tools",
+        "systemPrompt"
+      ],
+      "importErrors": {},
+      "installNote": "installed without npm resolving its peers",
+      "result": "failed",
+      "detail": "dsh-remote: failed Error: cannot get property \"loader\" without inject"
+    },
+    {
+      "name": "dsh-windows-mcp",
+      "version": "0.2.26",
+      "monthly": 780296,
+      "description": "Windows desktop automation for DeepSeek Harness — plugs CursorTouch/Windows-MCP (screenshot, UI automation, input, clipboard, processes, registry) into DSH through the official MCP client bridge.",
+      "services": {
+        "present": [],
+        "missing": [],
+        "importErrors": {
+          "@deepseek-ai/dsh-mcp-client": "Cannot find module '@deepseek-ai/dsh-mcp-client'\nRequire stack:\n- /tmp/yoagent-matrix-0dl5zp/dsh/dsh-windows-mcp/package.json"
+        },
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "windows-mcp-plugin",
+          "state": "active",
+          "error": null
+        },
+        {
+          "id": "windows-mcp-bridge",
+          "state": "disabled",
+          "error": null
+        }
+      ],
+      "tools": [
+        "windows_computer_use",
+        "windows_desktop",
+        "windows_mcp_doctor"
+      ],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [],
+      "inject": [],
+      "importErrors": {
+        "windows-mcp-bridge": "Cannot find module '@deepseek-ai/dsh-mcp-client'\nRequire stack:\n- /tmp/yoagent-matrix-0dl5zp/dsh/dsh-windows-mcp/package.json"
+      },
+      "result": "failed",
+      "detail": "windows-mcp-bridge: disabled "
+    },
+    {
+      "name": "dsh-windows-parallel-mcp",
+      "version": "0.40.1",
+      "monthly": 506402,
+      "description": "A computer use deeply shaped by SkyDive — the macOS-first pilot that put DSH-native desktop flow on the map and taught wpm to react fast — quick-reaction paths tuned after SkyDive. wpm is the model-agnostic hand that carried that idea across the desk: Win",
+      "services": {
+        "present": [
+          "tools"
+        ],
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "windows-parallel",
+          "state": "active",
+          "error": null
+        },
+        {
+          "id": "windows-parallel-skill",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "tools": [
+        "wpm"
+      ],
+      "guidance_chars": 2001,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-tools"
+      ],
+      "inject": [
+        "tools"
+      ],
+      "importErrors": {},
+      "result": "works, partly",
+      "detail": "1 tool, prompt guidance",
+      "ignored": [
+        "its web UI (DSH's web client)"
+      ]
+    },
+    {
+      "name": "dsh-union-search",
+      "version": "0.41.95",
+      "monthly": 486269,
+      "description": "Union web search for DeepSeek Harness (renamed from dsh-free-search): free keyless engines + many professional paid search APIs — 68 usable engines across free-keyless / freemium / paid tiers (Bing/DuckDuckGo/360/Degoog/WeChat/Toutiao/SearXNG multi-instan",
+      "services": {
+        "present": [
+          "web"
+        ],
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "web-search-free",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "tools": [
+        "advance_fetch",
+        "advanced_search",
+        "image_search",
+        "multi_search",
+        "platform_search",
+        "search_fetch_tool_manual",
+        "video_search"
+      ],
+      "guidance_chars": 2003,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-client-commands",
+        "@deepseek-ai/dsh-client-ui-commands",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-settings",
+        "@deepseek-ai/dsh-tools"
+      ],
+      "inject": [
+        "web"
+      ],
+      "importErrors": {},
+      "installNote": "installed without its DSH peers (@deepseek-ai/dsh-client-commands@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-commands@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-renderer@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-plugin-manager@0.2.0-rc.2)",
+      "result": "works, partly",
+      "detail": "7 tools, prompt guidance (installed without its DSH peers (@deepseek-ai/dsh-client-commands@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-commands@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-renderer@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-plugin-manager@0.2.0-rc.2))",
+      "ignored": [
+        "its web UI (DSH's web client)"
+      ]
+    },
+    {
+      "name": "dsh-agent-compare",
+      "version": "4.3.0",
+      "monthly": 474985,
+      "description": "让同一想法，长出更多实现方案！在 DSH 主对话里比较回答、文件与网页，选风格，盲选或公开对比，再审查采用。Compare 2–6 answers, files or live pages in DeepSeek Harness (DSH) Desktop and Web, then review and adopt.",
+      "services": {
+        "present": [
+          "tools"
+        ],
+        "missing": [
+          "agents"
+        ],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "agent-compare",
+          "state": "waiting",
+          "error": null
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-agent",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-host-webserver",
+        "@deepseek-ai/dsh-llm",
+        "@deepseek-ai/dsh-tools",
+        "@deepseek-ai/dsh-sandbox",
+        "@deepseek-ai/dsh-subprocess",
+        "@deepseek-ai/dsh-win32-process"
+      ],
+      "inject": [
+        "tools",
+        "agents"
+      ],
+      "importErrors": {},
+      "installNote": "installed without npm resolving its peers",
+      "result": "needs a DSH host",
+      "detail": "waits for services yoagent's DSH runtime does not run: agents. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
+    },
+    {
+      "name": "dsh-manage-session",
+      "version": "2.1.76",
+      "monthly": 399085,
+      "description": "会话控制台：统一管理活跃与已归档会话 —— 归档（archive）视图、按工作区搜索、恢复、删除进回收站（可还原）、按周期压缩归档、四门会话体检。Session console for active and archived sessions: archive view, workspace search, restore, recycle-bin delete, periodic .tar.zst compaction and a four-gate health check. 侧栏入口优先落在顶部工具",
+      "services": {
+        "present": [],
+        "missing": [
+          "webServer",
+          "webStartup"
+        ],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "dsh-manage-session",
+          "state": "waiting",
+          "error": null
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-session"
+      ],
+      "inject": [
+        "webServer",
+        "webStartup"
+      ],
+      "importErrors": {},
+      "installNote": "installed without its DSH peers (@deepseek-ai/dsh-client-locale@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-slots@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-context-menu@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings-general@0.2.0-rc.2)",
+      "result": "needs a DSH host",
+      "detail": "waits for services yoagent's DSH runtime does not run: webServer, webStartup. Its web UI needs DSH's web client. (installed without its DSH peers (@deepseek-ai/dsh-client-locale@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-slots@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-context-menu@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings-general@0.2.0-rc.2))"
+    },
+    {
+      "name": "dsh-perm-gate",
+      "version": "5.10.86",
+      "monthly": 386006,
+      "description": "DSH permission-gate for the DeepSeek Harness 0.1.5 line: a single self-sufficient, deterministic-first, fail-closed gate covering P0 hard-deny -> P1 session grant -> P2 static rule (allow/deny) chain -> P3 optional LLM semantic classifier -> P4 ask, with ",
+      "services": {
+        "present": [
+          "tools"
+        ],
+        "missing": [
+          "webServer",
+          "llm",
+          "agentDefaultModel"
+        ],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "dsh-perm-gate",
+          "state": "waiting",
+          "error": null
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-settings",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ],
+      "inject": [
+        "tools",
+        "webServer",
+        "llm",
+        "agentDefaultModel"
+      ],
+      "importErrors": {},
+      "installNote": "installed without npm resolving its peers",
+      "result": "needs a DSH host",
+      "detail": "waits for services yoagent's DSH runtime does not run: webServer, llm, agentDefaultModel. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
+    },
+    {
+      "name": "dsh-tidy-display",
+      "version": "0.9.104",
+      "monthly": 350687,
+      "description": "Beautifies and improves the DeepSeek Harness display: reading view, message rail, and rich-text replies — dsh-ui interactive components, Mermaid diagrams and VCP raw-HTML cards absorbed from dsh-genui and dsh-raw-html-v2. For Harness 0.1.0-0.3.0 (all rc).",
+      "services": {
+        "present": [
+          "systemPrompt"
+        ],
+        "missing": [
+          "webServer"
+        ],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "tidy-display",
+          "state": "waiting",
+          "error": null
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": true,
+      "peers": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-attachment",
+        "@deepseek-ai/dsh-client-store",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-session",
+        "@deepseek-ai/dsh-util-workspace-path"
+      ],
+      "inject": [
+        "webServer",
+        "systemPrompt"
+      ],
+      "importErrors": {},
+      "installNote": "installed without npm resolving its peers",
+      "result": "needs a DSH host",
+      "detail": "waits for services yoagent's DSH runtime does not run: webServer. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
+    },
+    {
+      "name": "dsh-plugin-catalog",
+      "version": "2026.1231.44690",
+      "monthly": 314790,
+      "description": "The DeepSeek Harness plugin catalog (18547 entries) · DeepSeek Harness 插件目录",
+      "services": {
+        "present": [],
+        "missing": [],
+        "importErrors": {
+          "dsh-plugin-catalog": "No \"exports\" main defined in /tmp/yoagent-matrix-0dl5zp/dsh/dsh-plugin-catalog/node_modules/dsh-plugin-catalog/package.json"
+        },
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "target",
+          "state": "unresolved",
+          "error": "no plugin named \"dsh-plugin-catalog\""
+        }
+      ],
+      "tools": [],
+      "guidance_chars": 0,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "rutis: target: failed: no plugin named \"dsh-plugin-catalog\"",
+      "client": false,
+      "peers": [],
+      "inject": [],
+      "importErrors": {
+        "target": "No \"exports\" main defined in /tmp/yoagent-matrix-0dl5zp/dsh/dsh-plugin-catalog/node_modules/dsh-plugin-catalog/package.json"
+      },
+      "result": "failed",
+      "detail": "target: unresolved no plugin named \"dsh-plugin-catalog\""
+    },
+    {
+      "name": "dsh-cost-meter",
+      "version": "1.9.151",
+      "monthly": 285411,
+      "description": "DeepSeek Harness 会话费用统计插件。查看会话与每日费用、预算、历史记录、服务商余额和 Coding Plan 额度。支持多厂商模型价格自动匹配、官方价格同步、峰谷计价提醒及 30 种界面语言。Track session and daily costs, budgets, history, balances and Coding Plan quotas. Includes model price matching, price sync, peak and off-peak alerts a",
+      "services": {
+        "present": [],
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
       },
       "rows": [
         {
@@ -1429,7 +1852,12 @@
       ],
       "tools": [],
       "guidance_chars": 0,
-      "logs": [],
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
       "ecosystem": "dsh",
       "stderr": "",
       "client": true,
@@ -1443,391 +1871,61 @@
       "detail": "starts, but adds no tools or guidance (UI, settings or server features). Its web UI needs DSH's web client."
     },
     {
-      "name": "dsh-plugin-model-proxy",
-      "version": "0.1.6",
-      "monthly": 104994,
-      "description": "DSH plugin: per-model proxy routing (http/https/socks5) with a settings UI — e.g. opencode/muse-spark-1.2-contributor needs a proxy while sibling models stay direct",
-      "services": {
-        "present": [],
-        "missing": [
-          "settings",
-          "llm"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "model-proxy",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-llm"
-      ],
-      "inject": [
-        "settings",
-        "llm"
-      ],
-      "importErrors": {},
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: settings, llm. Its web UI needs DSH's web client."
-    },
-    {
-      "name": "@xmanrui/dsh-im",
-      "version": "4.39.0",
-      "monthly": 63448,
-      "description": "把微信、飞书、企微、钉钉、QQ、Telegram、WhatsApp、Slack、Discord、Matrix接入DSH。 Connect Telegram, WhatsApp, Slack, Discord, Matrix, WeChat, Feishu, WeCom, DingTalk, and QQ to DSH.",
+      "name": "dsh-cheso-ppt",
+      "version": "0.1.3",
+      "monthly": 278693,
+      "description": "Use Cheso in DeepSeek Harness to create and edit PowerPoint (PPT) presentations from ideas, documents, and research.",
       "services": {
         "present": [
+          "tools",
           "credentials"
         ],
-        "missing": [
-          "connection",
-          "typertGateway"
-        ],
-        "importErrors": {}
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
       },
       "rows": [
         {
-          "id": "xmanrui-dsh-im",
+          "id": "cheso",
           "state": "active",
           "error": null
         }
       ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
+      "tools": [
+        "cheso_create",
+        "cheso_login",
+        "cheso_login_wait",
+        "cheso_logout",
+        "cheso_project_files",
+        "cheso_show_upgrade",
+        "cheso_stop",
+        "cheso_wait",
+        "cheso_whoami"
+      ],
+      "guidance_chars": 2007,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
       "ecosystem": "dsh",
       "stderr": "",
-      "client": true,
+      "client": false,
       "peers": [],
       "inject": [
-        "connection",
-        "credentials",
-        "typertGateway"
-      ],
-      "importErrors": {},
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: connection, typertGateway. Its web UI needs DSH's web client."
-    },
-    {
-      "name": "dsh-univer-office",
-      "version": "0.3.7",
-      "monthly": 52360,
-      "description": "DSH × Univer integration with a bundled collaboration Gateway and Viewer: inline previews, live floating Worktree windows, and session-end review actions in DeepSeek Harness.",
-      "services": {
-        "present": [],
-        "missing": [],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "univer",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [
-        "univer_api",
-        "univer_compile_svg",
-        "univer_execute",
-        "univer_export",
-        "univer_import",
-        "univer_inspect",
-        "univer_lint",
-        "univer_new",
-        "univer_print_pdf",
-        "univer_resources",
-        "univer_screenshot",
-        "univer_status",
-        "univer_unit",
-        "univer_worktree"
-      ],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-attachment",
-        "@deepseek-ai/dsh-host-webserver",
-        "@deepseek-ai/dsh-llm",
-        "@deepseek-ai/dsh-session",
-        "@deepseek-ai/dsh-settings",
-        "@deepseek-ai/dsh-skill",
-        "@deepseek-ai/dsh-tools"
-      ],
-      "inject": [],
-      "importErrors": {},
-      "result": "works, partly",
-      "detail": "14 tools",
-      "ignored": [
-        "its web UI (DSH's web client)"
-      ]
-    },
-    {
-      "name": "@dfy-plugins/dsh-image-generation",
-      "version": "0.1.4",
-      "monthly": 52343,
-      "description": "为 DeepSeek Harness 提供独立的图像生成与编辑 Skill、工具和设置界面。",
-      "services": {
-        "present": [
-          "tools",
-          "attachments",
-          "credentials",
-          "fs",
-          "skills",
-          "sessionPersistence"
-        ],
-        "missing": [
-          "settings"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "image-generation",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-attachment",
-        "@deepseek-ai/dsh-client-ui-primitives",
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-plugin-manager",
-        "@deepseek-ai/dsh-client-ui-tool",
-        "@deepseek-ai/dsh-credentials",
-        "@deepseek-ai/dsh-fs",
-        "@deepseek-ai/dsh-host-webserver",
-        "@deepseek-ai/dsh-llm",
-        "@deepseek-ai/dsh-session-persistence",
-        "@deepseek-ai/dsh-settings",
-        "@deepseek-ai/dsh-skill",
-        "@deepseek-ai/dsh-tools"
-      ],
-      "inject": [
         "tools",
-        "attachments",
-        "credentials",
-        "fs",
-        "skills",
-        "sessionPersistence",
-        "settings"
+        "credentials"
       ],
       "importErrors": {},
-      "installNote": "installed without npm resolving its peers",
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: settings. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
-    },
-    {
-      "name": "@nanmicoder/dsh-agent-teams",
-      "version": "0.1.23",
-      "monthly": 51849,
-      "description": "AgentTeams for DeepSeek Harness: multi-agent team collaboration (captain, members, tasks with dependencies, messaging) driven by natural language, with a tree monitor in the web GUI",
-      "services": {
-        "present": [
-          "tools",
-          "systemPrompt"
-        ],
-        "missing": [
-          "llm",
-          "subagents",
-          "agents"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "agent-teams",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-agent",
-        "@deepseek-ai/dsh-api-session-controller",
-        "@deepseek-ai/dsh-client-connection",
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-store",
-        "@deepseek-ai/dsh-client-ui-chat",
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-model-selection",
-        "@deepseek-ai/dsh-client-ui-primitives",
-        "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-commands",
-        "@deepseek-ai/dsh-llm",
-        "@deepseek-ai/dsh-session",
-        "@deepseek-ai/dsh-session-projection",
-        "@deepseek-ai/dsh-subagent",
-        "@deepseek-ai/dsh-system-prompt",
-        "@deepseek-ai/dsh-tools",
-        "@deepseek-ai/dsh-util-values"
-      ],
-      "inject": [
-        "tools",
-        "llm",
-        "subagents",
-        "systemPrompt",
-        "agents"
-      ],
-      "importErrors": {},
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: llm, subagents, agents. Its web UI needs DSH's web client."
-    },
-    {
-      "name": "dsh-plugin-wallpaper-engine",
-      "version": "1.3.3",
-      "monthly": 49597,
-      "description": "Wallpaper Engine backgrounds for the DSH web GUI: render your local Wallpaper Engine wallpapers behind the chat — Scene and Web in real time through the bundled WebWallGL engine, Video played directly — with iOS-style liquid glass, adjustable blur/scrim/b",
-      "services": {
-        "present": [],
-        "missing": [
-          "webServer"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "wallpaper-engine",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-client-runtime",
-        "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-host-webserver"
-      ],
-      "inject": [
-        "webServer"
-      ],
-      "importErrors": {},
-      "installNote": "installed without its DSH peers (@deepseek-ai/dsh-client-runtime@0.2.0-rc.2, @deepseek-ai/dsh-host-webserver@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-slots@0.2.0-rc.2)",
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: webServer. Its web UI needs DSH's web client. (installed without its DSH peers (@deepseek-ai/dsh-client-runtime@0.2.0-rc.2, @deepseek-ai/dsh-host-webserver@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-slots@0.2.0-rc.2))"
-    },
-    {
-      "name": "dsh-mnemon",
-      "version": "0.5.29",
-      "monthly": 47552,
-      "description": "Composable, view-based memory for DeepSeek Harness. Pluggable sources and strategies, with layered memory out of the box.",
-      "services": {
-        "present": [],
-        "missing": [
-          "loader"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "mnemon-bundle",
-          "state": "disabled",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-app-boot",
-        "@deepseek-ai/dsh-client-ui-primitives",
-        "@deepseek-ai/dsh-typert-protocol"
-      ],
-      "inject": [
-        "loader"
-      ],
-      "importErrors": {},
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: loader. Its web UI needs DSH's web client."
-    },
-    {
-      "name": "dsh-free-search",
-      "version": "0.9.1",
-      "monthly": 47543,
-      "description": "Free web search for DeepSeek Harness: 24 engines (Bing/DuckDuckGo/AnySearch/SearXNG/Exa/Tavily/Keenable/Firecrawl/Parallel keyless; Zhihu global/site via MCP and Perplexity/SerpBase/DeepSeek/You.com/Baidu/Kimi/Aliyun/Doubao with key; OpenAI/Gemini/Claude ",
-      "services": {
-        "present": [
-          "web"
-        ],
-        "missing": [],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "web-search-free",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [
-        "advanced_search",
-        "cache_search",
-        "domain_search",
-        "free_search_test",
-        "multi_search",
-        "platform_search",
-        "research",
-        "video_search",
-        "weather"
-      ],
-      "guidance_chars": 1914,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-client-ui-commands",
-        "@deepseek-ai/dsh-client-ui-plugin-manager",
-        "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-settings",
-        "@deepseek-ai/dsh-tools"
-      ],
-      "inject": [
-        "web"
-      ],
-      "importErrors": {},
-      "result": "works, partly",
+      "result": "works",
       "detail": "9 tools, prompt guidance",
-      "ignored": [
-        "its web UI (DSH's web client)"
-      ]
+      "ignored": []
     },
     {
       "name": "dsh-pet",
-      "version": "0.3.7",
-      "monthly": 47396,
+      "version": "0.4.15",
+      "monthly": 272626,
       "description": "吃白饭的蓝色大肥鱼，赖在 DeepSeek Harness 里不走了。平时爱玩魔方、爱吃各种零食、偶尔打个盹，闲不住就在桌面上溜达两圈，被你拖来甩去也照旧赖着；你忙起来它跟着忙前忙后，也会帮你打理余额钱包，闲下来爱碎碎念，还乐意陪你唠两句。",
       "services": {
         "present": [
@@ -1840,18 +1938,24 @@
           "commands",
           "connection"
         ],
-        "importErrors": {}
+        "importErrors": {},
+        "lookupErrors": {}
       },
       "rows": [
         {
           "id": "dsh-pet",
-          "state": "active",
+          "state": "waiting",
           "error": null
         }
       ],
       "tools": [],
       "guidance_chars": 0,
-      "logs": [],
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
       "ecosystem": "dsh",
       "stderr": "",
       "client": true,
@@ -1859,7 +1963,6 @@
         "@deepseek-ai/dsh-agent-default-model",
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-ui-primitives",
-        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-commands",
         "@deepseek-ai/dsh-credentials",
         "@deepseek-ai/dsh-home-paths",
@@ -1875,300 +1978,220 @@
         "connection"
       ],
       "importErrors": {},
+      "installNote": "installed without npm resolving its peers",
       "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: webServer, agentDefaultModel, llm, commands, connection. Its web UI needs DSH's web client."
+      "detail": "waits for services yoagent's DSH runtime does not run: webServer, agentDefaultModel, llm, commands, connection. Its web UI needs DSH's web client. (installed without npm resolving its peers)"
     },
     {
-      "name": "@liustack/modsearch",
-      "version": "5.10.7",
-      "monthly": 42853,
-      "description": "The strongest free web search plugin for coding agents. Plug-in web search, X search, and page fetch for models without native web access. Free out of the box: no signup, no API key (Firecrawl keyless, 1,000 free credits/month)",
+      "name": "dsh-cheso-image",
+      "version": "0.1.3",
+      "monthly": 259528,
+      "description": "Use Cheso in DeepSeek Harness to generate and edit images, product visuals, and illustrations.",
       "services": {
         "present": [
           "tools",
-          "web"
+          "credentials"
         ],
         "missing": [],
-        "importErrors": {}
+        "importErrors": {},
+        "lookupErrors": {}
       },
       "rows": [
         {
-          "id": "modsearch",
-          "state": "failed",
-          "error": "plugin failed: TypeError: Cannot read properties of null (reading 'searchProvider')"
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [],
-      "inject": [
-        "tools",
-        "web"
-      ],
-      "importErrors": {},
-      "result": "failed",
-      "detail": "modsearch: failed plugin failed: TypeError: Cannot read properties of null (reading 'searchProvider')"
-    },
-    {
-      "name": "@dfy-plugins/dsh-bundle",
-      "version": "0.1.2",
-      "monthly": 41764,
-      "description": "DFY 插件组合包：壁纸、外观、归档管理、媒体内容、图像生成、交互可视化、任务守卫和 Codex 连接。",
-      "services": {
-        "present": [
-          "attachments",
-          "tools",
-          "credentials",
-          "fs",
-          "skills",
-          "sessionPersistence"
-        ],
-        "missing": [
-          "webServer",
-          "settings",
-          "workspaceRegistry",
-          "llm",
-          "agents",
-          "agentPresets"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "wallpaper",
-          "state": "active",
-          "error": null
-        },
-        {
-          "id": "appearance",
-          "state": "active",
-          "error": null
-        },
-        {
-          "id": "archive-manager",
-          "state": "active",
-          "error": null
-        },
-        {
-          "id": "media-blocks",
-          "state": "active",
-          "error": null
-        },
-        {
-          "id": "image-generation",
-          "state": "active",
-          "error": null
-        },
-        {
-          "id": "visualize",
-          "state": "active",
-          "error": null
-        },
-        {
-          "id": "turn-guard",
-          "state": "active",
-          "error": null
-        },
-        {
-          "id": "codex-bridge",
+          "id": "cheso",
           "state": "active",
           "error": null
         }
       ],
       "tools": [
-        "dfy_visualize_render"
+        "cheso_create",
+        "cheso_login",
+        "cheso_login_wait",
+        "cheso_logout",
+        "cheso_project_files",
+        "cheso_show_upgrade",
+        "cheso_stop",
+        "cheso_wait",
+        "cheso_whoami"
       ],
-      "guidance_chars": 0,
-      "logs": [],
+      "guidance_chars": 2007,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
       "ecosystem": "dsh",
       "stderr": "",
       "client": false,
       "peers": [],
       "inject": [
-        "webServer",
-        "settings",
-        "workspaceRegistry",
-        "llm",
-        "attachments",
-        "agents",
         "tools",
-        "credentials",
-        "fs",
-        "skills",
-        "sessionPersistence",
-        "agentPresets"
+        "credentials"
       ],
       "importErrors": {},
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: webServer, settings, workspaceRegistry, llm, agents, agentPresets."
+      "result": "works",
+      "detail": "9 tools, prompt guidance",
+      "ignored": []
     },
     {
-      "name": "dsh-dream-skin",
-      "version": "10.16.0",
-      "monthly": 36365,
-      "description": "DeepSeek Harness 换肤插件（Dream Skin for DSH）：8 套 iOS / Linear 式清透冷调的高质感主题 + 弥散光壁纸 + 每皮肤智能背景 + 强调色 + 主题包分享，把换肤做成材质与配色克制的高级感工艺，而非贴图。Works in native DSH Web and third-party desktop clients (DSH Desktop): 8 original premium themes, glass materials, wallpaper 2.0",
-      "services": {
-        "present": [],
-        "missing": [
-          "webServer",
-          "webRuntime"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "dream-skin",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-runtime",
-        "@deepseek-ai/dsh-client-store",
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-settings-general",
-        "@deepseek-ai/dsh-client-ui-theme"
-      ],
-      "inject": [
-        "webServer",
-        "webRuntime"
-      ],
-      "importErrors": {},
-      "installNote": "installed without its DSH peers (@deepseek-ai/dsh-client-store@0.2.0-rc.2, @deepseek-ai/dsh-client-locale@0.2.0-rc.2, @deepseek-ai/dsh-client-runtime@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-theme@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings-general@0.2.0-rc.2)",
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: webServer, webRuntime. Its web UI needs DSH's web client. (installed without its DSH peers (@deepseek-ai/dsh-client-store@0.2.0-rc.2, @deepseek-ai/dsh-client-locale@0.2.0-rc.2, @deepseek-ai/dsh-client-runtime@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-theme@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings@0.2.0-rc.2, @deepseek-ai/dsh-client-ui-settings-general@0.2.0-rc.2))"
-    },
-    {
-      "name": "@dfy-plugins/dsh-visualize",
-      "version": "0.1.5",
-      "monthly": 30311,
-      "description": "在 DeepSeek Harness 对话中以会话级 artifact 安全展示交互式 HTML 可视化。",
+      "name": "dsh-cheso-poster",
+      "version": "0.1.3",
+      "monthly": 259483,
+      "description": "Use Cheso in DeepSeek Harness to design posters for events, promotions, and campaigns.",
       "services": {
         "present": [
           "tools",
-          "fs",
-          "skills",
-          "sessionPersistence"
+          "credentials"
         ],
         "missing": [],
-        "importErrors": {}
+        "importErrors": {},
+        "lookupErrors": {}
       },
       "rows": [
         {
-          "id": "visualize",
+          "id": "cheso",
           "state": "active",
           "error": null
         }
       ],
       "tools": [
-        "dfy_visualize_render"
+        "cheso_create",
+        "cheso_login",
+        "cheso_login_wait",
+        "cheso_logout",
+        "cheso_project_files",
+        "cheso_show_upgrade",
+        "cheso_stop",
+        "cheso_wait",
+        "cheso_whoami"
+      ],
+      "guidance_chars": 2007,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": false,
+      "peers": [],
+      "inject": [
+        "tools",
+        "credentials"
+      ],
+      "importErrors": {},
+      "result": "works",
+      "detail": "9 tools, prompt guidance",
+      "ignored": []
+    },
+    {
+      "name": "dsh-cheso-video",
+      "version": "0.1.3",
+      "monthly": 259414,
+      "description": "Use Cheso in DeepSeek Harness to create videos from scripts, product briefs, and reference materials.",
+      "services": {
+        "present": [
+          "tools",
+          "credentials"
+        ],
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "cheso",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "tools": [
+        "cheso_create",
+        "cheso_login",
+        "cheso_login_wait",
+        "cheso_logout",
+        "cheso_project_files",
+        "cheso_show_upgrade",
+        "cheso_stop",
+        "cheso_wait",
+        "cheso_whoami"
+      ],
+      "guidance_chars": 2007,
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
+      "ecosystem": "dsh",
+      "stderr": "",
+      "client": false,
+      "peers": [],
+      "inject": [
+        "tools",
+        "credentials"
+      ],
+      "importErrors": {},
+      "result": "works",
+      "detail": "9 tools, prompt guidance",
+      "ignored": []
+    },
+    {
+      "name": "dsh-spirit",
+      "version": "0.13.139",
+      "monthly": 252349,
+      "description": "DSH 生平编年插件：把「事（交付）/ 感（体验）/ 线（里程碑）/ 得知 / 关于这个人」编到同一条时间轴上，带温度（还热着→快淡忘了）；模型步骤前注入「此刻 + 刚发生 + 被勾起 + 暖」。不是事实记忆库，是这条鱼的生平。",
+      "services": {
+        "present": [
+          "systemPrompt"
+        ],
+        "missing": [],
+        "importErrors": {},
+        "lookupErrors": {}
+      },
+      "rows": [
+        {
+          "id": "dsh-spirit",
+          "state": "active",
+          "error": null
+        }
+      ],
+      "tools": [
+        "spirit_goal",
+        "spirit_history",
+        "spirit_memory",
+        "spirit_selfname"
       ],
       "guidance_chars": 0,
-      "logs": [],
+      "logs": [
+        {
+          "level": "debug",
+          "message": "[dsh] no yoagent-dsh-host service, so calls run without a DSH agent"
+        }
+      ],
       "ecosystem": "dsh",
       "stderr": "",
       "client": true,
       "peers": [
-        "@deepseek-ai/dsh-client-ui-primitives",
-        "@deepseek-ai/dsh-client-ui-tool",
-        "@deepseek-ai/dsh-fs",
-        "@deepseek-ai/dsh-host-webserver",
-        "@deepseek-ai/dsh-session-persistence",
-        "@deepseek-ai/dsh-skill",
+        "@deepseek-ai/dsh-agent",
+        "@deepseek-ai/dsh-home-paths",
+        "@deepseek-ai/dsh-llm",
+        "@deepseek-ai/dsh-session",
+        "@deepseek-ai/dsh-settings",
+        "@deepseek-ai/dsh-system-prompt",
         "@deepseek-ai/dsh-tools"
       ],
       "inject": [
-        "tools",
-        "fs",
-        "skills",
-        "sessionPersistence"
+        "systemPrompt"
       ],
       "importErrors": {},
-      "installNote": "installed without npm resolving its peers",
       "result": "works, partly",
-      "detail": "1 tool (installed without npm resolving its peers)",
+      "detail": "4 tools",
       "ignored": [
         "its web UI (DSH's web client)"
       ]
-    },
-    {
-      "name": "@tt-a1i/archify-dsh",
-      "version": "1.0.0",
-      "monthly": 30098,
-      "description": "Opt-in DeepSeek Harness Skill-only bundle for the Archify architecture-diagram skill.",
-      "services": {
-        "present": [
-          "skills"
-        ],
-        "missing": [],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "archify-skill-filesystem",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": false,
-      "peers": [],
-      "inject": [
-        "skills"
-      ],
-      "importErrors": {},
-      "result": "not applicable",
-      "detail": "starts, but adds no tools or guidance (UI, settings or server features)."
-    },
-    {
-      "name": "@iasiv5/dsh-obmc-web",
-      "version": "0.1.3",
-      "monthly": 29214,
-      "description": "OpenBMC 控制台入口：设置一级菜单「BMC 控制台」面板一键在顶层标签页打开 BMC Web UI，同源代理经 SSH 本地转发 relay（obmc-web-relay）抵达 BMC，BMC IP 变化自动探测并重定向隧道；需 SSH 跳板机可达 BMC。",
-      "services": {
-        "present": [],
-        "missing": [
-          "webServer",
-          "webRuntime"
-        ],
-        "importErrors": {}
-      },
-      "rows": [
-        {
-          "id": "obmc-web",
-          "state": "active",
-          "error": null
-        }
-      ],
-      "tools": [],
-      "guidance_chars": 0,
-      "logs": [],
-      "ecosystem": "dsh",
-      "stderr": "",
-      "client": true,
-      "peers": [],
-      "inject": [
-        "webServer",
-        "webRuntime"
-      ],
-      "importErrors": {},
-      "result": "needs a DSH host",
-      "detail": "waits for services yoagent's DSH runtime does not run: webServer, webRuntime. Its web UI needs DSH's web client."
     }
   ]
 }
