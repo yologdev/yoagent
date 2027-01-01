@@ -478,6 +478,31 @@ pub struct OpenAiCompat {
     /// re-create DeepSeek compat from the preset.
     #[serde(default)]
     pub replays_reasoning_content: bool,
+    /// Chat Completions: keep a response's `reasoning_details` (OpenRouter's
+    /// structured reasoning: signed text, summaries, encrypted data) and send
+    /// them back, as received, on later requests that carry tools.
+    ///
+    /// OpenRouter: "Use `reasoning_details` when working with models that
+    /// return special reasoning types (such as encrypted or summarized)", and
+    /// of the blocks, "you cannot rearrange or modify the sequence"
+    /// (<https://openrouter.ai/docs/use-cases/reasoning-tokens>). A turn's
+    /// details are kept only when they hold something a plain string cannot
+    /// carry (an entry that is not `reasoning.text`, or a signature); a
+    /// turn of plain reasoning text is covered by
+    /// [`replays_reasoning_content`](Self::replays_reasoning_content).
+    /// Streamed fragments are joined: an entry continues the earlier one of
+    /// the same `type` and `index` (without an `index`, the one just before
+    /// it), its `text`, `summary`, `data` and `signature` appended. That rule is this crate's
+    /// reading of "built by concatenating all chunks in order"; the signed
+    /// and encrypted cases have not been run against a live model.
+    ///
+    /// Kept details go back only to the endpoint and model id they came
+    /// from, and only while the request carries tools. A turn whose
+    /// encrypted data was streamed as `[REDACTED]` is not kept.
+    ///
+    /// Off by default. Set by [`OpenAiCompat::openrouter`].
+    #[serde(default)]
+    pub replays_reasoning_details: bool,
     /// OpenAI Responses / Azure OpenAI: ask for the model's encrypted
     /// reasoning (`include: ["reasoning.encrypted_content"]`) and send it back
     /// on later requests, paired with the output items it led to, so a
@@ -557,6 +582,7 @@ impl Default for OpenAiCompat {
             thinking_format: ThinkingFormat::OpenAi,
             supports_prompt_cache_key: false,
             replays_reasoning_content: false,
+            replays_reasoning_details: false,
             encrypted_reasoning: false,
             replays_reasoning_items: false,
             max_reasoning_effort: ReasoningEffortCeiling::High,
@@ -884,14 +910,20 @@ impl OpenAiCompat {
     /// [`max_reasoning_effort`](Self::max_reasoning_effort). `Off` sends
     /// nothing, as for every preset.
     ///
-    /// Streamed reasoning is shown as thinking but not sent back on later
-    /// turns (`reasoning_details` is not replayed).
+    /// On requests that carry tools, earlier turns' reasoning is sent back:
+    /// plain reasoning text as `reasoning_content` (OpenRouter reads it as
+    /// `reasoning`), and a turn whose `reasoning_details` held signed,
+    /// summarized or encrypted blocks as those blocks, unmodified
+    /// ([`replays_reasoning_details`](Self::replays_reasoning_details)).
+    /// Without tools nothing is added.
     pub fn openrouter() -> Self {
         Self {
             supports_usage_in_streaming: true,
             max_tokens_field: MaxTokensField::MaxCompletionTokens,
             supports_reasoning_effort: true,
             max_reasoning_effort: ReasoningEffortCeiling::Max,
+            replays_reasoning_content: true,
+            replays_reasoning_details: true,
             ..Default::default()
         }
     }

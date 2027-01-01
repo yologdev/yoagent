@@ -9,6 +9,7 @@
 use super::model::{MaxTokensField, ModelConfig, OpenAiCompat};
 use super::tool_args::finalize_tool_arguments;
 use super::traits::*;
+use super::ApiProtocol;
 use crate::types::*;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -68,6 +69,10 @@ impl StreamProvider for OpenAiCompatProvider {
         let mut tool_call_buffers: Vec<ToolCallBuffer> = Vec::new();
         // The refusal text streamed in `delta.refusal`, once any arrived.
         let mut refusal: Option<String> = None;
+        // The turn's `reasoning_details`, joined as they stream, when they
+        // are kept for replay (`replays_reasoning_details`).
+        let details_origin = reasoning_details_origin(&config, model_config, &compat);
+        let mut reasoning_details: Vec<serde_json::Value> = Vec::new();
 
         let _ = tx.send(StreamEvent::Start);
 
@@ -113,6 +118,13 @@ impl StreamProvider for OpenAiCompatProvider {
 
                             for choice in &chunk.choices {
                                 let delta = &choice.delta;
+
+                                if details_origin.is_some() {
+                                    join_reasoning_details(
+                                        &mut reasoning_details,
+                                        delta.reasoning_details.as_ref(),
+                                    );
+                                }
 
                                 // Handle reasoning/thinking content
                                 let reasoning = delta.reasoning_text();
@@ -258,6 +270,34 @@ impl StreamProvider for OpenAiCompatProvider {
             });
         }
 
+        // Structured reasoning goes on the turn's thinking block, to be sent
+        // back as received. No block yet (encrypted data only): a new empty
+        // one at the end, after the tool calls, so no index already sent in
+        // an event moves — its place does not matter, the request carries
+        // reasoning per message.
+        if let Some(stored) = details_origin
+            .as_deref()
+            .and_then(|origin| stored_reasoning_details(&reasoning_details, origin))
+        {
+            if !content
+                .iter()
+                .any(|c| matches!(c, Content::Thinking { .. }))
+            {
+                content.push(Content::thinking(String::new()));
+            }
+            if let Some(Content::Thinking {
+                redacted,
+                redacted_protocol,
+                ..
+            }) = content
+                .iter_mut()
+                .find(|c| matches!(c, Content::Thinking { .. }))
+            {
+                *redacted = Some(stored);
+                *redacted_protocol = Some(ApiProtocol::OpenAiCompletions);
+            }
+        }
+
         // Tool calls make this a ToolUse turn — unless the output hit the
         // token limit. `finish_reason: "length"` mid-arguments is how a call
         // ends up with unparsed arguments, and Length is the signal a caller
@@ -297,6 +337,111 @@ impl StreamProvider for OpenAiCompatProvider {
             message: message.clone(),
         });
         Ok(message)
+    }
+}
+
+/// The key a turn's kept `reasoning_details` are stored under, beside
+/// [`ORIGIN_KEY`], in its thinking block's `redacted` JSON.
+const DETAILS_KEY: &str = "reasoning_details";
+
+/// Where this request's `reasoning_details` are kept from and replayed to
+/// (endpoint and model id), when the compat keeps them at all.
+fn reasoning_details_origin(
+    config: &StreamConfig,
+    model_config: &ModelConfig,
+    compat: &OpenAiCompat,
+) -> Option<String> {
+    if !compat.replays_reasoning_details {
+        return None;
+    }
+    super::responses_request::endpoint_origin(&model_config.base_url, &config.model)
+}
+
+/// Adds one chunk's `reasoning_details` to the turn's. An entry continues
+/// an earlier one (a streamed fragment) when both have the same `type` and
+/// the same numeric `index` — the latest such entry, so interleaved indexes
+/// still join — or, without an `index`, when the last entry has the same
+/// `type` and no `index` either. Its `text`, `summary`, `data` and
+/// `signature` are appended and any other field the earlier one lacks is
+/// taken. Anything else starts a new entry, so entries keep the order they
+/// first arrived in. Entries that are not objects are dropped.
+fn join_reasoning_details(kept: &mut Vec<serde_json::Value>, chunk: Option<&serde_json::Value>) {
+    const JOINED: &[&str] = &["text", "summary", "data", "signature"];
+    let entries = chunk.and_then(|c| c.as_array()).into_iter().flatten();
+    for entry in entries {
+        let Some(new) = entry.as_object() else {
+            continue;
+        };
+        let kind = new.get("type");
+        let index = new.get("index").filter(|i| i.is_number());
+        let same = |have: &serde_json::Value| {
+            have.get("type") == kind && have.get("index").filter(|i| i.is_number()) == index
+        };
+        let at = match index {
+            Some(_) => kept.iter().rposition(same),
+            None => kept.len().checked_sub(1).filter(|&last| same(&kept[last])),
+        };
+        let Some(earlier) = at.and_then(|at| kept[at].as_object_mut()) else {
+            kept.push(entry.clone());
+            continue;
+        };
+        for (key, value) in new {
+            match (earlier.get_mut(key), value) {
+                (Some(serde_json::Value::String(have)), serde_json::Value::String(more))
+                    if JOINED.contains(&key.as_str()) =>
+                {
+                    have.push_str(more);
+                }
+                (Some(have), _) if !have.is_null() => {}
+                _ => {
+                    earlier.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+}
+
+/// A turn's `reasoning_details` as stored on its thinking block, or `None`
+/// when a plain reasoning string carries all of it (only unsigned
+/// `reasoning.text` entries) or when it cannot be sent back (encrypted data
+/// streamed as `[REDACTED]`).
+fn stored_reasoning_details(details: &[serde_json::Value], origin: &str) -> Option<String> {
+    let text = |entry: &serde_json::Value, key: &str| {
+        entry.get(key).and_then(|v| v.as_str()).map(str::to_owned)
+    };
+    let plain = |entry: &serde_json::Value| {
+        text(entry, "type").as_deref() == Some("reasoning.text")
+            && text(entry, "signature").is_none_or(|s| s.is_empty())
+    };
+    if details.iter().all(plain) {
+        return None;
+    }
+    if details
+        .iter()
+        .any(|e| text(e, "data").is_some_and(|data| data.contains("[REDACTED]")))
+    {
+        debug!("OpenAI compat: reasoning_details with redacted data are not kept for replay");
+        return None;
+    }
+    Some(
+        serde_json::json!({
+            DETAILS_KEY: details,
+            super::responses_stream::ORIGIN_KEY: origin,
+        })
+        .to_string(),
+    )
+}
+
+/// Stored `reasoning_details` read back for a request to `origin`: the
+/// entries as received, or `None` when they came from elsewhere.
+fn replayed_reasoning_details(stored: &str, origin: &str) -> Option<Vec<serde_json::Value>> {
+    let mut stored: serde_json::Value = serde_json::from_str(stored).ok()?;
+    if stored.get(super::responses_stream::ORIGIN_KEY)?.as_str()? != origin {
+        return None;
+    }
+    match stored.get_mut(DETAILS_KEY)?.take() {
+        serde_json::Value::Array(details) => Some(details),
+        _ => None,
     }
 }
 
@@ -354,6 +499,10 @@ fn build_request_body(
     // reasoning must go back as `reasoning_content`, or the request is a 400.
     // Without tools DeepSeek ignores it, so it is only sent when it matters.
     let replay_reasoning = compat.replays_reasoning_content && !config.tools.is_empty();
+    // OpenRouter: a turn's structured reasoning goes back as received, to
+    // the endpoint and model it came from, on requests with tools.
+    let details_origin =
+        reasoning_details_origin(config, model_config, compat).filter(|_| !config.tools.is_empty());
 
     // Images from tool results, sent in a user message after the tool
     // messages: a `tool` message may carry only text (OpenAI answers 400,
@@ -379,9 +528,25 @@ fn build_request_body(
                 let mut parts: Vec<serde_json::Value> = Vec::new();
                 let mut tool_calls: Vec<serde_json::Value> = Vec::new();
                 let mut reasoning = String::new();
+                let mut details: Vec<serde_json::Value> = Vec::new();
 
                 for c in content {
                     match c {
+                        // A block holding structured reasoning: the blocks
+                        // themselves where they came from, and nothing
+                        // anywhere else — their text alone is not what the
+                        // model that signed them expects.
+                        Content::Thinking { .. }
+                            if compat.replays_reasoning_details
+                                && c.redacted_for(ApiProtocol::OpenAiCompletions).is_some() =>
+                        {
+                            let stored = c.redacted_for(ApiProtocol::OpenAiCompletions);
+                            if let Some(kept) = stored.zip(details_origin.as_deref()).and_then(
+                                |(stored, origin)| replayed_reasoning_details(stored, origin),
+                            ) {
+                                details.extend(kept);
+                            }
+                        }
                         Content::Thinking { thinking, .. } if replay_reasoning => {
                             reasoning.push_str(thinking);
                         }
@@ -409,7 +574,9 @@ fn build_request_body(
                 if !parts.is_empty() {
                     msg_obj["content"] = serde_json::json!(parts);
                 }
-                if !reasoning.is_empty() {
+                if !details.is_empty() {
+                    msg_obj["reasoning_details"] = serde_json::json!(details);
+                } else if !reasoning.is_empty() {
                     msg_obj["reasoning_content"] = serde_json::json!(reasoning);
                 }
                 if !tool_calls.is_empty() {
@@ -2434,9 +2601,143 @@ mod tests {
         }
     }
 
+    /// Streamed `reasoning_details` fragments join into the entries a
+    /// non-streamed response would have carried, in the order received.
     #[test]
-    fn test_replays_reasoning_content_is_deepseek_only_among_presets() {
+    fn reasoning_details_fragments_join_in_order() {
+        let mut kept = Vec::new();
+        for chunk in [
+            serde_json::json!([{"type": "reasoning.summary", "summary": "Plan: ", "index": 0}]),
+            serde_json::json!([{"type": "reasoning.summary", "summary": "look it up.", "index": 0}]),
+            // A new index is a new entry, even of the same type.
+            serde_json::json!([{"type": "reasoning.summary", "summary": "Then answer.", "index": 1}]),
+            // Two entries in one chunk; `id` arrives late and is taken once.
+            serde_json::json!([
+                {"type": "reasoning.text", "text": "a", "signature": null, "index": 2},
+                {"type": "reasoning.encrypted", "data": "XX", "index": 3},
+            ]),
+            serde_json::json!([{"type": "reasoning.encrypted", "data": "YY", "id": "e1", "index": 3}]),
+            serde_json::json!([{"type": "reasoning.encrypted", "data": "", "id": "ignored", "index": 3}]),
+            // An earlier index again: joins its own entry, not the last.
+            serde_json::json!([{"type": "reasoning.summary", "summary": " Done.", "index": 1}]),
+            // Not an array, and not an object: dropped.
+            serde_json::json!("text"),
+            serde_json::json!([7]),
+        ] {
+            join_reasoning_details(&mut kept, Some(&chunk));
+        }
+        join_reasoning_details(&mut kept, None);
+        assert_eq!(
+            serde_json::Value::Array(kept),
+            serde_json::json!([
+                {"type": "reasoning.summary", "summary": "Plan: look it up.", "index": 0},
+                {"type": "reasoning.summary", "summary": "Then answer. Done.", "index": 1},
+                {"type": "reasoning.text", "text": "a", "signature": null, "index": 2},
+                {"type": "reasoning.encrypted", "data": "XXYY", "id": "e1", "index": 3},
+            ])
+        );
+
+        // Without an index (absent or null) only the last entry is continued.
+        let mut kept = Vec::new();
+        for chunk in [
+            serde_json::json!([{"type": "reasoning.text", "text": "a"}]),
+            serde_json::json!([{"type": "reasoning.text", "text": "b", "index": null}]),
+            serde_json::json!([{"type": "reasoning.encrypted", "data": "X"}]),
+            serde_json::json!([{"type": "reasoning.text", "text": "c"}]),
+        ] {
+            join_reasoning_details(&mut kept, Some(&chunk));
+        }
+        assert_eq!(
+            serde_json::Value::Array(kept),
+            serde_json::json!([
+                {"type": "reasoning.text", "text": "ab", "index": null},
+                {"type": "reasoning.encrypted", "data": "X"},
+                {"type": "reasoning.text", "text": "c"},
+            ])
+        );
+    }
+
+    /// Only what a string cannot carry is stored, and it is read back only
+    /// for the origin it was stored with.
+    #[test]
+    fn reasoning_details_are_stored_when_a_string_cannot_carry_them() {
+        let plain = [serde_json::json!({"type": "reasoning.text", "text": "a", "signature": null})];
+        assert!(stored_reasoning_details(&plain, "here m").is_none());
+        assert!(stored_reasoning_details(&[], "here m").is_none());
+        let redacted = [serde_json::json!({"type": "reasoning.encrypted", "data": "[REDACTED]"})];
+        assert!(stored_reasoning_details(&redacted, "here m").is_none());
+        let redacted =
+            [serde_json::json!({"type": "reasoning.encrypted", "data": "[REDACTED][REDACTED]"})];
+        assert!(stored_reasoning_details(&redacted, "here m").is_none());
+
+        let signed = [serde_json::json!({"type": "reasoning.text", "text": "a", "signature": "s"})];
+        let stored = stored_reasoning_details(&signed, "here m").unwrap();
+        assert_eq!(
+            replayed_reasoning_details(&stored, "here m").unwrap(),
+            signed
+        );
+        assert!(replayed_reasoning_details(&stored, "here other").is_none());
+        assert!(replayed_reasoning_details("not json", "here m").is_none());
+        assert!(replayed_reasoning_details("{}", "here m").is_none());
+    }
+
+    /// OpenRouter replays a plain thinking block as `reasoning_content`
+    /// with tools, and nothing without them.
+    #[test]
+    fn openrouter_replays_reasoning_with_tools_only() {
+        let openrouter = ModelConfig::openai_compat(
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4.1-flash",
+            "openrouter",
+            OpenAiCompat::openrouter(),
+        );
+        let body = history_body(&openrouter, thinking_tool_history(), true);
+        assert_eq!(
+            body["messages"][1]["reasoning_content"],
+            "Need the date first."
+        );
+        assert_eq!(
+            body["messages"][3]["reasoning_content"],
+            "Have the date. Answer now."
+        );
+        let body = history_body(&openrouter, thinking_tool_history(), false);
+        let sent = body.to_string();
+        assert!(!sent.contains("reasoning_content"), "{body}");
+        assert!(!sent.contains("reasoning_details"), "{body}");
+    }
+
+    /// A DeepSeek request is unchanged by a block that holds another
+    /// endpoint's structured reasoning: its text goes back as before.
+    #[test]
+    fn deepseek_still_replays_the_text_of_a_block_with_stored_details() {
+        let deepseek = ModelConfig::deepseek("deepseek-v4-pro", "DeepSeek V4 Pro");
+        let signed = [serde_json::json!({"type": "reasoning.text", "text": "a", "signature": "s"})];
+        let mut history = thinking_tool_history();
+        if let Message::Assistant { content, .. } = &mut history[1] {
+            if let Content::Thinking {
+                redacted,
+                redacted_protocol,
+                ..
+            } = &mut content[0]
+            {
+                *redacted = stored_reasoning_details(&signed, "elsewhere m");
+                *redacted_protocol = Some(ApiProtocol::OpenAiCompletions);
+            }
+        }
+        let body = history_body(&deepseek, history, true);
+        assert_eq!(
+            body["messages"][1]["reasoning_content"],
+            "Need the date first."
+        );
+        assert!(!body.to_string().contains("reasoning_details"), "{body}");
+    }
+
+    #[test]
+    fn test_replays_reasoning_content_is_deepseek_and_openrouter_only_among_presets() {
         assert!(OpenAiCompat::deepseek().replays_reasoning_content);
+        assert!(!OpenAiCompat::deepseek().replays_reasoning_details);
+        assert!(OpenAiCompat::openrouter().replays_reasoning_content);
+        assert!(OpenAiCompat::openrouter().replays_reasoning_details);
         for compat in [
             OpenAiCompat::default(),
             OpenAiCompat::openai(),
@@ -2444,13 +2745,13 @@ mod tests {
             OpenAiCompat::xai(),
             OpenAiCompat::groq(),
             OpenAiCompat::cerebras(),
-            OpenAiCompat::openrouter(),
             OpenAiCompat::mistral(),
             OpenAiCompat::zai(),
             OpenAiCompat::minimax(),
             OpenAiCompat::qwen(),
         ] {
             assert!(!compat.replays_reasoning_content);
+            assert!(!compat.replays_reasoning_details);
         }
         // A config persisted before the flag existed still deserializes.
         let mut v = serde_json::to_value(OpenAiCompat::deepseek()).unwrap();

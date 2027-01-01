@@ -33,6 +33,7 @@ pub struct OpenAiCompat {
     pub thinking_format: ThinkingFormat,        // no longer read; see "Thinking/Reasoning" below
     pub supports_prompt_cache_key: bool,
     pub replays_reasoning_content: bool,
+    pub replays_reasoning_details: bool,        // OpenRouter; see "Reasoning sent back" below
     pub encrypted_reasoning: bool,              // Responses / Azure only; opt-in, see openai-responses.md
     pub replays_reasoning_items: bool,          // Responses / Azure only; opt-in, for gateways, see openai-responses.md
     pub max_reasoning_effort: ReasoningEffortCeiling, // High (default), XHigh, Max
@@ -50,7 +51,7 @@ pub struct OpenAiCompat {
 | xAI (Grok) | `OpenAiCompat::xai()` | Effort ceiling `xhigh` |
 | Groq | `OpenAiCompat::groq()` | Standard defaults |
 | Cerebras | `OpenAiCompat::cerebras()` | Standard defaults |
-| OpenRouter | `OpenAiCompat::openrouter()` | `max_completion_tokens`, `reasoning_effort`; effort ceiling `max` |
+| OpenRouter | `OpenAiCompat::openrouter()` | `max_completion_tokens`, `reasoning_effort`; effort ceiling `max`; earlier reasoning sent back on requests with tools |
 | Mistral | `OpenAiCompat::mistral()` | `max_tokens` field |
 | DeepSeek | `OpenAiCompat::deepseek()` | `max_tokens`, `thinking`, `reasoning_effort`, 1M context window |
 | MiniMax | `OpenAiCompat::minimax()` | Standard defaults, 1M context window |
@@ -174,6 +175,30 @@ of these a chunk carries: `delta.reasoning_content` (DeepSeek, Qwen),
 `delta.reasoning_details` (OpenRouter). A server that sends the same text in
 two of them is read once. `ThinkingFormat` no longer selects the field; it is
 kept so stored configs still load.
+
+### Reasoning sent back
+
+By default a turn's reasoning is shown and not sent again. Two presets send
+it back, and only on requests that carry tools:
+
+- **DeepSeek** (`replays_reasoning_content`): every earlier turn's reasoning
+  text goes back as `reasoning_content`, which its thinking mode requires.
+- **OpenRouter** (`replays_reasoning_content` and
+  `replays_reasoning_details`): plain reasoning text goes back as
+  `reasoning_content`, which OpenRouter reads as `reasoning`. A turn whose
+  `reasoning_details` held something a string cannot carry (a signature, a
+  summary, encrypted data) is stored with those entries and goes back as
+  `reasoning_details`, unmodified and in the order received, in place of the
+  string. Stored entries go only to the endpoint and model id they came from:
+  after a model switch that turn sends no reasoning at all.
+
+Streamed `reasoning_details` arrive in fragments; an entry continues the
+earlier one of the same `type` and `index`. That joining rule is
+yoagent's reading of OpenRouter's "built by concatenating all chunks in
+order". The plain-text path has run against OpenRouter; the signed and
+encrypted path is tested against a mock server only. A turn whose encrypted
+data was streamed as `[REDACTED]` is not stored. To send nothing back, clear
+both flags on the config's `compat`.
 
 ## Local Servers (LM Studio, Ollama, llama.cpp, vLLM)
 
