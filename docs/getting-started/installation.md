@@ -37,7 +37,7 @@ All providers are always included; the built-in filesystem and shell tools come 
 |---------|-------------|-------------|
 | `native` (default) | Tokio `fs`/`process`, reqwest's default features (TLS, HTTP/2, system proxy) + SOCKS | Filesystem and shell tools, stdio MCP, disk-backed shared state and price cache. Disable it only to build for [WebAssembly / Cloudflare Workers](../guides/wasm-workers.md): a native build without it has no TLS, so HTTPS provider calls fail at runtime |
 | `openapi` | `openapiv3`, `serde_yaml_ng` | Auto-generate tools from OpenAPI 3.0 specs |
-| `gasp` | `yoagent-state` | Record runs into a [GASP](../concepts/gasp.md) agent repo |
+| `gasp` | `yoagent-state`, `tracing-subscriber` (registry only) | Record runs into a [GASP](../concepts/gasp.md) agent repo |
 | `decision` | none | [Decision models](../concepts/decision-models.md): typed yes/no, choice and score questions; advisory hints, the tool gate and the input guard. Nothing is sent until you pick a model |
 
 Enable in `Cargo.toml`:

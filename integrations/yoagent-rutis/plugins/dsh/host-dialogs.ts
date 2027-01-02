@@ -1,6 +1,6 @@
-// dsh's dialogs through the host's `ui` service (yoagent-frontend): load as
+// dsh's dialogs through the host's `ui` service (yobuild's frontend): load as
 // a row in the dsh tools adapter's Node runtime, with the host's `ui` shared
-// into it (`ui` in the loader's catalog; yoagent-frontend's `PluginHost`:
+// into it (`ui` in the loader's catalog; yobuild's `PluginHost`:
 // `.share(services::UI)`). It injects `ui`, so it starts only on a host that
 // provides one; elsewhere dsh stays as it is on its own (an `ask` is denied,
 // `ask_user_question` finds no answerer).
@@ -51,7 +51,7 @@ export const name = 'yoagent-dsh-host-dialogs'
 // the host's log.
 export const inject = ['ui', 'yoagent']
 
-/** The host's `ui` service (yoagent-frontend). */
+/** The host's `ui` service (yobuild's frontend). */
 interface HostUi {
   request(request: Record<string, unknown>, timeoutMs?: number): Promise<unknown>
   withdraw?(key: string): Promise<void>

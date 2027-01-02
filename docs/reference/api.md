@@ -27,7 +27,7 @@ pub async fn agent_loop_continue(
 ) -> Vec<AgentMessage>
 ```
 
-Resume from existing context. The last message must not be an assistant message.
+Resume from existing context. Tool calls left without a result are first answered with an error result (they are not run again), so a history saved mid-turn can be continued. Panics if the context is empty, or if it then ends with an assistant message that has no open tool calls: there is nothing to continue from.
 
 ### `default_tools()`
 
@@ -82,6 +82,7 @@ All return `Self` for chaining (unless noted as `Result`).
 | `with_shared_state(state: SharedState) -> Self` | Register the `shared_state` tool and stash truncated tool output under a retrievable key |
 | `with_skills(skills: SkillSet) -> Self` | Load skills and append their index to the system prompt |
 | `async with_mcp_server_stdio(command, args, env) -> Result<Self, McpError>` | Connect to MCP server via stdio and add its tools *(feature `native`)* |
+| `async with_mcp_server_stdio_with(command, args, env, options: StdioOptions) -> Result<Self, McpError>` | The same, started as `StdioOptions` says: its own process group, inherited variables unset or allow-listed *(feature `native`)* |
 | `async with_mcp_server_http(url) -> Result<Self, McpError>` | Connect to MCP server via HTTP and add its tools |
 | `async with_mcp_server_http_transport(transport: HttpTransport) -> Result<Self, McpError>` | The same over a configured transport (auth headers via `HttpTransport::with_header`, or a refreshable token via `HttpTransport::with_authorization`; redirect policy) |
 | `async with_openapi_file(path, config, filter) -> Result<Self, OpenApiError>` | Load tools from an OpenAPI spec file *(requires `openapi` feature)* |
@@ -235,6 +236,7 @@ All return `Self` for chaining.
 | `with_context_config(config: ContextConfig) -> Self` | Give the child loop its own context management (truncation, compaction) |
 | `with_max_turns(N) -> Self` | Turn limit (default: 10); changes only the turns |
 | `with_execution_limits(limits: ExecutionLimits) -> Self` | Replace every limit, per delegation (default 10 turns, 1M tokens, 5 minutes, loop detection on) |
+| `with_max_depth(depth: usize) -> Self` | Opt-in: refuse a delegation whose child run would be deeper than `depth` (1 = directly under a top-level run; 0 refuses every call). The call fails before any run starts |
 | `with_extension(ext: impl Extension) -> Self` | Add an extension for the sub-agent's runs |
 | `with_tree_extension(ext: impl Extension) -> Self` | Add an extension for the sub-agent's runs and every run they delegate to |
 | `with_max_stop_continues(max: usize) -> Self` | How many times per run an extension's `on_stop` may continue it (default 3) |
@@ -319,7 +321,7 @@ The crate re-exports key types from `lib.rs`:
 ```rust
 pub use agent::{Agent, AgentBuildError, StructuredPromptError};
 pub use agent_loop::{agent_loop, agent_loop_continue};
-pub use context::{CompactionStrategy, DefaultCompaction};
+pub use context::{CompactionStrategy, DefaultCompaction, TokenAccounting};
 pub use extension::{Extension, ExtensionMode, RunHooks};
 pub use llm_compaction::LlmCompaction;
 pub use retry::RetryConfig;

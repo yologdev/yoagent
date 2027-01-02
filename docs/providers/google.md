@@ -13,8 +13,9 @@ function-call arguments remain intact across arbitrary HTTP chunk boundaries.
 ```rust
 use yoagent::provider::ModelConfig;
 
-// The preset carries the model's real limits (1,048,576 context, 65,536 output)
-// and its price; `ModelConfig::google(id, name)` works for any other Gemini id.
+// The preset carries the model's real limits (1,048,576 context, 65,536 output);
+// `ModelConfig::google(id, name)` works for any other Gemini id. Neither is
+// priced until the process installs a price table.
 let agent = Agent::from_config(ModelConfig::gemini_3_8_flash());
 ```
 

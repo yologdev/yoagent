@@ -42,8 +42,8 @@ let agent = Agent::from_config(config);
   `eu.`, `apac.`, `jp.`, `au.`, `ca.` or `in.` profile prefix, for the Claude
   presets as AWS's model cards spell them (Haiku 4.5 is
   `anthropic.claude-haiku-4-5-20251001-v1:0`; the others are the Anthropic id,
-  for example `anthropic.claude-opus-5-5`), and for the Claude models whose
-  limits the price table states without a preset: `anthropic.claude-opus-4-7`,
+  for example `anthropic.claude-opus-5-5`), and for the Claude models that
+  have no preset but whose limits yoagent bundles: `anthropic.claude-opus-4-7`,
   `anthropic.claude-opus-4-6-v1` and `anthropic.claude-opus-4-5-20251101-v1:0`.
   Which profiles exist differs per model and Region — check the model's card
   in AWS's "models at a glance" (Fable 5.2 has only `global.` and `us.`).
@@ -66,8 +66,8 @@ let agent = Agent::from_config(config);
   ```
 - **Thinking.** This provider sends budget-based thinking
   (`additionalModelRequestFields.thinking`) for every `ThinkingLevel` but
-  `Off` (the default). Claude Sonnet 5.5, Opus 5.5, Haiku 5.5 and Fable 5.1
-  accept only adaptive thinking on the Claude API; leave the level at `Off`
+  `Off` (the default). Claude 4.7 and later (Opus 4.7/4.8/5/5.5, Sonnet
+  5/5.5, Haiku 5.5, Fable) accept only adaptive thinking on the Claude API; leave the level at `Off`
   for them on Bedrock.
 
 ## Authentication

@@ -1,5 +1,5 @@
 // EXPERIMENTAL. Load next to the pi extensions adapter, in the same Node
-// runtime, when the host provides a `ui` service (yoagent-frontend): pi
+// runtime, when the host provides a `ui` service (yobuild's frontend): pi
 // extensions' dialogs (`ctx.ui.select`, `confirm`, `input`, `notify`) then
 // reach the user instead of answering as pi's print mode.
 //

@@ -63,7 +63,7 @@ pub async fn agent_loop_continue(
 ) -> Vec<AgentMessage>
 ```
 
-Requires that the last message in context is **not** an assistant message.
+Tool calls left without a result (a run killed mid-tools, a session saved mid-turn) are answered first with an error result — they are never run again — so a history ending in an assistant message with open tool calls can be continued. It panics if the context is empty, or if it then still ends with an assistant message (one with no open tool calls): there is nothing to continue from.
 
 ## AgentLoopConfig
 
@@ -119,7 +119,7 @@ pub struct AgentLoopConfig {
 | `transform_context` | Pre-processing hook for context pruning |
 | `get_steering_messages` | Returns user interruptions during tool execution |
 | `get_follow_up_messages` | Returns queued work after agent would stop |
-| `context_config` | Token budget and compaction settings. Auto-derived from `model_config.context_window` (80%) when not set |
+| `context_config` | Token budget and compaction settings. `None` (the default of `AgentLoopConfig::new`) means no compaction. `Agent` fills it in when not set: 80% of `model_config.context_window`, unless `without_context_management()` was called |
 | `execution_limits` | Max turns, tokens, duration |
 | `cache_config` | Prompt caching behavior (see [Prompt Caching](prompt-caching.md)) |
 | `tool_output_sink` | `SharedState` that receives the full text of tool output truncated on append (see [Retrievable tool output](context-management.md#retrievable-tool-output)) |
@@ -144,10 +144,10 @@ pub struct AgentLoopConfig {
 
 ### Steering
 
-**Steering messages** interrupt the agent between tool executions. When the agent is executing multiple tool calls from a single LLM response, steering is checked after each tool completes. If a steering message is found:
+**Steering messages** interrupt the agent between tool executions. When they are checked depends on the [execution strategy](tools.md#execution-strategies): after each tool under `Sequential`, between batches under `Batched`, and only after every call has finished under the default `Parallel` (so nothing is skipped there). If a steering message is found at a check:
 
-1. The current tool finishes normally
-2. All remaining tool calls are **skipped** with `is_error: true` and "Skipped due to queued user message"
+1. The tools already running finish normally
+2. Tool calls not started yet are **skipped** with `is_error: true` and "Skipped due to queued user message"
 3. The steering message is injected into context
 4. The loop continues with a new LLM call that sees the interruption
 

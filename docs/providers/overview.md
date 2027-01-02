@@ -50,9 +50,11 @@ pub struct ModelConfig {
     pub context_window: u32,     // Context size in tokens
     pub max_tokens: u32,         // Default max output
     pub cost: Option<CostConfig>, // Pricing per million tokens; None = unknown
+    pub image_input: bool,       // Takes image input (default true); off, images are sent as a text note
+    pub accepts_sampling_params: bool, // Takes `temperature` (default true); off, the loop sends none
     pub headers: HashMap<String, String>,  // Extra headers
     pub extra_body: serde_json::Map<String, Value>, // Extra request fields (see below)
-    pub compat: Option<OpenAiCompat>,      // OpenAI quirk flags (Chat Completions; effort ceiling also read by Responses/Azure)
+    pub compat: Option<OpenAiCompat>,      // OpenAI quirk flags (Chat Completions; the effort ceiling and the reasoning-replay flags are also read by Responses/Azure)
     pub anthropic: Option<AnthropicCompat>, // Anthropic Messages quirk flags (thinking mode, effort levels, bearer auth, native structured output)
     pub google: Option<GoogleCompat>,      // Gemini quirk flags (thinkingLevel vs thinkingBudget override)
 }
@@ -163,8 +165,8 @@ with them unset.
 **In errors and logs.** A gateway or proxy may quote the request back in an
 error body. Before a provider returns or logs server text, it replaces the
 request's own credentials with `[redacted]`: the API key, the value of each
-credential header in `ModelConfig::headers` (`authorization`, `cookie`, or a
-name whose last word is `key`, `token`, `secret`, `auth`, `authorization`,
+credential header in `ModelConfig::headers` (`authorization`, `proxy-authorization`, `cookie`, or a
+name whose last word is `key`, `apikey`, `token`, `secret`, `auth`, `authorization`,
 `password`, `credential(s)` or `signature`), and the base URL's userinfo and
 key-named query values. Only configured values of eight characters or more
 are replaced, so a placeholder key (`x`, `EMPTY`) rewrites nothing. Text a

@@ -2,7 +2,7 @@
 
 [English](design-philosophy.md) · **中文**
 
-状态：现行。日期：2026-10-09。
+状态：现行。日期：2027-01-01。
 
 **yoagent 是一个循环库：最小而正确的 agent 循环，加上一份扩展它的契约。** 它不是 agent，不是框架，也不是应用。agent、框架和应用建立在它之上。
 
@@ -81,6 +81,8 @@ agent 会在真实世界里行动，所以一个可能失败的扩展点，必�
 
 其他 agent 生态就是通过这座桥接入 yoagent 的。DeepSeek harness（DSH）的工具插件、rutis-agent 的工具和 pi 的扩展，都通过小型适配器接入，**循环不做任何改动**。每个适配器映射循环能兑现的部分（工具、策略、说明、图片、日志），其余部分拒绝或报告。
 
+第二个配套 crate [yoagent-plugins](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins) 走的是同一条路，但机制更少：一个 `Extension`，它的钩子在 agent 进程之外得到回答——一个子进程、一个 URL 上的程序，或 Cloudflare Worker 里的一个 JavaScript 对象——走一个任何语言都能实现的小型请求/应答协议（[指南](guides/plugins.md)）。循环同样分辨不出差别。
+
 两个推论：
 
 - **要证明的是契约，而不是适配器。** 三个外部生态都能通过同一个 `Extension` 接入，这就是契约具有通用性的证据。适配器本身跟随其他项目的版本发布；这些生态中需要应用服务的部分（命令、对话框、会话），留给承载 agent 的应用。
@@ -91,7 +93,7 @@ agent 会在真实世界里行动，所以一个可能失败的扩展点，必�
 有几条原则贯穿整个循环：
 
 - **提示缓存是正确性问题。** 已缓存的前缀让长时间的 agent 运行负担得起，所以没有任何东西会背着用户改写它：每轮的说明放在最新一条用户消息上，绝不放进系统提示；来自工具源的工具按名字排序，相同的集合永远不会换序；压缩是分级的，并按真实用量校准。
-- **成本只报告，从不猜测。** 价格是需要主动启用的数据，不是写死在代码里的字面量；没有定价的调用是 `None`，不是零；一次运行自身的各轮、子 agent、决策模型和摘要各有各的账，最后汇入一个总数。
+- **成本只报告，从不猜测。** 价格是由调用方安装的数据，绝不是写死的字面量，也不是编译进 crate 的快照；没有定价的调用是 `None`，不是零；一次运行自身的各轮、子 agent、决策模型和摘要各有各的账，最后汇入一个总数。
 - **一切都能在没有网络的情况下测试。** `MockProvider` 确定性地驱动循环；这里的每项保证都有测试，重要的还经过变异测试检验。
 - **agent 在哪里跑，它就在哪里跑。** 同一个循环通过一层小小的运行时垫片构建到 `wasm32`（Cloudflare Workers），agent 搬到边缘时不必改动。
 
@@ -137,6 +139,6 @@ agent 会在真实世界里行动，所以一个可能失败的扩展点，必�
 
 - [Agent 循环](concepts/agent-loop.md) · [扩展](concepts/extensions.md) · [上下文管理](concepts/context-management.md) · [提示缓存](concepts/prompt-caching.md) · [模型定价](concepts/pricing.md) · [GASP](concepts/gasp.md)
 - [架构概览](architecture/overview.md) · [WebAssembly 与 Cloudflare Workers](guides/wasm-workers.md) · [测试你的 agent](guides/testing.md)
-- [yoagent-rutis](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis) · [rutis 设计哲学](https://github.com/arcships/rutis/blob/main/docs/design-philosophy.md)
+- [yoagent-rutis](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis) · [yoagent-plugins](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-plugins) · [rutis 设计哲学](https://github.com/arcships/rutis/blob/main/docs/design-philosophy.md)
 
 （除 rutis 设计哲学外，链接的页面为英文。）

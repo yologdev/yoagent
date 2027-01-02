@@ -54,7 +54,7 @@ Found 3 TODOs:
   src/lib.rs:15:  // TODO: add tests
   src/utils.rs:8: // TODO: optimize this
 
-  tokens: 1250 in / 89 out
+  tokens: 1250 in / 89 out over 2 turn(s)
 ```
 
 换一个参数就能改用托管模型：
@@ -171,6 +171,8 @@ let agent = agent.with_extension(ClonedHooks::new("no-force-push", NoForcePush))
 
 yoagent 自己的预算、工具闸门和输入守卫也是这样构建的。六个可运行的 `extension_*` 示例涵盖策略、脱敏、校验器、预算、子 agent 策略和审计日志（[指南](https://yologdev.github.io/yoagent/concepts/extensions.html)）。
 
+**任意语言的插件。** [`yoagent-plugins`](integrations/yoagent-plugins/) 让一个 `Extension` 在 agent 进程之外运行：一个子进程、一个 URL 上的程序，或 Cloudflare Worker 里的一个 JavaScript 对象（通过 `yoagent-workers`）。循环在每个钩子处向插件提问并等待回答，走一个小型的请求/应答协议，提供 Node 和 Python SDK，以及面向其他语言的一致性测试套件（[指南](https://yologdev.github.io/yoagent/guides/plugins.html)）。
+
 **插件和其他生态。** [`yoagent-rutis`](integrations/yoagent-rutis/) 把 [rutis](https://github.com/arcships/rutis) 插件——Rust、TypeScript（Node 或 Bun）、Python 或 Go，可在运行时加载、重载和卸载——变成一个 `Extension`。通过小型适配器，它还能原样运行许多 [pi](https://github.com/earendil-works/pi) 扩展和 DeepSeek harness（DSH）工具插件，yoagent 的核心不做任何改动：工具、工具策略、输入检查、提示补充和图片可以跨过来；命令和 UI 不行。用到了适配器无法保证执行的钩子的扩展会被拒绝，而不是只跑一半。两个生态中下载量最高的各 20 个包（按月下载量，取 npm 每个关键词的前 1000 条搜索结果）表现如何，有实测：[插件兼容性](https://yologdev.github.io/yoagent/evals/plugin-compatibility.html)。
 用这种方式构建的 agent——在浏览器里带 pi 和 DSH 插件的编程 agent、提问却不等待并完成后汇报的交接 agent——在 [yobuild](https://github.com/yologdev/yobuild) 里。
 
@@ -208,7 +210,7 @@ yoagent 自己的预算、工具闸门和输入守卫也是这样构建的。六
 | **上下文** | 按真实用量校准的跟踪、分级压缩、可选的 `LlmCompaction`、循环检测 | [上下文管理](https://yologdev.github.io/yoagent/concepts/context-management.html) |
 | **会话、skills、结构化输出** | 可分支的会话树，JSONL 存储；AgentSkills `SKILL.md`；类型化的 `prompt_structured::<T>()` | [会话](https://yologdev.github.io/yoagent/concepts/session-trees.html) · [Skills](https://yologdev.github.io/yoagent/concepts/skills.html) · [结构化输出](https://yologdev.github.io/yoagent/concepts/structured-outputs.html) |
 | **决策模型**（`decision`） | 几百毫秒内给出类型化的是/否、N 选一和打分判断（Jev、Clef、OpenAI Decisions、任意 logprobs 服务）；工具闸门和输入守卫 | [决策模型](https://yologdev.github.io/yoagent/concepts/decision-models.html) |
-| **成本和遥测** | 定价需主动启用（默认不定价）；模型限制来自同一张表，未启用定价也生效；每次运行的 `SessionStats`，含子 agent；带 token 和成本的 `tracing` span | [定价](https://yologdev.github.io/yoagent/concepts/pricing.html) · [遥测](https://yologdev.github.io/yoagent/concepts/telemetry.html) |
+| **成本和遥测** | 不内置价格：成本来自实时价格表或你自己的价格表，默认不定价；内置模型限制，无论是否安装价格都生效；每次运行的 `SessionStats`，含子 agent；带 token 和成本的 `tracing` span | [定价](https://yologdev.github.io/yoagent/concepts/pricing.html) · [遥测](https://yologdev.github.io/yoagent/concepts/telemetry.html) |
 | **记录**（`gasp`） | 所有核心类型都支持 serde；运行被记录到 [GASP](https://github.com/yologdev/gasp) 仓库，插件日志也可以（需主动启用） | [持久化](https://yologdev.github.io/yoagent/concepts/persistence.html) · [GASP](https://yologdev.github.io/yoagent/concepts/gasp.html) |
 | **WebAssembly** | 用 `--no-default-features` 构建 `wasm32-unknown-unknown`，例如 Cloudflare Workers | [WebAssembly 与 Workers](https://yologdev.github.io/yoagent/guides/wasm-workers.html) |
 
@@ -237,7 +239,7 @@ yoagent 自己的预算、工具闸门和输入守卫也是这样构建的。六
 
 ² 默认离线按脚本运行；`-- --live` 使用 `DEEPSEEK_API_KEY` 或 `ANTHROPIC_API_KEY`。
 
-配套 crate 有自己的示例：[`language_plugins`、`pi_extensions` 和 `dsh_tools`](integrations/yoagent-rutis/README.md)（TypeScript、Python、pi 和 DSH 插件），以及一个 [Clef 工具闸门 Worker](integrations/yoagent-workers/examples/clef-worker/)。
+配套 crate 有自己的示例：[`language_plugins`、`pi_extensions` 和 `dsh_tools`](integrations/yoagent-rutis/README.md)（TypeScript、Python、pi 和 DSH 插件）、一个 [Clef 工具闸门 Worker](integrations/yoagent-workers/examples/clef-worker/)，以及一个 [Worker 里的插件](integrations/yoagent-workers/examples/plugin-worker/)。
 
 ---
 

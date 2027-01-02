@@ -27,7 +27,7 @@ see [WebAssembly & Cloudflare Workers](../guides/wasm-workers.md).
 | Method | Purpose |
 |--------|---------|
 | `name()` | Unique ID sent to LLM (e.g., `"bash"`) |
-| `label()` | Human-readable name for UI (e.g., `"Run Command"`) |
+| `label()` | Human-readable name for UI (e.g., `"Execute Command"`) |
 | `description()` | Tells the LLM what the tool does |
 | `parameters_schema()` | JSON Schema for the tool's parameters |
 | `execute()` | Runs the tool, returns `ToolResult` or `ToolError`. Receives a `ToolContext` with cancellation, update, and progress callbacks. |

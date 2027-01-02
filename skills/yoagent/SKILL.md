@@ -46,6 +46,7 @@ Before writing loop code of your own, find the hook below.
 | delegate from a tool you write | `Agent::from_config(..).delegated_from(&ctx)` (the tree extensions follow) + `ctx.report_delegated_run(stats)` (its spend) | `docs/concepts/extensions.md#sub-agents` |
 | apply one policy to every sub-agent | `.with_tree_extension(…)` | `docs/concepts/extensions.md` |
 | offer tools that change between runs — or mid-run | `ToolSource` (consulted at each run start; again mid-run when `generation()` moves); an MCP server whose tools change: `mcp::McpToolSource` (withdraws a stdio server that exits; `McpClient::exited()` says why) | `docs/concepts/tools.md` |
+| run hooks or tools outside the agent's process, in any language (a child process, a URL, a Worker object) | the **yoagent-plugins** crate (`Plugin`, one `Extension`; Node and Python SDKs, `yoagent-plugin` on npm and PyPI) | `docs/guides/plugins.md` |
 | reuse pi extensions or DeepSeek Harness plugins unchanged, or load plugins at runtime (Rust, TS on Node/Bun, Python, Go) | the **yoagent-rutis** crate (`RutisBridge`, one `Extension`): [how to start](#plugins-from-other-ecosystems-yoagent-rutis) | [yoagent-rutis README](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis) |
 | use MCP servers | `.with_mcp_server_stdio(…)` / `_http(…)` / `_http_transport(…)` | `docs/guides/mcp.md` |
 | reach an MCP server behind OAuth or an expiring token | `HttpTransport::with_authorization(Arc<dyn AuthorizationSource>)` (refresh in `challenged`); a refusal is `McpError::Http` (`http_status()`, `www_authenticate()`) | `docs/guides/mcp.md#credentials-that-change-an-authorization-source` |
@@ -223,12 +224,12 @@ What follows is a map; every name is in its
   [examples](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis/examples).
 
 What yoagent cannot honour (UI, commands) is ignored, and what would decide
-things yoagent cannot enforce is **refused**. Measured 2026-10-16 on
-yoagent-rutis 0.4 / rutis 0.9, not re-measured since: of the 20
-most-downloaded packages, pi 12 and DSH 3 are usable
-(`docs/evals/plugin-compatibility.md`). The 3 usable DSH ones need
-DSH's host services (above); 12 of its top 20 extend DSH's own app (web
-UI, model layer, agents) rather than add agent tools.
+things yoagent cannot enforce is **refused**. Measured 2027-01-01, by loading
+each package (no tool is called): of the 20 most-downloaded packages, pi
+15 and DSH 7 are usable (`docs/evals/plugin-compatibility.md`). The DSH
+figure is with DSH's host services loaded (above); 6 of its top 20 need
+DSH's own app (web server, model layer, agents) and 4 add nothing an
+agent uses.
 
 ## Tips and pitfalls
 
@@ -495,7 +496,8 @@ Newest first; the full list is `CHANGELOG.md`.
   never the budget, instead of dropping the task or leaving only the
   `[Context compacted]` marker (#150). Small-budget tool-heavy sessions
   compact ~14% more often; nothing changes at the default 96K.
-  `mistral_large_4` is priced at $0.70 / $2.10 (Mistral's new rate).
+  `mistral_large_4` is priced at $0.70 / $2.10 (Mistral's new rate;
+  superseded in 0.28: no bundled prices).
 - **0.26.1** — MCP over HTTP: a key in the server URL (path, query,
   userinfo) stays out of errors — they read `HTTP error reaching
   <scheme://host:port>` — and out of server bodies / JSON-RPC error
@@ -551,7 +553,8 @@ Newest first; the full list is `CHANGELOG.md`.
   whole (Anthropic, OpenAI-compatible, Responses, Gemini and Vertex sent
   only the first block; an MCP server answering in blocks was seen as its
   intro line). Upgrade if you use MCP tools.
-- **0.25.8** — eleven priced presets with real context windows and
+- **0.25.8** — eleven priced presets (prices superseded in 0.28: none
+  are bundled) with real context windows and
   output limits (`claude_sonnet_5_5`, `claude_haiku_5_5`, `gpt_6_1_sol`,
   `gemini_4_argon`, `gemini_3_8_flash`, `grok_4_7`, `mistral_large_4`,
   `glm_5_3`, `glm_5_3_flash`, `qwen_3_8_max`, `qwen_3_8_flash`; the three

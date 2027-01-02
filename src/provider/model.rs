@@ -2855,8 +2855,7 @@ impl ModelConfig {
     ///   and unknown prefixes find nothing. Bedrock's ConverseStream sends
     ///   budget-based thinking for any `ThinkingLevel` but `Off` (see
     ///   [`BedrockProvider`](crate::provider::BedrockProvider)), which the
-    ///   adaptive-only Claude models (Sonnet 5.5, Opus 5.5, Haiku 5.5,
-    ///   Fable 5.1) reject.
+    ///   adaptive-only Claude models (4.7 and later) reject.
     /// - `"openrouter"`: an OpenRouter model id, `<vendor>/<model>`, for the
     ///   vendors `anthropic`, `openai`, `google`, `x-ai` (xAI), `z-ai` (Z.ai),
     ///   `qwen` and `deepseek` — OpenRouter's Chat Completions endpoint

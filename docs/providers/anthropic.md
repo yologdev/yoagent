@@ -36,8 +36,8 @@ it keep their deltas. An unknown delta type is dropped the same way.
 
 Set `thinking_level` to enable thinking. By default the provider sends
 **adaptive thinking** (`thinking: {"type": "adaptive"}`), which the current
-model generation requires (Claude Fable 5/5.1, Opus 5.5, Opus 5, Opus 4.7/4.8,
-Sonnet 5 reject budget-based thinking with a 400). The level maps to an
+model generation requires (Claude Fable 5/5.1/5.2, Opus 5.5, Opus 5, Opus 4.7/4.8,
+Sonnet 5/5.5 and Haiku 5.5 reject budget-based thinking with a 400). The level maps to an
 `output_config.effort` hint:
 
 | Level | Effort |
@@ -83,11 +83,12 @@ budget-based thinking). `effort(ThinkingLevel::XHigh)` other than `"xhigh"`,
 or `effort(ThinkingLevel::Max)` other than `"max"`, is a clamp.
 
 **`ThinkingLevel::Off` does not always mean no thinking.** `Off` omits the
-`thinking` field; it never sends `{"type": "disabled"}`. On Claude Opus 5.5 and
-Fable 5.1 thinking is always on and cannot be disabled (the API rejects
-`disabled` and budget-based thinking), so an `Off` request still thinks at the
-model's default effort: `medium` on Opus 5.5, `high` on Fable 5.1. Opus 5 also
-thinks whenever the field is absent. The thinking tokens count against
+`thinking` field; it never sends `{"type": "disabled"}`. On Claude Opus 5.5,
+Sonnet 5.5, Fable 5.1 and Fable 5.2 thinking is always on and cannot be disabled
+(the API rejects `disabled` and budget-based thinking), so an `Off` request still
+thinks at the model's default effort: `medium` on Opus 5.5, `high` on Sonnet 5.5
+and Fable 5.1. Opus 5 and Haiku 5.5 (at `medium`) also think whenever the field
+is absent. The thinking tokens count against
 `max_tokens` and bill as output. To think less, pick a low level (`Low` sends
 `effort: low`) rather than `Off`.
 
@@ -122,7 +123,7 @@ instead: no text, an opaque encrypted `data` string that arrives whole in
 position — within a tool-use turn the API rejects thinking blocks, redacted
 ones included, that were dropped, reordered or edited. Redacted reasoning from
 another API (Amazon Bedrock's `redactedContent`), or of unknown origin (a
-session saved before the protocol was recorded), is skipped with a warning.
+session saved before the protocol was recorded), is skipped, logged at debug.
 
 ### Structured Outputs
 

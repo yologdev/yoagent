@@ -52,8 +52,8 @@ with `StopReason::Error` (calling `on_error`).
 
 ### Message-level detection
 
-Whichever way the provider reported it (an HTTP error, or an in-stream error
-on Anthropic and OpenAI), the turn ends with an assistant message whose
+Whichever way the provider reported it (an HTTP error, or an error sent
+inside the stream), the turn ends with an assistant message whose
 `error_message` names the overflow. Check it with
 `Message::is_context_overflow()`:
 

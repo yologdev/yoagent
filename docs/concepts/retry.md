@@ -307,8 +307,8 @@ error, and decides whether to try again.
 Retry attempts are also logged via `tracing` at the `WARN` level:
 
 ```
-WARN Provider error (attempt 1/3), retrying in 1.1s: Rate limited, retry after 1000ms
-WARN Provider error (attempt 2/3), retrying in 2.3s: Rate limited, retry after 2000ms
+WARN Provider error (attempt 1/3), retrying in 1.1s: Network error: connection reset
+WARN Provider error (attempt 2/3), retrying in 2.0s: Rate limited, retry after 2000ms
 ```
 
 Subscribe to tracing events in your application to surface these in your UI:

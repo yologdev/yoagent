@@ -208,10 +208,11 @@ The loop and the `Extension` contract build for every target yoagent supports, s
 | Built-in tools: shell, files, search | yes | no: there is no operating system |
 | MCP servers | stdio and HTTP | HTTP only |
 | Plugins through [`yoagent-rutis`](https://github.com/yologdev/yoagent/tree/main/integrations/yoagent-rutis): TypeScript (Node or Bun), Python, Go, pi extensions, DSH plugins | yes | no: the crate does not build for `wasm32` (rutis's host needs Tokio's networking), so not even a runtime on another machine over `wss` (its `websocket` feature) can be reached from a Worker |
+| Plugins through [`yoagent-plugins`](../guides/plugins.md): hooks and tools in any language | a child process or a URL | a URL, or a JavaScript object through `yoagent-workers` (`plugin::connect`); no child process |
 
 A VM is a local machine as far as yoagent is concerned: the same build and the same features; only who runs it differs.
 
-So an agent meant to run in a Worker gets its policies, budgets and checks from Rust extensions (and decision models), and its tools from `AgentTool`s you write or HTTP MCP servers. The same extensions work unchanged when that agent runs locally, where the plugin ecosystems are also available.
+So an agent meant to run in a Worker gets its policies, budgets and checks from Rust extensions (and decision models) or from [plugins](../guides/plugins.md) reached through `yoagent-workers`, and its tools from `AgentTool`s you write, plugins or HTTP MCP servers. The same extensions work unchanged when that agent runs locally, where the rutis plugin ecosystems are also available.
 
 ## Order with the older hooks
 

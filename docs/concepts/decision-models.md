@@ -712,8 +712,8 @@ with the crate's rule: unpriced decision spend (e.g. `from_backend` without
 `with_cost`) makes the total unknown (`None`), never silently low. Decision
 tokens are not added to `total_usage()`, which counts LLM tokens.
 
-Decision spend in an `AsyncInputFilter` counts too, including when the
-filter rejects the prompt. When a non-batching request fails or times out
+Decision spend on a prompt the input guard (or a decision-backed input
+filter) rejects counts too. When a non-batching request fails or times out
 partway, the questions already answered were billed, and that usage is
 recorded. A batched request that times out may still have been billed by
 the server, but its usage never arrives, so it is not counted. `DecisionStats::unpriced`

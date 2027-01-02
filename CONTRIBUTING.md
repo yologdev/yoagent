@@ -31,7 +31,8 @@ Also run `RUSTDOCFLAGS="-Dwarnings" cargo doc --no-deps --all-features`, which C
 **What CI runs:** the checks above on Linux and macOS; a Windows compile check; a pinned MSRV
 (1.86) job; per-feature builds (default, `openapi`, `gasp`, `decision`, `--no-default-features`);
 a `wasm32-unknown-unknown` clippy job plus the wasm32 test suite under Node; the
-`yoagent-rutis` and `yoagent-workers` integration jobs; and a GASP conformance job that emits an
+`yoagent-rutis`, `yoagent-workers` and `yoagent-plugins` integration jobs (on a PR, only when it
+touches that crate, `src/`, `Cargo.toml`/`Cargo.lock`, `.cargo/` or `.github/`); and a GASP conformance job that emits an
 agent repo and validates it against the protocol's checker. Mutation testing runs weekly
 (`.github/workflows/mutants.yml`).
 
@@ -92,8 +93,8 @@ reading rather than a pass/fail, so it is deliberately not a gate.
 ## Adding a provider
 
 Most new providers are OpenAI-compatible and need no new code — just a `ModelConfig` with the right
-`base_url` and an `OpenAiCompat` flag set for any quirks (auth style, reasoning format,
-`max_tokens` field name). See `src/provider/model.rs` for the existing presets.
+`base_url` and an `OpenAiCompat` flag set for any quirks (`max_tokens` field name,
+tool-result shape, reasoning effort and replay). See `src/provider/model.rs` for the existing presets.
 
 A genuinely new wire protocol means implementing `StreamProvider` (`src/provider/traits.rs`), adding
 an `ApiProtocol` variant, wiring it into `ProviderRegistry`, and adding a `wiremock`-based SSE test

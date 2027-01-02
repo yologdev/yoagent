@@ -22,11 +22,11 @@ Different providers have behavioral differences even though they share the same 
 
 ```rust
 pub struct OpenAiCompat {
-    pub supports_store: bool,
+    pub supports_store: bool,                   // not read: `store` is never sent
     pub supports_developer_role: bool,
     pub supports_reasoning_effort: bool,
     pub supports_thinking_control: bool,
-    pub supports_usage_in_streaming: bool,
+    pub supports_usage_in_streaming: bool,      // not read: usage in the stream is always asked for
     pub max_tokens_field: MaxTokensField,       // MaxTokens or MaxCompletionTokens
     pub requires_tool_result_name: bool,
     pub requires_assistant_after_tool_result: bool,
@@ -47,7 +47,7 @@ pub struct OpenAiCompat {
 
 | Provider | Constructor | Key Differences |
 |----------|-------------|-----------------|
-| OpenAI | `OpenAiCompat::openai()` | `developer` role, `max_completion_tokens`, `store`, `reasoning_effort` |
+| OpenAI | `OpenAiCompat::openai()` | `developer` role, `max_completion_tokens`, `reasoning_effort` |
 | xAI (Grok) | `OpenAiCompat::xai()` | Effort ceiling `xhigh` |
 | Groq | `OpenAiCompat::groq()` | Standard defaults |
 | Cerebras | `OpenAiCompat::cerebras()` | Standard defaults |
@@ -55,9 +55,9 @@ pub struct OpenAiCompat {
 | Mistral | `OpenAiCompat::mistral()` | `max_tokens` field |
 | DeepSeek | `OpenAiCompat::deepseek()` | `max_tokens`, `thinking`, `reasoning_effort`, 1M context window |
 | MiniMax | `OpenAiCompat::minimax()` | Standard defaults, 1M context window |
-| Meta (Muse Spark, Muse Wonder) | `OpenAiCompat::meta()` | `max_completion_tokens`, `reasoning_effort`, streaming usage |
+| Meta (Muse Spark, Muse Wonder) | `OpenAiCompat::meta()` | `max_completion_tokens`, `reasoning_effort` |
 | Z.ai (Zhipu) | `OpenAiCompat::zai()` | Standard defaults |
-| Qwen | `OpenAiCompat::qwen()` | `max_tokens`, streaming usage |
+| Qwen | `OpenAiCompat::qwen()` | `max_tokens` field |
 | Ollama | `OpenAiCompat::ollama()` | Inserts an empty assistant message after tool result runs |
 
 `OpenAiCompat` presets are lower-level quirk flags. A provider is first-class when it also has a `ModelConfig::*` constructor; see [Model Presets](model-presets.md).
@@ -171,8 +171,8 @@ all, on Responses and Azure it is a `high` ceiling.
 
 Streamed reasoning text is read the same way for every preset, from the first
 of these a chunk carries: `delta.reasoning_content` (DeepSeek, Qwen),
-`delta.reasoning` (xAI, OpenRouter), then the `reasoning.text` entries of
-`delta.reasoning_details` (OpenRouter). A server that sends the same text in
+`delta.reasoning` (xAI, OpenRouter), then the `reasoning.text` and `reasoning.summary`
+entries of `delta.reasoning_details` (OpenRouter). A server that sends the same text in
 two of them is read once. `ThinkingFormat` no longer selects the field; it is
 kept so stored configs still load.
 
